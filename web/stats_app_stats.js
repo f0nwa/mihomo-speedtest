@@ -82,7 +82,11 @@ function buildNodeBreakdown() {
   });
   select.value = nodeBreakdownBy;
   label.appendChild(select); bar.appendChild(label); wrap.appendChild(bar);
-  var box = el('div', 'table-scroll'); wrap.appendChild(box);
+  var box = el('div', 'table-scroll');
+  box.tabIndex = 0;
+  box.setAttribute('role', 'region');
+  box.setAttribute('aria-label', 'Таблица замера скорости');
+  wrap.appendChild(box);
   wrap.appendChild(el('p', 'hint', 'Сводка по выбранным нодам. Скорость - среднее последних сохранённых замеров; ноды без замера не учитываются. Пинг - по нодам с данными.'));
   var currentRows = [];
   function update(rows) {
@@ -828,7 +832,6 @@ export function renderStats() {
     renderRunBar(app, function () { startProgressPolling(app, mainRow); }, data.last_run || null, runsCount);
 
     app.appendChild(buildKpiRow(runsCount, data.last_run));
-    app.appendChild(el('p', 'hint node-pool-hint', 'Карточки выше - последний прогон по всему пулу (учитываются все попытки). Фильтры ниже меняют сводку, список нод и ленту доступности.'));
     refreshUpdatesBadge();
 
     // Таблица доступности - первой, лента по прогонам - за ней: на
@@ -844,13 +847,18 @@ export function renderStats() {
       var breakdown = buildNodeBreakdown();
       var cap = (data.node_history && data.node_history.cap) || 8;
       var timeline = buildUptimeTimeline(rows, (data.runs && data.runs.series) || [], cap);
+      stabilityCard.appendChild(el('p', 'hint node-pool-hint', 'Фильтры ниже меняют сводку, список нод и ленту доступности (карточки выше показывают последний прогон по всему пулу).'));
       stabilityCard.appendChild(buildStabilityFilter(rows, stabilityTable, stabilityEmpty, function (filtered) {
         breakdown.update(filtered);
         if (timeline.updateNodes) { timeline.updateNodes(filtered); }
       }));
       stabilityCard.appendChild(breakdown.element);
       stabilityCard.appendChild(el('h3', 'node-list-title', 'Ноды'));
-      var tableBox = el('div', 'table-scroll'); tableBox.appendChild(stabilityTable);
+      var tableBox = el('div', 'table-scroll');
+      tableBox.tabIndex = 0;
+      tableBox.setAttribute('role', 'region');
+      tableBox.setAttribute('aria-label', 'Таблица статистики нод');
+      tableBox.appendChild(stabilityTable);
       stabilityCard.appendChild(tableBox); stabilityCard.appendChild(stabilityEmpty);
       chartCard.appendChild(timeline);
     } else {

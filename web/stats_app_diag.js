@@ -75,31 +75,54 @@ function fmtTime(epoch) {
 
 // fullChain - показывать и саму группу (у проверки домена это other).
 function diagTable(list, firstCol, fullChain) {
-    var scroll = el('div', 'table-scroll');
+    var scroll = el('div', 'table-scroll diag-scroll');
+    scroll.tabIndex = 0;
+    scroll.setAttribute('role', 'region');
+    scroll.setAttribute('aria-label', 'Результаты диагностики: ' + firstCol);
     var table = el('table', 'diag-table');
     var head = el('tr');
-    [firstCol, 'Текущая нода', 'Результат', 'Что видно', 'Работает через'].forEach(function (h) { head.appendChild(el('th', null, h)); });
+    [firstCol, 'Текущая нода', 'Результат', 'Что видно', 'Работает через'].forEach(function (h) {
+      var th = el('th', null, h);
+      th.setAttribute('scope', 'col');
+      head.appendChild(th);
+    });
     var thead = el('thead'); thead.appendChild(head); table.appendChild(thead);
     var tbody = el('tbody');
     list.forEach(function (s) {
       var tr = el('tr', isProblem(s.verdict) ? 'diag-problem' : '');
-      tr.appendChild(el('td', null, s.name));
+      var nameTd = el('td', 'diag-name', s.name);
+      nameTd.setAttribute('data-label', firstCol);
+      tr.appendChild(nameTd);
       var chain = el('td', 'diag-chain');
+      chain.setAttribute('data-label', 'Текущая нода');
       var parts = s.chain || [];
       parts.slice(fullChain ? 0 : 1, -1).forEach(function (p) { chain.appendChild(document.createTextNode(p + ' → ')); });
       if (parts.length > (fullChain ? 0 : 1)) { chain.appendChild(el('b', null, parts[parts.length - 1])); } else { chain.textContent = '—'; }
       tr.appendChild(chain);
-      var vt = el('td');
+      var vt = el('td', 'diag-verdict');
+      vt.setAttribute('data-label', 'Результат');
       vt.appendChild(el('span', 'v ' + s.verdict, verdictLabel(s.verdict)));
+      var detToggle = el('button', 'small muted diag-toggle', 'Подробности');
+      detToggle.type = 'button';
+      detToggle.setAttribute('aria-expanded', 'false');
+      detToggle.addEventListener('click', function () {
+        var open = tr.classList.toggle('diag-expanded');
+        detToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+        detToggle.textContent = open ? 'Скрыть детали' : 'Подробности';
+      });
+      vt.appendChild(detToggle);
       tr.appendChild(vt);
       var det = el('td', 'diag-detail');
+      det.setAttribute('data-label', 'Что видно');
       if (s.url) { det.appendChild(el('code', null, s.url)); det.appendChild(document.createTextNode(' → ')); }
       det.appendChild(document.createTextNode(s.detail || ''));
       if (s.control_ms !== null && s.control_ms !== undefined) {
         det.appendChild(document.createTextNode('; контрольный запрос через ноду: ' + s.control_ms + ' мс'));
       }
       tr.appendChild(det);
-      tr.appendChild(el('td', 'diag-alt', altText(s.alt)));
+      var altTd = el('td', 'diag-alt', altText(s.alt));
+      altTd.setAttribute('data-label', 'Работает через');
+      tr.appendChild(altTd);
       tbody.appendChild(tr);
     });
     table.appendChild(tbody);

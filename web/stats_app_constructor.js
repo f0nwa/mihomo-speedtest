@@ -124,7 +124,61 @@ export function renderConstructor(modeBar, opts) {
     var initial = data.imported ? { services: '', user_rules: '' } : model.serialize();
     var initialMods = mods.serialize();
     var savedWords = initialMods.geofilter ? parseWords(initialMods.geofilter) : mods.defaultWords();
-    var expanded = {};
+    var selectedServiceId = null;
+    var svcMobileView = 'list';
+    var svcListScroll = 0;
+    var svcDrafts = {};
+    var svcWorkspaceEl = null;
+    var svcListEl = null;
+    var svcListCountEl = null;
+    var svcEditorEl = null;
+    var svcAddBtnEl = null;
+    var svcRowMap = {};
+
+    function isCompactSvc() {
+      return typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(max-width: 660px)').matches;
+    }
+    function getSvcDraft(id) {
+      if (!svcDrafts[id]) {
+        svcDrafts[id] = {
+          checkUrl: null, checkErr: '',
+          iconUrl: null, iconErr: '',
+          domainValue: '', domainType: 'suffix', domainErr: '',
+          iconOpen: false
+        };
+      }
+      return svcDrafts[id];
+    }
+    function validateCheckUrl(val) {
+      var trimmed = String(val || '').trim();
+      if (!trimmed) { return ''; }
+      if (/[\s"']/.test(trimmed)) { return 'Адрес проверки - без пробелов и кавычек.'; }
+      if (!/^https?:\/\/[^\/]+/.test(trimmed)) { return 'Введите полный адрес, начиная с http:// или https://.'; }
+      return '';
+    }
+    function validateIconUrl(val) {
+      var trimmed = String(val || '').trim();
+      if (!trimmed) { return ''; }
+      if (!/^https?:\/\/[^\s"'#]+$/.test(trimmed)) { return 'Адрес иконки должен начинаться с http(s):// и не содержать пробелов, кавычек и #.'; }
+      return '';
+    }
+    function serviceErrorList() {
+      var errs = [];
+      model.services().forEach(function (s) {
+        if (s.deleted) { return; }
+        var dr = svcDrafts[s.id];
+        if (!dr) { return; }
+        if (dr.checkErr) { errs.push({ id: s.id, name: s.name, field: 'checkUrl', message: dr.checkErr }); }
+        else if (dr.iconErr) { errs.push({ id: s.id, name: s.name, field: 'iconUrl', message: dr.iconErr }); }
+      });
+      return errs;
+    }
+    function serviceSummaryText(s) {
+      var doms = model.domains(s.id).filter(function (d) { return !d.removed; }).length;
+      var rules = model.sources(s.id).length + (s.user ? 0 : model.rules(s.id).filter(function (x) { return !x.removed; }).length);
+      return (s.user ? 'свой · ' : '') + 'доменов: ' + doms + ', наборов и правил: ' + rules +
+        (model.blockQuic(s.id) ? ' · QUIC заблокирован' : '');
+    }
 
     var head = card('Конструктор конфига');
     head.appendChild(el('p', 'hint', 'Подписки, прокси, сервисы, домены, правила, исключения нод и базовые группы - ' +
@@ -164,6 +218,7 @@ export function renderConstructor(modeBar, opts) {
       head.appendChild(info);
     }
     var chStatus = el('span', 'cx-status hint config-status');
+    chStatus.setAttribute('role', 'status');
     var chList = el('ul', 'config-fixes');
     var diffBtn = button('Показать изменения', 'submit secondary');
     var resetBtn = button('Отменить', 'submit secondary');
@@ -184,8 +239,8 @@ export function renderConstructor(modeBar, opts) {
     }
     bar.appendChild(applyBtn);
     var chOut = el('div');
-    head.className += ' config-apply';
-    var actions = el('div');
+    head.className += ' config-apply cx-head-card';
+    var actions = el('div', 'cx-actions-wrap');
     actions.appendChild(bar); actions.appendChild(chList); actions.appendChild(chOut);
     head.insertBefore(actions, head.firstChild.nextSibling);   // под заголовком: панель применения - сверху
     app.appendChild(head);
@@ -255,7 +310,9 @@ export function renderConstructor(modeBar, opts) {
     function refreshChanges() {
       var list = model.summary(initial).concat(mods.summary(initialMods));
       var problems = mods.problems();
+      var svcErrs = serviceErrorList();
       if (rulesErr.textContent) { list.push('Свои правила: исправьте ошибку'); }
+      svcErrs.forEach(function (item) { list.push(item.name + ': ' + item.message); });
       problems.forEach(function (t) { list.push(t); });
       // правки пользователя; перенос из config.yaml сам по себе уйти со
       // страницы не мешает (в нём нечего терять - всё лежит в config.yaml)
@@ -270,14 +327,14 @@ export function renderConstructor(modeBar, opts) {
       chStatus.textContent = list.length ? ('Не применено изменений: ' + list.length) : 'Изменений нет.';
       chStatus.className = 'cx-status hint config-status' + (pending ? ' config-dirty' : '');
       applyBtn.disabled = !list.length || !!rulesErr.textContent || problems.length > 0;
-      diffBtn.disabled = !!rulesErr.textContent;
+      diffBtn.disabled = !!rulesErr.textContent || svcErrs.length > 0;
       // пометки «изменён» и сводки свёрнутых блоков
       var ch = model.changes(initial);
       var modCh = mods.changes(initialMods);
       if (ch.proxies) { modCh.proxies = true; }   // «куда попадают прокси» хранится в services.tsv
       modCards.markChanged(modCh);
       modCards.blocks.base.changed(ch.base);
-      svcBlk.changed(ch.services); domBlk.changed(ch.domains); rulesBlk.changed(ch.rules);
+      svcBlk.changed(ch.services || svcErrs.length > 0); domBlk.changed(ch.domains); rulesBlk.changed(ch.rules);
       var live = model.services().filter(function (s) { return !s.deleted; }).length;
       svcBlk.summary(plural(live, 'группа', 'группы', 'групп'));
       var ownDoms = 0;
@@ -287,6 +344,7 @@ export function renderConstructor(modeBar, opts) {
       domBlk.summary(plural(ownDoms, 'домен', 'домена', 'доменов'));
       var nr = model.userRules().split('\n').filter(Boolean).length;
       rulesBlk.summary(nr ? plural(nr, 'правило', 'правила', 'правил') : 'нет');
+      syncServiceListMeta();
     }
 
     function domainRow(id, d) {
@@ -320,11 +378,25 @@ export function renderConstructor(modeBar, opts) {
     }
 
     function addDomainRow(services, fixedId) {
-      var row = el('div', 'xk-add');
+      var wrap = el('div', 'cx-domain-add');
+      var dr = fixedId ? getSvcDraft(fixedId) : null;
+      var row = el('div', 'xk-add cx-domain-form');
       var inp = el('input'); inp.type = 'text'; inp.placeholder = 'example.com';
-      inp.setAttribute('aria-label', 'Домен');
+      inp.spellcheck = false;
+      inp.autocomplete = 'off';
+      inp.setAttribute('aria-label', 'Новый домен');
       var ts = typeSelect();
+      if (dr) {
+        inp.value = dr.domainValue || '';
+        ts.value = dr.domainType || 'suffix';
+      }
       var sel = null;
+      var errEl = el('p', 'xk-err');
+      errEl.id = fixedId ? ('cx-domain-err-' + fixedId) : 'cx-domain-err-all';
+      errEl.hidden = !(dr && dr.domainErr);
+      if (dr && dr.domainErr) { errEl.textContent = dr.domainErr; }
+      inp.setAttribute('aria-describedby', errEl.id);
+      inp.setAttribute('aria-invalid', (dr && dr.domainErr) ? 'true' : 'false');
       row.appendChild(inp); row.appendChild(ts);
       if (!fixedId) {
         sel = el('select'); sel.setAttribute('aria-label', 'Сервис');
@@ -332,70 +404,185 @@ export function renderConstructor(modeBar, opts) {
         row.appendChild(sel);
       }
       var add = button('Добавить', 'submit');
+      function syncDraft() {
+        if (!dr) { return; }
+        dr.domainValue = inp.value;
+        dr.domainType = ts.value;
+        dr.domainErr = '';
+        errEl.textContent = '';
+        errEl.hidden = true;
+        inp.setAttribute('aria-invalid', 'false');
+      }
+      inp.addEventListener('input', syncDraft);
+      ts.addEventListener('change', syncDraft);
       add.addEventListener('click', function () {
-        edit(function () { model.addDomain(fixedId || sel.value, ts.value, inp.value); });
+        var targetSvcId = fixedId || (sel ? sel.value : '');
+        try {
+          model.addDomain(targetSvcId, ts.value, inp.value);
+          msg('');
+        } catch (e) {
+          if (dr) { dr.domainErr = e.message; }
+          errEl.textContent = e.message;
+          errEl.hidden = false;
+          inp.setAttribute('aria-invalid', 'true');
+          inp.focus();
+          return;
+        }
+        if (dr) { dr.domainValue = ''; dr.domainErr = ''; }
+        inp.value = '';
+        draw();
+        if (fixedId) {
+          var nextInp = svcEditorEl && svcEditorEl.querySelector && svcEditorEl.querySelector('.cx-domain-form input[type="text"]');
+          if (nextInp) { nextInp.focus(); }
+        }
       });
-      inp.addEventListener('keydown', function (e) { if (e.key === 'Enter') { add.click(); } });
+      inp.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); add.click(); } });
       row.appendChild(add);
-      return row;
+      wrap.appendChild(row);
+      wrap.appendChild(errEl);
+      return wrap;
     }
 
     // Адрес, который открывает вкладка «Диагностика», чтобы понять, пускает
     // ли сервис ноду (строка check в services.tsv). Пусто - по умолчанию.
     function checkUrlRow(id) {
-      var wrap = el('div');
+      var wrap = el('div', 'cx-field');
+      var dr = getSvcDraft(id);
       var def = model.defaultCheckUrls(id);
-      wrap.appendChild(el('div', 'hint', 'Адрес для проверки (необязательно): страница, которую открывает вкладка «Диагностика», чтобы понять, пускает ли сервис ноду. ' +
-        (def.length ? 'Пусто - ' + def.join(', ') + '.' : 'Пусто - первый домен сервиса.')));
-      var row = el('div', 'xk-add');
-      var inp = el('input'); inp.type = 'text'; inp.value = model.checkUrl(id);
+      var lbl = el('label', null, 'Адрес для проверки');
+      lbl.setAttribute('for', 'cx-check-url');
+      wrap.appendChild(lbl);
+      var inp = el('input');
+      inp.id = 'cx-check-url';
+      inp.type = 'url';
+      inp.inputMode = 'url';
+      inp.spellcheck = false;
+      inp.value = dr.checkUrl !== null ? dr.checkUrl : model.checkUrl(id);
       inp.placeholder = def[0] || 'https://example.com';
-      inp.setAttribute('aria-label', 'Адрес для проверки');
-      var save = button('Сохранить', 'small');
-      save.addEventListener('click', function () { edit(function () { model.setCheckUrl(id, inp.value); }); });
-      inp.addEventListener('keydown', function (e) { if (e.key === 'Enter') { save.click(); } });
-      row.appendChild(inp); row.appendChild(save);
-      wrap.appendChild(row);
+      var helpId = 'cx-check-help';
+      var msgId = 'cx-check-msg';
+      inp.setAttribute('aria-describedby', helpId + ' ' + msgId);
+      var help = el('p', 'hint', 'Этот адрес открывается при проверке сервиса в «Диагностике». ' +
+        (def.length ? 'Пусто - ' + def.join(', ') + '.' : 'Пусто - первый домен сервиса.'));
+      help.id = helpId;
+      var errEl = el('p', 'xk-err');
+      errEl.id = msgId;
+      function applyCheckState(raw) {
+        dr.checkUrl = raw;
+        var err = validateCheckUrl(raw);
+        dr.checkErr = err;
+        inp.setAttribute('aria-invalid', err ? 'true' : 'false');
+        errEl.textContent = err;
+        errEl.hidden = !err;
+        if (!err) {
+          try { model.setCheckUrl(id, raw); } catch (e) {
+            dr.checkErr = e.message;
+            inp.setAttribute('aria-invalid', 'true');
+            errEl.textContent = e.message;
+            errEl.hidden = false;
+          }
+        }
+      }
+      var initErr = dr.checkErr || validateCheckUrl(inp.value);
+      dr.checkErr = initErr;
+      inp.setAttribute('aria-invalid', initErr ? 'true' : 'false');
+      errEl.textContent = initErr;
+      errEl.hidden = !initErr;
+      inp.addEventListener('input', function () {
+        applyCheckState(inp.value);
+        msg('');
+        refreshChanges();
+      });
+      wrap.appendChild(inp);
+      wrap.appendChild(help);
+      wrap.appendChild(errEl);
       return wrap;
     }
 
     // Блокировка QUIC сервиса (строка noquic в services.tsv).
     function quicRow(id) {
-      var wrap = el('div');
-      var lw = el('label', 'cx-num');
+      var wrap = el('div', 'cx-field');
+      var lw = el('label', 'cx-check-row');
       var cb = el('input'); cb.type = 'checkbox'; cb.checked = model.blockQuic(id);
-      cb.setAttribute('aria-label', 'Блокировать QUIC');
-      cb.addEventListener('change', function () { edit(function () { model.setBlockQuic(id, cb.checked); }); });
+      cb.id = 'cx-quic';
+      var helpId = 'cx-quic-help';
+      cb.setAttribute('aria-describedby', helpId);
+      cb.addEventListener('change', function () {
+        try { model.setBlockQuic(id, cb.checked); msg(''); } catch (e) { msg(e.message, 'err'); return; }
+        updateSelectedServiceSummary();
+        refreshChanges();
+      });
       lw.appendChild(cb); lw.appendChild(el('span', null, 'Блокировать QUIC (UDP/443)'));
       wrap.appendChild(lw);
-      wrap.appendChild(el('div', 'hint', 'Приложения сервиса перейдут на обычный HTTPS (TCP). Включайте, если сервис не открывается или ' +
-        'работает плохо через QUIC (например, ChatGPT через прокси). Нужен QUIC в sniffer: конфига.'));
+      var help = el('p', 'hint', 'Приложения сервиса перейдут на обычный HTTPS (TCP). Включайте, если сервис не открывается или ' +
+        'работает плохо через QUIC (например, ChatGPT через прокси). Нужен QUIC в sniffer: конфига.');
+      help.id = helpId;
+      wrap.appendChild(help);
       return wrap;
+    }
+
+    function applyServiceIconVisual(iconBox, url) {
+      clear(iconBox);
+      iconBox.className = 'cx-service-icon';
+      if (url && /^https?:\/\/[^\s"'#]+$/.test(url)) {
+        var img = el('img'); img.alt = '';
+        iconBox.className = 'cx-service-icon has-image';
+        img.addEventListener('error', function () { img.hidden = true; iconBox.className = 'cx-service-icon'; });
+        img.src = url;
+        iconBox.appendChild(img);
+      }
     }
 
     function serviceIconRow(id) {
       var svc = model.services().filter(function (s) { return s.id === id; })[0];
+      var dr = getSvcDraft(id);
       var resetUrl = svc.user ? '' : model.defaultServiceIcon(id);
+      var currentUrl = dr.iconUrl !== null ? dr.iconUrl : model.serviceIcon(id);
       var wrap = el('div', 'cx-icon-picker');
-      wrap.appendChild(el('label', null, 'Иконка группы'));
-      var row = el('div', 'cx-icon-row');
-      var iconIn = el('input'); iconIn.type = 'url'; iconIn.value = model.serviceIcon(id);
+
+      var topRow = el('div', 'cx-icon-summary-row');
+      var previewIcon = el('span', 'cx-service-icon cx-service-icon-lg');
+      previewIcon.setAttribute('aria-hidden', 'true');
+      applyServiceIconVisual(previewIcon, currentUrl.trim());
+      var toggleBtn = button('Сменить иконку', 'small muted');
+      var fieldBox = el('div', 'cx-icon-field');
+      var isOpen = Boolean(dr.iconOpen || dr.iconErr);
+      fieldBox.hidden = !isOpen;
+      toggleBtn.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+      topRow.appendChild(previewIcon);
+      topRow.appendChild(toggleBtn);
+      wrap.appendChild(topRow);
+
+      var urlLbl = el('label', null, 'URL иконки');
+      urlLbl.setAttribute('for', 'cx-icon-url');
+      fieldBox.appendChild(urlLbl);
+      var iconIn = el('input');
+      iconIn.id = 'cx-icon-url';
+      iconIn.type = 'url';
+      iconIn.inputMode = 'url';
+      iconIn.spellcheck = false;
+      iconIn.value = currentUrl;
       iconIn.placeholder = 'https://example.org/icon.svg';
-      iconIn.setAttribute('aria-label', 'URL иконки группы');
-      var save = button('Сохранить иконку', 'small');
-      save.addEventListener('click', function () { edit(function () { model.setServiceIcon(id, iconIn.value.trim()); }); });
-      iconIn.addEventListener('keydown', function (e) { if (e.key === 'Enter') { save.click(); } });
-      row.appendChild(iconIn); row.appendChild(save);
-      wrap.appendChild(row);
-      var preview = el('div', 'cx-icon-preview'); wrap.appendChild(preview);
+      var iconErrId = 'cx-icon-msg';
+      iconIn.setAttribute('aria-describedby', iconErrId);
+      fieldBox.appendChild(iconIn);
+
+      var iconErrEl = el('p', 'xk-err');
+      iconErrEl.id = iconErrId;
+      fieldBox.appendChild(iconErrEl);
+
+      var preview = el('div', 'cx-icon-preview');
+      fieldBox.appendChild(preview);
+
       function showPreview() {
         clear(preview);
         var url = iconIn.value.trim();
-        if (!url) { return; }
-        if (!/^https?:\/\/[^\s"'#]+$/.test(url)) {
-          preview.appendChild(el('span', 'hint', 'Укажите прямой URL без пробелов, кавычек и #.'));
-          return;
-        }
+        applyServiceIconVisual(previewIcon, url);
+        var headIcon = svcEditorEl && svcEditorEl.querySelector && svcEditorEl.querySelector('.cx-svc-editor-top .cx-service-icon');
+        if (headIcon) { applyServiceIconVisual(headIcon, url); }
+        var rowRec = svcRowMap[id];
+        if (rowRec && rowRec.icon) { applyServiceIconVisual(rowRec.icon, url); }
+        if (!url || !/^https?:\/\/[^\s"'#]+$/.test(url)) { return; }
         var img = el('img'); img.alt = 'Текущая иконка группы';
         img.addEventListener('error', function () {
           if (img.parentNode !== preview) { return; }
@@ -404,21 +591,58 @@ export function renderConstructor(modeBar, opts) {
         });
         preview.appendChild(img); img.src = url;
       }
-      iconIn.addEventListener('change', showPreview);
+
+      function applyIconValue(raw) {
+        dr.iconUrl = raw;
+        var err = validateIconUrl(raw);
+        dr.iconErr = err;
+        iconIn.setAttribute('aria-invalid', err ? 'true' : 'false');
+        iconErrEl.textContent = err;
+        iconErrEl.hidden = !err;
+        if (!err) {
+          try { model.setServiceIcon(id, iconIn.value.trim()); } catch (e) {
+            dr.iconErr = e.message;
+            iconIn.setAttribute('aria-invalid', 'true');
+            iconErrEl.textContent = e.message;
+            iconErrEl.hidden = false;
+          }
+        }
+        showPreview();
+      }
+
+      var initIconErr = dr.iconErr || validateIconUrl(iconIn.value);
+      dr.iconErr = initIconErr;
+      iconIn.setAttribute('aria-invalid', initIconErr ? 'true' : 'false');
+      iconErrEl.textContent = initIconErr;
+      iconErrEl.hidden = !initIconErr;
       showPreview();
+
+      iconIn.addEventListener('input', function () {
+        applyIconValue(iconIn.value);
+        msg('');
+        refreshChanges();
+      });
+
       var actions = el('div', 'cx-icon-row');
-      var choose = button('Выбрать из каталога', 'secondary');
-      var reset = button(svc.user || !resetUrl ? 'Без иконки' : 'Вернуть иконку шаблона', 'secondary');
-      actions.appendChild(choose); actions.appendChild(reset); wrap.appendChild(actions);
+      var choose = button('Выбрать из каталога', 'small muted');
+      var reset = button(svc.user || !resetUrl ? 'Без иконки' : 'Вернуть иконку шаблона', 'small muted');
+      actions.appendChild(choose); actions.appendChild(reset);
+      fieldBox.appendChild(actions);
+
       reset.addEventListener('click', function () {
         iconIn.value = resetUrl;
-        edit(function () { model.setServiceIcon(id, iconIn.value.trim()); });
+        applyIconValue(resetUrl);
+        msg('');
+        refreshChanges();
       });
+
       var catalogBox = el('div', 'cx-icon-picker'); catalogBox.hidden = true;
       var search = el('input'); search.type = 'search'; search.placeholder = 'Поиск иконки';
       search.setAttribute('aria-label', 'Поиск иконки для группы');
       var options = el('div', 'cx-icon-options');
-      catalogBox.appendChild(search); catalogBox.appendChild(options); wrap.appendChild(catalogBox);
+      catalogBox.appendChild(search); catalogBox.appendChild(options);
+      fieldBox.appendChild(catalogBox);
+
       var entries = null;
       function showOptions() {
         clear(options);
@@ -437,8 +661,9 @@ export function renderConstructor(modeBar, opts) {
           option.appendChild(el('span', 'cx-icon-name', item.label));
           option.addEventListener('click', function () {
             iconIn.value = item.url;
-            showPreview();
-            edit(function () { model.setServiceIcon(id, iconIn.value.trim()); });
+            applyIconValue(item.url);
+            msg('');
+            refreshChanges();
           });
           options.appendChild(option); img.src = item.url;
         });
@@ -458,52 +683,121 @@ export function renderConstructor(modeBar, opts) {
         });
         search.focus();
       });
+
+      toggleBtn.addEventListener('click', function () {
+        fieldBox.hidden = !fieldBox.hidden;
+        dr.iconOpen = !fieldBox.hidden;
+        toggleBtn.setAttribute('aria-expanded', dr.iconOpen ? 'true' : 'false');
+        if (dr.iconOpen) { iconIn.focus(); }
+      });
+
+      wrap.appendChild(fieldBox);
       return wrap;
     }
 
-    function serviceRow(s) {
-      var box = el('div');
-      var r = el('div', 'xk-row cx-row' + (s.deleted ? ' off cx-service-removed' : ''));
-      var doms = model.domains(s.id).filter(function (d) { return !d.removed; }).length;
-      var rules = model.sources(s.id).length + (s.user ? 0 : model.rules(s.id).filter(function (x) { return !x.removed; }).length);
-      var name = el('span', 'xk-val cx-service-name');
-      var icon = el('span', 'cx-service-icon');
-      icon.setAttribute('aria-hidden', 'true');
-      var iconUrl = model.serviceIcon(s.id);
-      if (iconUrl) {
-        var img = el('img'); img.alt = '';
-        icon.className += ' has-image';
-        img.addEventListener('error', function () { img.hidden = true; icon.className = 'cx-service-icon'; });
-        img.src = iconUrl; icon.appendChild(img);
-      }
-      name.appendChild(icon);
-      name.appendChild(document.createTextNode(s.name));
-      r.appendChild(name);
-      r.appendChild(el('span', 'geo-code', (s.user ? 'свой · ' : '') + 'доменов: ' + doms + ', наборов и правил: ' + rules +
-        (model.blockQuic(s.id) ? ' · QUIC заблокирован' : '')));
-      if (!s.deleted) {
-        var t = button(expanded[s.id] ? 'Свернуть' : 'Домены и правила', 'small muted');
-        t.setAttribute('aria-expanded', expanded[s.id] ? 'true' : 'false');
-        t.addEventListener('click', function () { expanded[s.id] = !expanded[s.id]; draw(); });
-        r.appendChild(t);
-      }
-      if (s.deleted) { r.appendChild(el('span', 'cx-service-removed-note', 'Убрана')); }
-      var del = button(s.deleted ? 'Вернуть' : (s.user ? 'Удалить' : 'Убрать'), 'small muted');
-      del.setAttribute('aria-label', (s.deleted ? 'Вернуть ' : (s.user ? 'Удалить ' : 'Убрать ')) + s.name);
-      del.addEventListener('click', function () {
-        edit(function () {
-          if (s.deleted) { model.restoreService(s.id); }
-          else if (s.user) { model.removeUserService(s.id); }
-          else { model.deleteService(s.id); }
-        });
+    function updateSelectedServiceSummary() {
+      if (!selectedServiceId || !svcEditorEl) { return; }
+      var s = model.services().filter(function (item) { return item.id === selectedServiceId; })[0];
+      if (!s) { return; }
+      var sum = serviceSummaryText(s);
+      var edSum = svcEditorEl && svcEditorEl.querySelector && svcEditorEl.querySelector('.cx-svc-editor-summary');
+      if (edSum) { edSum.textContent = sum; }
+      var rec = svcRowMap[s.id];
+      if (rec && rec.summary) { rec.summary.textContent = sum; }
+    }
+
+    function serviceIsDirty(s) {
+      var dr = svcDrafts[s.id];
+      if (dr && (dr.checkErr || dr.iconErr)) { return true; }
+      if (s.deleted || s.user) { return true; }
+      // сравнение сериализации с initial достаточно быстрое для индикатора
+      return false;
+    }
+
+    function syncServiceListMeta() {
+      if (!svcListEl) { return; }
+      var services = model.services();
+      var initLines = String(initial.services || '');
+      var curLines = String(model.serialize().services || '');
+      services.forEach(function (s) {
+        var rec = svcRowMap[s.id];
+        if (!rec) { return; }
+        if (selectedServiceId === s.id) { rec.btn.setAttribute('aria-current', 'true'); }
+        else if (rec.btn.removeAttribute) { rec.btn.removeAttribute('aria-current'); }
+        else { rec.btn.setAttribute('aria-current', 'false'); }
+        var dr = svcDrafts[s.id];
+        var prefix = '\t' + s.id + '\t';
+        var re = new RegExp('(^|\\n)[^\\t]+\\t' + s.id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(\\t|\\n|$)');
+        var hasLineDiff = initLines !== curLines && (re.test(curLines) !== re.test(initLines) ||
+          curLines.split('\n').filter(function (l) { return l.indexOf(prefix) >= 0 || l.endsWith('\t' + s.id); }).join('\n') !==
+          initLines.split('\n').filter(function (l) { return l.indexOf(prefix) >= 0 || l.endsWith('\t' + s.id); }).join('\n'));
+        var dirty = serviceIsDirty(s) || hasLineDiff || Boolean(dr && (dr.checkUrl !== null && dr.checkUrl !== model.checkUrl(s.id)));
+        rec.dot.hidden = !dirty;
+        rec.summary.textContent = s.deleted ? 'Убрана в черновике' : serviceSummaryText(s);
       });
-      r.appendChild(del);
-      box.appendChild(r);
-      if (expanded[s.id] && !s.deleted) {
-        var p = el('div', 'xk-rows');
-        p.style.marginLeft = '16px';
-        model.domains(s.id).forEach(function (d) { p.appendChild(domainRow(s.id, d)); });
-        p.appendChild(addDomainRow(null, s.id));
+    }
+
+    function openService(id, moveFocus) {
+      if (isCompactSvc() && svcMobileView === 'list') {
+        svcListScroll = window.scrollY || window.pageYOffset || 0;
+      }
+      selectedServiceId = id;
+      svcMobileView = 'editor';
+      if (svcWorkspaceEl) { svcWorkspaceEl.setAttribute('data-view', 'editor'); }
+      renderServiceEditor();
+      syncServiceListMeta();
+      if (isCompactSvc()) { window.scrollTo(0, 0); }
+      if (moveFocus !== false) {
+        var title = svcEditorEl && svcEditorEl.querySelector && svcEditorEl.querySelector('.cx-svc-editor-title');
+        if (title) { title.focus({ preventScroll: true }); }
+      }
+    }
+
+    function renderServiceEditor() {
+      if (!svcEditorEl) { return; }
+      clear(svcEditorEl);
+      var services = model.services();
+      var s = services.filter(function (item) { return item.id === selectedServiceId; })[0];
+      if (!s && services.length) {
+        s = services[0];
+        selectedServiceId = s.id;
+      }
+      if (!s) {
+        svcEditorEl.appendChild(el('div', 'cx-svc-editor-empty', 'Выберите сервис из списка или добавьте новый.'));
+        return;
+      }
+
+      var top = el('div', 'cx-svc-editor-top');
+      var icon = el('span', 'cx-service-icon cx-service-icon-lg');
+      icon.setAttribute('aria-hidden', 'true');
+      applyServiceIconVisual(icon, model.serviceIcon(s.id));
+      var headText = el('div', 'cx-svc-editor-headtext');
+      var title = el('h3', 'cx-svc-editor-title', s.name);
+      title.tabIndex = -1;
+      var sum = el('p', 'cx-svc-editor-summary', s.deleted ? 'Сервис убран в черновике' : serviceSummaryText(s));
+      headText.appendChild(title);
+      headText.appendChild(sum);
+      top.appendChild(icon);
+      top.appendChild(headText);
+      svcEditorEl.appendChild(top);
+
+      var bodyBox = el('div', 'cx-svc-editor-body');
+      if (s.deleted) {
+        var note = el('p', 'hint', 'Сервис помечен на удаление в черновике. После применения его группа и правила будут убраны из config.yaml.');
+        bodyBox.appendChild(note);
+      } else {
+        // 1. Домены и правила
+        var g1 = el('section', 'cx-svc-group');
+        g1.appendChild(el('h4', null, 'Домены и правила'));
+        var doms = model.domains(s.id);
+        if (doms.length) {
+          var domList = el('div', 'xk-rows');
+          doms.forEach(function (d) { domList.appendChild(domainRow(s.id, d)); });
+          g1.appendChild(domList);
+        }
+        g1.appendChild(addDomainRow(null, s.id));
+
+        var rulesRow = el('div', 'cx-svc-rules-row');
         var chips = el('div', 'geo-chips');
         model.rules(s.id).forEach(function (x) {
           var c = button(x.text + (x.removed ? '  ↺' : '  ×'), 'geo-chip' + (x.removed ? ' removed' : ''));
@@ -513,22 +807,169 @@ export function renderConstructor(modeBar, opts) {
           });
           chips.appendChild(c);
         });
-        var addSrc = button('+ набор из базы', 'small muted');
-        addSrc.addEventListener('click', function () { openAdd(s.id); });
-        chips.appendChild(addSrc);
         model.sources(s.id).forEach(function (src) {
           var c = button('набор ' + src.name + (src.kind === 'ipcidr' ? ' (IP)' : '') + '  ×', 'geo-chip');
           c.title = 'Отключить набор';
           c.addEventListener('click', function () { edit(function () { model.removeSource(s.id, src.name, src.kind); }); });
           chips.appendChild(c);
         });
-        if (chips.firstChild) { p.appendChild(chips); }
-        p.appendChild(serviceIconRow(s.id));
-        p.appendChild(quicRow(s.id));
-        p.appendChild(checkUrlRow(s.id));
-        box.appendChild(p);
+        var addSrc = button('+ Подключить набор', 'small muted');
+        addSrc.addEventListener('click', function () { openAdd(s.id); });
+        rulesRow.appendChild(chips);
+        rulesRow.appendChild(addSrc);
+        g1.appendChild(rulesRow);
+        bodyBox.appendChild(g1);
+
+        // 2. Диагностика и QUIC
+        var g2 = el('section', 'cx-svc-group');
+        g2.appendChild(el('h4', null, 'Диагностика и QUIC'));
+        g2.appendChild(checkUrlRow(s.id));
+        g2.appendChild(quicRow(s.id));
+        bodyBox.appendChild(g2);
+
+        // 3. Иконка группы
+        var g3 = el('section', 'cx-svc-group');
+        g3.appendChild(el('h4', null, 'Иконка группы'));
+        g3.appendChild(serviceIconRow(s.id));
+        bodyBox.appendChild(g3);
       }
-      return box;
+      svcEditorEl.appendChild(bodyBox);
+
+      var foot = el('div', 'cx-svc-editor-foot');
+      var del = button(s.deleted ? 'Вернуть сервис' : (s.user ? 'Удалить сервис' : 'Убрать сервис'), s.deleted ? 'small' : 'small danger');
+      del.setAttribute('aria-label', (s.deleted ? 'Вернуть ' : (s.user ? 'Удалить ' : 'Убрать ')) + s.name);
+      del.addEventListener('click', function () {
+        var wasUser = s.user;
+        var nextId = selectedServiceId;
+        edit(function () {
+          if (s.deleted) { model.restoreService(s.id); }
+          else if (s.user) {
+            delete svcDrafts[s.id];
+            model.removeUserService(s.id);
+            var rest = model.services();
+            nextId = rest.length ? rest[0].id : null;
+          } else {
+            model.deleteService(s.id);
+          }
+        });
+        if (wasUser) {
+          selectedServiceId = nextId;
+          if (isCompactSvc()) { svcMobileView = 'list'; }
+          draw();
+          if (isCompactSvc() && svcAddBtnEl) { svcAddBtnEl.focus(); }
+        }
+      });
+      foot.appendChild(del);
+      svcEditorEl.appendChild(foot);
+    }
+
+    function renderServiceList() {
+      var services = model.services();
+      if (!selectedServiceId || !services.some(function (s) { return s.id === selectedServiceId; })) {
+        selectedServiceId = services.length ? services[0].id : null;
+      }
+      clear(svcHost);
+      svcRowMap = {};
+
+      var workspace = el('div', 'cx-svc-workspace');
+      workspace.setAttribute('data-view', svcMobileView);
+      svcWorkspaceEl = workspace;
+
+      var backBtn = button('← К списку сервисов', 'small muted cx-svc-back');
+      backBtn.addEventListener('click', function () {
+        svcMobileView = 'list';
+        workspace.setAttribute('data-view', 'list');
+        var rec = selectedServiceId && svcRowMap[selectedServiceId];
+        if (rec && rec.btn) { rec.btn.focus({ preventScroll: true }); }
+        window.scrollTo(0, svcListScroll);
+      });
+      workspace.appendChild(backBtn);
+
+      var grid = el('div', 'cx-svc-grid');
+
+      // Левая колонка: список сервисов
+      var listPane = el('section', 'cx-svc-list');
+      listPane.setAttribute('aria-label', 'Список сервисов');
+      var listBar = el('div', 'cx-svc-list-bar');
+      var liveCount = services.filter(function (s) { return !s.deleted; }).length;
+      svcListCountEl = el('span', 'cx-svc-list-count', plural(liveCount, 'сервис', 'сервиса', 'сервисов'));
+      svcAddBtnEl = button('+ Добавить сервис из базы', 'small');
+      svcAddBtnEl.addEventListener('click', function () { openAdd(null); });
+      listBar.appendChild(svcListCountEl);
+      listBar.appendChild(svcAddBtnEl);
+      listPane.appendChild(listBar);
+
+      svcListEl = el('div', 'cx-svc-list-content');
+      model.sections().forEach(function (sec) {
+        var inSec = services.filter(function (s) { return s.section === sec.id; });
+        if (!inSec.length) { return; }
+        svcListEl.appendChild(el('h3', 'cx-svc-group-title', sec.title));
+        inSec.forEach(function (s) {
+          var rowBtn = el('button', 'cx-svc-row' + (s.deleted ? ' cx-service-removed' : ''));
+          rowBtn.type = 'button';
+          rowBtn.setAttribute('data-service', s.id);
+          if (selectedServiceId === s.id) { rowBtn.setAttribute('aria-current', 'true'); }
+
+          var icon = el('span', 'cx-service-icon');
+          icon.setAttribute('aria-hidden', 'true');
+          applyServiceIconVisual(icon, model.serviceIcon(s.id));
+
+          var copy = el('span', 'cx-svc-copy');
+          var nameWrap = el('span', 'xk-val cx-service-name');
+          nameWrap.appendChild(icon);
+          nameWrap.appendChild(document.createTextNode(s.name));
+          copy.appendChild(nameWrap);
+          var sumEl = el('span', 'cx-svc-summary', s.deleted ? 'Убрана в черновике' : serviceSummaryText(s));
+          copy.appendChild(sumEl);
+
+          var dot = el('span', 'changed-dot');
+          dot.setAttribute('aria-label', 'Есть правки');
+          dot.hidden = true;
+
+          rowBtn.appendChild(copy);
+          rowBtn.appendChild(dot);
+          rowBtn.addEventListener('click', function () { openService(s.id, true); });
+          svcRowMap[s.id] = { btn: rowBtn, icon: icon, summary: sumEl, dot: dot };
+          svcListEl.appendChild(rowBtn);
+        });
+      });
+      if (!services.length) {
+        svcListEl.appendChild(el('p', 'hint cx-svc-empty', 'Добавьте сервис из базы или создайте вручную ниже.'));
+      }
+      listPane.appendChild(svcListEl);
+
+      // Свой сервис вручную - компактно под списком
+      var manualWrap = el('details', 'cx-svc-manual');
+      manualWrap.appendChild(el('summary', null, 'Создать свой сервис вручную'));
+      var manualBody = el('div', 'cx-svc-manual-body');
+      var nameIn = el('input'); nameIn.type = 'text'; nameIn.placeholder = 'Имя группы, например Netflix';
+      nameIn.setAttribute('aria-label', 'Имя своего сервиса');
+      var secSel = el('select'); secSel.setAttribute('aria-label', 'Раздел');
+      model.sections().forEach(function (sec) { var o = el('option', null, sec.title); o.value = sec.id; secSel.appendChild(o); });
+      secSel.value = 'other';
+      var addBtn = button('Создать', 'small');
+      addBtn.addEventListener('click', function () {
+        var id = null;
+        edit(function () { id = model.addService(nameIn.value.trim(), secSel.value); });
+        if (id) { openService(id, true); }
+      });
+      manualBody.appendChild(nameIn);
+      manualBody.appendChild(secSel);
+      manualBody.appendChild(addBtn);
+      manualBody.appendChild(el('p', 'hint', 'Новый сервис появится как группа с выбором; добавьте ему домены в редакторе.'));
+      manualWrap.appendChild(manualBody);
+      listPane.appendChild(manualWrap);
+
+      // Правая колонка: редактор выбранного сервиса
+      svcEditorEl = el('section', 'cx-svc-editor');
+      svcEditorEl.setAttribute('aria-label', 'Редактор сервиса');
+
+      grid.appendChild(listPane);
+      grid.appendChild(svcEditorEl);
+      workspace.appendChild(grid);
+      svcHost.appendChild(workspace);
+
+      renderServiceEditor();
     }
 
     // Окно «Добавить сервис из базы» (targetId пуст) или «Подключить набор»
@@ -838,7 +1279,8 @@ export function renderConstructor(modeBar, opts) {
           err.textContent = e.message; return;
         }
         close();
-        expanded[id] = true;
+        selectedServiceId = id;
+        svcMobileView = 'editor';
         msg(note, note ? 'ok' : null);
         draw();
       });
@@ -853,38 +1295,7 @@ export function renderConstructor(modeBar, opts) {
       svcHost.style.minHeight = svcHost.offsetHeight + 'px';
       modCards.render();
       var services = model.services();
-      clear(svcHost);
-      var top = el('div', 'btn-row');
-      var addFromBase = button('+ Добавить сервис из базы', 'submit');
-      addFromBase.style.marginTop = '0';
-      addFromBase.addEventListener('click', function () { openAdd(null); });
-      top.appendChild(addFromBase);
-      svcHost.appendChild(top);
-      model.sections().forEach(function (sec) {
-        var inSec = services.filter(function (s) { return s.section === sec.id; });
-        if (!inSec.length) { return; }
-        svcHost.appendChild(el('div', 'geo-group-title', sec.title));
-        var rows = el('div', 'xk-rows');
-        inSec.forEach(function (s) { rows.appendChild(serviceRow(s)); });
-        svcHost.appendChild(rows);
-      });
-      // свой сервис без набора из базы - только с доменами
-      svcHost.appendChild(el('div', 'geo-group-title', 'Свой сервис вручную'));
-      var add = el('div', 'xk-add');
-      var name = el('input'); name.type = 'text'; name.placeholder = 'Имя группы, например Netflix';
-      name.setAttribute('aria-label', 'Имя своего сервиса');
-      var secSel = el('select'); secSel.setAttribute('aria-label', 'Раздел');
-      model.sections().forEach(function (sec) { var o = el('option', null, sec.title); o.value = sec.id; secSel.appendChild(o); });
-      secSel.value = 'other';
-      var addBtn = button('Создать', 'submit');
-      addBtn.addEventListener('click', function () {
-        var id = null;
-        edit(function () { id = model.addService(name.value.trim(), secSel.value); });
-        if (id) { expanded[id] = true; draw(); }
-      });
-      add.appendChild(name); add.appendChild(secSel); add.appendChild(addBtn);
-      svcHost.appendChild(add);
-      svcHost.appendChild(el('p', 'hint', 'Новый сервис появится как группа с выбором (как остальные); добавьте ему домены.'));
+      renderServiceList();
 
       clear(domHost);
       var any = false;
@@ -933,6 +1344,18 @@ export function renderConstructor(modeBar, opts) {
     });
 
     applyBtn.addEventListener('click', function () {
+      var svcErrs = serviceErrorList();
+      if (svcErrs.length) {
+        var bad = svcErrs[0];
+        var dr = getSvcDraft(bad.id);
+        if (bad.field === 'iconUrl') { dr.iconOpen = true; }
+        svcBlk.select();
+        openService(bad.id, false);
+        msg(bad.name + ' · ' + bad.message, 'err');
+        var badField = svcEditorEl && svcEditorEl.querySelector && svcEditorEl.querySelector(bad.field === 'iconUrl' ? '#cx-icon-url' : '#cx-check-url');
+        if (badField) { badField.focus(); }
+        return;
+      }
       busy(true); clear(chOut);
       chOut.appendChild(el('p', 'hint', 'Применяю: сборка, mihomo -t, бэкап, перезапуск ядра - до пары минут...'));
       post('/api/constructor/apply?base=' + encodeURIComponent(data.base || '')).then(function (r) {

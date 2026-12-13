@@ -73,9 +73,11 @@ export function renderLog() {
   stopLogPolling();
   clearApp();
   var c = card('Журнал');
+  var bar = el('div', 'log-bar');
   var status = el('p', 'hint', 'Подключение...');
-  c.appendChild(status);
-  var row = el('div', 'row-checkbox');
+  status.setAttribute('role', 'status');
+  bar.appendChild(status);
+  var row = el('div', 'row-checkbox log-auto');
   var auto = el('input');
   auto.type = 'checkbox';
   auto.id = 'logAutoScroll';
@@ -84,7 +86,8 @@ export function renderLog() {
   var autoLabel = el('label', null, 'Автопрокрутка');
   autoLabel.setAttribute('for', 'logAutoScroll');
   row.appendChild(autoLabel);
-  c.appendChild(row);
+  bar.appendChild(row);
+  c.appendChild(bar);
   var pre = el('div', 'update-console live-log');
   pre.setAttribute('role', 'log');
   pre.setAttribute('aria-live', 'polite');

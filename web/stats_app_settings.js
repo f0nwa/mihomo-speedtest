@@ -468,6 +468,8 @@ function buildSettingsForm(values) {
     form.appendChild(c);
   });
 
+  var actionsBar = el('div', 'card settings-actions');
+  actionsBar.appendChild(el('p', 'hint', '«Сохранить» записывает параметры спидтеста. «Сохранить и запустить» сразу запускает новый прогон.'));
   var btnRow = el('div', 'btn-row');
   var saveBtn = el('button', 'submit', 'Сохранить');
   saveBtn.type = 'submit';
@@ -475,7 +477,8 @@ function buildSettingsForm(values) {
   saveRunBtn.type = 'submit';
   btnRow.appendChild(saveBtn);
   btnRow.appendChild(saveRunBtn);
-  form.appendChild(btnRow);
+  actionsBar.appendChild(btnRow);
+  form.appendChild(actionsBar);
 
   // Какая кнопка нажата - запоминаем по клику (событие click срабатывает
   // раньше submit), чтобы после успешного сохранения решить, звать ли

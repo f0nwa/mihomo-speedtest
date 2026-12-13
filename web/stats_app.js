@@ -17,12 +17,36 @@ import { renderXkeen, stopXkeenPolling, xkeenDirty } from './app-xkeen.js';
 import { filesDirty, renderFiles, stopFiles } from './app-files.js';
 import { renderDiag, stopDiagPolling } from './app-diag.js';
 
+var ROUTE_TITLES = {
+  '/': 'Статистика',
+  '/stats': 'Статистика',
+  '/diag': 'Диагностика',
+  '/settings': 'Настройки',
+  '/config': 'Конфиг',
+  '/xkeen': 'XKeen',
+  '/files': 'Файлы',
+  '/log': 'Журнал',
+  '/updates': 'Обновления'
+};
+
 function updateActiveNav(path) {
   var links = document.querySelectorAll('nav a[data-link]');
+  var activeLink = null;
   for (var i = 0; i < links.length; i++) {
     var href = links[i].getAttribute('href');
     var isActive = href === path || (path === '/' && href === '/stats');
     links[i].classList.toggle('active', isActive);
+    if (isActive) {
+      links[i].setAttribute('aria-current', 'page');
+      activeLink = links[i];
+    } else {
+      links[i].removeAttribute('aria-current');
+    }
+  }
+  var title = ROUTE_TITLES[path] || 'Статистика';
+  document.title = title + ' · Mihomo-Speedtest';
+  if (activeLink && activeLink.parentElement && activeLink.parentElement.scrollWidth > activeLink.parentElement.clientWidth) {
+    activeLink.parentElement.scrollLeft = Math.max(0, activeLink.offsetLeft - activeLink.parentElement.offsetLeft - 12);
   }
 }
 
@@ -176,6 +200,7 @@ function renderAuthForm(mode) {
   brand.appendChild(el('p', 'meta', 'УЗЕЛ УПРАВЛЕНИЯ'));
   box.appendChild(brand);
   var c = card(mode === 'setup' ? 'Первичная настройка' : 'Вход');
+  document.title = (mode === 'setup' ? 'Первичная настройка' : 'Вход') + ' · Mihomo-Speedtest';
   c.classList.add('auth-card');
   var form = el('form', 'auth-form');
   if (mode === 'setup') {

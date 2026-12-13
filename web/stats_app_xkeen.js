@@ -139,7 +139,39 @@ export function stopXkeenPolling() {
 // прячутся - несохранённые правки списков остаются на месте.
 var xkSection = 'cmd';
 var xkGroup = 0; // выбранный блок команд
+var xkQuery = ''; // текущий поисковый запрос по всему каталогу
 var xkSecs = null; // { cmd|net: { btn, sub, pane } }
+
+// Поиск по всему каталогу команд XKeen (73 команды в 17 блоках):
+// 0 - точное совпадение флага, 1 - начало флага (с префиксом xkeen или без),
+// 2 - все слова запроса встречаются в флаге, описании или названии блока.
+export function searchXkeenCommands(query) {
+  var raw = String(query || '').trim().toLowerCase();
+  if (!raw) { return null; }
+  var stripped = raw.replace(/^xkeen\s+/, '').trim();
+  if (!stripped) { return null; }
+  var tokens = stripped.split(/\s+/).filter(Boolean);
+  var hits = [];
+  XKEEN_COMMANDS.forEach(function (group) {
+    var groupLower = group.title.toLowerCase();
+    group.items.forEach(function (cmd) {
+      var flagLower = cmd.flag.toLowerCase();
+      var rank = -1;
+      if (flagLower === stripped || (stripped[0] !== '-' && flagLower === '-' + stripped)) {
+        rank = 0;
+      } else if (flagLower.indexOf(stripped) === 0 || (stripped[0] !== '-' && flagLower.indexOf('-' + stripped) === 0)) {
+        rank = 1;
+      } else {
+        var hay = flagLower + ' ' + cmd.desc.toLowerCase() + ' ' + groupLower;
+        var ok = tokens.every(function (tok) { return hay.indexOf(tok) >= 0; });
+        if (ok) { rank = 2; }
+      }
+      if (rank >= 0) { hits.push({ cmd: cmd, group: group, rank: rank }); }
+    });
+  });
+  hits.sort(function (a, b) { return a.rank - b.rank; });
+  return hits;
+}
 
 function showSection(name) {
   xkSection = name;
@@ -190,21 +222,79 @@ export function renderXkeen() {
 }
 
 // Команд много, поэтому блоки переключаются вкладками-кнопками: на экране
-// всегда один блок, длинной прокрутки нет.
+// всегда один блок, длинной прокрутки нет. Поле поиска ищет по всему каталогу.
 function buildCommands(host) {
   var c = el('section', 'card');
-  c.appendChild(el('p', 'hint', 'Каждая кнопка выполняет одну команду XKeen на роутере. ' +
+  c.appendChild(el('h2', null, 'Команды XKeen'));
+  c.appendChild(el('p', 'hint xk-intro', 'Каждая кнопка выполняет одну команду XKeen на роутере. ' +
     'Сначала откроется окно с описанием, команда пойдёт только после «Отправить». ' +
     'Если команда задаёт вопросы, отвечайте на них в этом же окне.'));
+
+  var searchBar = el('div', 'xk-search-bar');
+  var searchLbl = el('label', 'visually-hidden', 'Поиск команды XKeen');
+  searchLbl.setAttribute('for', 'xk-cmd-search');
+  var searchIn = el('input');
+  searchIn.id = 'xk-cmd-search';
+  searchIn.type = 'search';
+  searchIn.placeholder = 'Поиск по всем командам: -i, xkeen -mte, резервная копия mihomo...';
+  searchIn.value = xkQuery;
+  searchIn.autocomplete = 'off';
+  var clearBtn = el('button', 'theme-btn xk-search-clear', 'Очистить');
+  clearBtn.type = 'button';
+  clearBtn.hidden = !xkQuery.trim();
+  var searchMeta = el('span', 'hint xk-search-meta');
+  searchMeta.setAttribute('role', 'status');
+  searchBar.appendChild(searchLbl);
+  searchBar.appendChild(searchIn);
+  searchBar.appendChild(clearBtn);
+  c.appendChild(searchBar);
+  c.appendChild(searchMeta);
+
   var tabs = el('div', 'xk-gtabs');
   tabs.setAttribute('role', 'group');
   tabs.setAttribute('aria-label', 'Блоки команд');
   var body = el('div');
   c.appendChild(tabs);
   c.appendChild(body);
+
+  function renderCmdRow(cmd, group, showGroup) {
+    var row = el('div', 'xk-cmd' + (cmd.danger ? ' danger' : ''));
+    row.appendChild(el('code', 'xk-flag', cmd.flag));
+    var descWrap = el('div', 'xk-cdesc-wrap');
+    descWrap.appendChild(el('span', 'xk-cdesc', cmd.desc));
+    if (showGroup) {
+      descWrap.appendChild(el('span', 'xk-cmd-group', group.title));
+    }
+    row.appendChild(descWrap);
+    var b = el('button', 'theme-btn xk-btn' + (cmd.danger ? ' danger' : ''), 'Выполнить');
+    b.type = 'button';
+    b.setAttribute('aria-label', 'xkeen ' + cmd.flag + ' - ' + cmd.desc);
+    b.addEventListener('click', function () { openDialog(cmd, group); });
+    row.appendChild(b);
+    return row;
+  }
+
   var draw = function () {
     while (tabs.firstChild) { tabs.removeChild(tabs.firstChild); }
     while (body.firstChild) { body.removeChild(body.firstChild); }
+    var hits = searchXkeenCommands(xkQuery);
+    clearBtn.hidden = !xkQuery.trim();
+    if (hits !== null) {
+      tabs.hidden = true;
+      searchMeta.textContent = hits.length ? ('Найдено команд: ' + hits.length) : '';
+      var resBox = el('div', 'xk-group');
+      if (!hits.length) {
+        resBox.appendChild(el('div', 'xk-empty', 'Команды по запросу «' + xkQuery.trim() + '» не найдены. Попробуйте флаг (например -i или xkeen -mte) или слово из описания.'));
+      } else {
+        var resRows = el('div', 'xk-cmds');
+        hits.forEach(function (item) { resRows.appendChild(renderCmdRow(item.cmd, item.group, true)); });
+        resBox.appendChild(resRows);
+      }
+      body.appendChild(resBox);
+      return;
+    }
+    tabs.hidden = false;
+    searchMeta.textContent = '';
     XKEEN_COMMANDS.forEach(function (group, gi) {
       var t = el('button', 'xk-gtab' + (gi === xkGroup ? ' on' : ''), group.title);
       t.type = 'button';
@@ -217,20 +307,28 @@ function buildCommands(host) {
     box.appendChild(el('h3', 'xk-group-title', group.title));
     if (group.note) { box.appendChild(el('p', 'hint', group.note)); }
     var rows = el('div', 'xk-cmds');
-    group.items.forEach(function (cmd) {
-      var row = el('div', 'xk-cmd' + (cmd.danger ? ' danger' : ''));
-      row.appendChild(el('code', 'xk-flag', cmd.flag));
-      row.appendChild(el('span', 'xk-cdesc', cmd.desc));
-      var b = el('button', 'theme-btn xk-btn' + (cmd.danger ? ' danger' : ''), 'Выполнить');
-      b.type = 'button';
-      b.setAttribute('aria-label', 'xkeen ' + cmd.flag + ' - ' + cmd.desc);
-      b.addEventListener('click', function () { openDialog(cmd, group); });
-      row.appendChild(b);
-      rows.appendChild(row);
-    });
+    group.items.forEach(function (cmd) { rows.appendChild(renderCmdRow(cmd, group, false)); });
     box.appendChild(rows);
     body.appendChild(box);
   };
+  searchIn.addEventListener('input', function () {
+    xkQuery = searchIn.value;
+    draw();
+  });
+  searchIn.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && xkQuery) {
+      e.preventDefault();
+      xkQuery = '';
+      searchIn.value = '';
+      draw();
+    }
+  });
+  clearBtn.addEventListener('click', function () {
+    xkQuery = '';
+    searchIn.value = '';
+    draw();
+    searchIn.focus();
+  });
   draw();
   host.appendChild(c);
 }
@@ -240,8 +338,12 @@ function buildCommands(host) {
 function openDialog(cmd, group) {
   stopXkeenPolling();
   var d = el('dialog', 'xk-dialog');
+  var titleId = 'xk-dlg-title';
+  d.setAttribute('aria-labelledby', titleId);
   var head = el('div', 'xk-head');
-  head.appendChild(el('b', null, 'xkeen ' + cmd.flag));
+  var titleEl = el('b', 'xk-dlg-title', 'xkeen ' + cmd.flag);
+  titleEl.id = titleId;
+  head.appendChild(titleEl);
   head.appendChild(el('span', 'hint', group.title));
   var status = el('span', 'xk-status');
   head.appendChild(status);

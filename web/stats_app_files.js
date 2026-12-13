@@ -341,24 +341,6 @@ function drawList() {
   bar.appendChild(toolBtn('Загрузить', 'fm-primary', function () { input.click(); }));
   bar.appendChild(toolBtn('Папка', '', makeDir));
   bar.appendChild(toolBtn('Файл', '', makeFile));
-  var sort = el('select', 'fm-sort');
-  [['name', 'по имени'], ['size', 'по размеру'], ['mtime', 'по дате']].forEach(function (o) {
-    var opt = el('option', null, o[1]);
-    opt.value = o[0];
-    if (o[0] === fm.sort) { opt.selected = true; }
-    sort.appendChild(opt);
-  });
-  sort.setAttribute('aria-label', 'Сортировка');
-  sort.addEventListener('change', function () { fm.sort = sort.value; drawList(); });
-  bar.appendChild(sort);
-  var hid = el('label', 'fm-hid');
-  var cb = el('input');
-  cb.type = 'checkbox';
-  cb.checked = fm.hidden;
-  cb.addEventListener('change', function () { fm.hidden = cb.checked; openDir(fm.cwd, true); });
-  hid.appendChild(cb);
-  hid.appendChild(document.createTextNode(' .bak/.part'));
-  bar.appendChild(hid);
   col.appendChild(bar);
 
   var drop = el('div', 'fm-drop', 'Перетащите файлы сюда');
@@ -375,6 +357,7 @@ function drawList() {
   fm.progress = el('div', 'fm-progress');
   col.appendChild(fm.progress);
 
+  var controls = el('div', 'fm-controls');
   var find = el('div', 'fm-find');
   var q = el('input');
   q.type = 'search';
@@ -409,7 +392,29 @@ function drawList() {
     if (fm.query.trim() && !isLiveFilter()) { runSearch(); } else { drawList(); }
   });
   find.appendChild(scope);
-  col.appendChild(find);
+  controls.appendChild(find);
+
+  var viewOpts = el('div', 'fm-view-opts');
+  var sort = el('select', 'fm-sort');
+  [['name', 'по имени'], ['size', 'по размеру'], ['mtime', 'по дате']].forEach(function (o) {
+    var opt = el('option', null, o[1]);
+    opt.value = o[0];
+    if (o[0] === fm.sort) { opt.selected = true; }
+    sort.appendChild(opt);
+  });
+  sort.setAttribute('aria-label', 'Сортировка');
+  sort.addEventListener('change', function () { fm.sort = sort.value; drawList(); });
+  viewOpts.appendChild(sort);
+  var hid = el('label', 'fm-hid');
+  var cb = el('input');
+  cb.type = 'checkbox';
+  cb.checked = fm.hidden;
+  cb.addEventListener('change', function () { fm.hidden = cb.checked; openDir(fm.cwd, true); });
+  hid.appendChild(cb);
+  hid.appendChild(document.createTextNode(' .bak/.part'));
+  viewOpts.appendChild(hid);
+  controls.appendChild(viewOpts);
+  col.appendChild(controls);
   fm.findInfo = el('div', 'hint fm-found');
   col.appendChild(fm.findInfo);
   fm.findInput = q;
