@@ -264,8 +264,9 @@ function openDir(path, silent) {
   if (!fm) { return Promise.resolve(); }
   if (fm.dirty && !silent && !window.confirm('Несохранённые правки файла пропадут. Перейти?')) { return Promise.resolve(); }
   var guard = fm.guard;
+  var seq = (fm.dirSeq = (fm.dirSeq || 0) + 1);
   return fetchJson('/api/fm/list?path=' + enc(path) + '&hidden=' + (fm.hidden ? '1' : '0')).then(function (data) {
-    if (!guard()) { return; }
+    if (!guard() || !fm || fm.dirSeq !== seq) { return; }
     if (data.path !== fm.cwd) { fm.query = ''; fm.results = null; }
     fm.cwd = data.path;
     fm.listing = data;
@@ -274,7 +275,7 @@ function openDir(path, silent) {
     setView('list');
     return revealPath(data.path);
   }, function (err) {
-    if (!guard()) { return; }
+    if (!guard() || !fm || fm.dirSeq !== seq) { return; }
     if (!fm.listing) { fm.cwd = '/'; fm.listing = { entries: [], path: '/', truncated: false }; drawList(); drawTree(); }
     fail(err);
   });
@@ -477,13 +478,14 @@ function runSearch() {
   }
   fm.findInfo.textContent = 'Ищу «' + name + '» в ' + base + '...';
   var guard = fm.guard;
+  var seq = (fm.searchSeq = (fm.searchSeq || 0) + 1);
   fetchJson('/api/fm/find?path=' + enc(base) + '&q=' + enc(name) + '&hidden=' + (fm.hidden ? '1' : '0')).then(function (data) {
-    if (!guard()) { return; }
+    if (!guard() || !fm || fm.searchSeq !== seq) { return; }
     fm.results = data;
     drawList();
     focusFind();
   }, function (err) {
-    if (!guard()) { return; }
+    if (!guard() || !fm || fm.searchSeq !== seq) { return; }
     fm.findInfo.textContent = errText(err);
   });
 }
@@ -571,20 +573,26 @@ function applyFilter() {
 // ----- операции со списком -----
 
 function makeDir() {
+  if (!fm) { return; }
   var name = window.prompt('Имя новой папки:');
   if (!name) { return; }
+  var guard = fm.guard;
   fetchJson('/api/fm/mkdir', jsonBody({ path: joinPath(fm.cwd, name) })).then(function () {
+    if (!guard() || !fm) { return; }
     return openDir(fm.cwd, true);
-  }, fail);
+  }, function (err) { if (guard() && fm) { fail(err); } });
 }
 
 function makeFile() {
+  if (!fm) { return; }
   var name = window.prompt('Имя нового файла:');
   if (!name) { return; }
   var path = joinPath(fm.cwd, name);
+  var guard = fm.guard;
   fetchJson('/api/fm/write', jsonBody({ path: path, content: '' }, 'PUT')).then(function () {
-    return openDir(fm.cwd, true).then(function () { return openFile(path); });
-  }, fail);
+    if (!guard() || !fm) { return; }
+    return openDir(fm.cwd, true).then(function () { if (guard() && fm) { return openFile(path); } });
+  }, function (err) { if (guard() && fm) { fail(err); } });
 }
 
 function jsonBody(obj, method) {
@@ -655,13 +663,15 @@ function drawEditor() {
 }
 
 function openFile(path) {
+  if (!fm) { return Promise.resolve(); }
   if (fm.dirty && !window.confirm('Несохранённые правки пропадут. Открыть другой файл?')) { return Promise.resolve(); }
   var guard = fm.guard;
+  var seq = (fm.fileSeq = (fm.fileSeq || 0) + 1);
   return fetchJson('/api/fm/read?path=' + enc(path)).then(function (data) {
-    if (!guard()) { return; }
+    if (!guard() || !fm || fm.fileSeq !== seq) { return; }
     showFile(path, data);
   }, function (err) {
-    if (!guard()) { return; }
+    if (!guard() || !fm || fm.fileSeq !== seq) { return; }
     var text = errText(err);
     fm.file = { path: path, binary: true };
     fm.dirty = false;
@@ -724,11 +734,14 @@ function showFile(path, data) {
 function saveFile() {
   if (!fm || !fm.file || !fm.editor || fm.file.readonly) { return; }
   var f = fm.file;
+  var guard = fm.guard;
   fetchJson('/api/fm/write', jsonBody({ path: f.path, content: fm.editor.getValue(), mtime: f.mtime }, 'PUT')).then(function (res) {
+    if (!guard() || !fm || fm.file !== f) { return; }
     f.mtime = res.mtime;
     fm.dirty = false;
     fm.status.textContent = 'Сохранено ' + fmtTime(Date.now() / 1000);
   }, function (err) {
+    if (!guard() || !fm || fm.file !== f) { return; }
     if (err && err.message === 'conflict') {
       fm.status.textContent = errText(err) + ' Откройте файл заново, чтобы увидеть чужие правки.';
     } else {
@@ -738,24 +751,31 @@ function saveFile() {
 }
 
 function renameFile() {
+  if (!fm || !fm.file) { return; }
   var f = fm.file;
   var dst = window.prompt('Новый полный путь:', f.path);
   if (!dst || dst === f.path) { return; }
+  var guard = fm.guard;
   fetchJson('/api/fm/rename', jsonBody({ src: f.path, dst: dst })).then(function () {
+    if (!guard() || !fm) { return; }
     fm.file = null; fm.dirty = false; drawEditor();
     return openDir(fm.cwd, true);
-  }, fail);
+  }, function (err) { if (guard() && fm) { fail(err); } });
 }
 
 function removePath(path, recursive) {
+  if (!fm) { return; }
   var what = baseName(path);
   if (!recursive && !window.confirm('Удалить «' + what + '»?')) { return; }
   var body = { path: path };
   if (recursive) { body.recursive = true; body.confirm = path; }
+  var guard = fm.guard;
   fetchJson('/api/fm/delete', jsonBody(body)).then(function () {
+    if (!guard() || !fm) { return; }
     if (fm.file && fm.file.path === path) { fm.file = null; fm.dirty = false; drawEditor(); }
     return openDir(fm.cwd, true);
   }, function (err) {
+    if (!guard() || !fm) { return; }
     if (err && err.message === 'not_empty' && !recursive) {
       var typed = window.prompt('Каталог не пуст. Чтобы удалить его вместе со всем содержимым, введите его путь:\n' + path);
       if (typed === path) { removePath(path, true); }

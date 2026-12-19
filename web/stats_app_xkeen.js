@@ -123,14 +123,24 @@ var XKEEN_COMMANDS = [
 var POLL_MS = 1000;
 var pollTimer = null;
 var dlg = null;
+var stopApplyLogFn = null;
 
-export function stopXkeenPolling() {
-  xk = null;
+function closeDialog() {
   if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
   if (dlg) {
     if (dlg.node.open) { dlg.node.close(); }
     if (dlg.node.parentNode) { dlg.node.parentNode.removeChild(dlg.node); }
     dlg = null;
+  }
+}
+
+export function stopXkeenPolling() {
+  xk = null;
+  closeDialog();
+  if (stopApplyLogFn) {
+    var fn = stopApplyLogFn;
+    stopApplyLogFn = null;
+    fn(true);
   }
 }
 
@@ -336,7 +346,7 @@ function buildCommands(host) {
 // ----- окно-консоль -----
 
 function openDialog(cmd, group) {
-  stopXkeenPolling();
+  closeDialog();
   var d = el('dialog', 'xk-dialog');
   var titleId = 'xk-dlg-title';
   d.setAttribute('aria-labelledby', titleId);
@@ -359,10 +369,10 @@ function openDialog(cmd, group) {
   d.appendChild(foot);
   document.body.appendChild(d);
   dlg = { node: d, cmd: cmd, pre: pre, status: status, foot: foot, closeX: closeX, busy: false, text: '' };
-  closeX.addEventListener('click', function () { if (!dlg.busy) { stopXkeenPolling(); } });
+  closeX.addEventListener('click', function () { if (!dlg.busy) { closeDialog(); } });
   // Esc не закрывает окно, пока команда идёт.
   d.addEventListener('cancel', function (e) {
-    if (dlg && dlg.busy) { e.preventDefault(); } else { e.preventDefault(); stopXkeenPolling(); }
+    if (dlg && dlg.busy) { e.preventDefault(); } else { e.preventDefault(); closeDialog(); }
   });
   showReady();
   d.showModal();
@@ -468,7 +478,7 @@ function showReady() {
   line('~ # xkeen ' + dlg.cmd.flag, 'xk-prompt');
   clearFoot();
   dlg.foot.appendChild(el('span', 'xk-grow'));
-  button('Отмена', 'submit secondary', function () { stopXkeenPolling(); });
+  button('Отмена', 'submit secondary', function () { closeDialog(); });
   var send = button('Отправить ⏎', 'submit', send_);
   send.focus();
 }
@@ -550,7 +560,7 @@ function showDone(code, seconds) {
   button('Скопировать вывод', 'submit secondary', copyOutput);
   dlg.foot.appendChild(el('span', 'xk-grow'));
   button('Выполнить ещё раз', 'submit secondary', showReady);
-  button('Закрыть', 'submit', function () { stopXkeenPolling(); }).focus();
+  button('Закрыть', 'submit', function () { closeDialog(); }).focus();
 }
 
 function copyOutput() {
@@ -1012,6 +1022,11 @@ function setMsg(node) {
 // Журнал применения: опрос /api/xkeen/log, пока идёт запрос сохранения.
 // Возвращает функцию остановки - она ещё раз дочитывает журнал.
 function startApplyLog() {
+  if (stopApplyLogFn) {
+    var prev = stopApplyLogFn;
+    stopApplyLogFn = null;
+    prev(true);
+  }
   var a = xk.apply;
   a.hidden = false;
   while (a.firstChild) { a.removeChild(a.firstChild); }
@@ -1019,8 +1034,10 @@ function startApplyLog() {
   var pre = el('div', 'update-console config-apply-log');
   a.appendChild(pre);
   var timer = null;
+  var stopped = false;
   var load = function () {
     return fetchJson('/api/xkeen/log').then(function (data) {
+      if (stopped && !pre.isConnected) { return; }
       pre.textContent = '';
       String(data.text || '').split('\n').forEach(function (l) {
         if (l) { pre.appendChild(el('div', 'log-line' + (/ОШИБКА/.test(l) ? ' err' : /ГОТОВО/.test(l) ? ' ok' : ''), l)); }
@@ -1028,9 +1045,17 @@ function startApplyLog() {
       pre.scrollTop = pre.scrollHeight;
     }, function () {});
   };
-  var tick = function () { load().then(function () { if (timer !== false) { timer = setTimeout(tick, 1000); } }); };
+  var tick = function () { load().then(function () { if (!stopped) { timer = setTimeout(tick, 1000); } }); };
   tick();
-  return function () { if (timer) { clearTimeout(timer); } timer = false; load(); };
+  var stop = function (silent) {
+    if (stopped) { return; }
+    stopped = true;
+    if (timer) { clearTimeout(timer); timer = null; }
+    if (stopApplyLogFn === stop) { stopApplyLogFn = null; }
+    if (!silent) { load(); }
+  };
+  stopApplyLogFn = stop;
+  return stop;
 }
 
 function bodyFor(keys) {

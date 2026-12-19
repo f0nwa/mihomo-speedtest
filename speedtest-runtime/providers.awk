@@ -17,6 +17,7 @@ BEGIN {
   if (CONFIG != "") {
     in_anchors = 0
     while ((getline aline < CONFIG) > 0) {
+      sub(/\r$/, "", aline)
       if (aline ~ /^anchors:[ \t]*$/) { in_anchors = 1; continue }
       if (in_anchors && aline ~ /^[^ \t#]/) in_anchors = 0
       if (in_anchors) collect_anchor(aline)
@@ -56,6 +57,8 @@ function collect_anchor(line,    outer, seg, inner, val) {
   }
 }
 
+{ sub(/\r$/, "") }
+
 /^proxy-providers:[ \t]*$/ { in_pp = 1; next }
 
 in_pp && /^[^ \t#]/ { flush_provider(); in_pp = 0 }
@@ -85,6 +88,8 @@ in_pp && cur_name != "" {
   if (match($0, /^[ \t]*path:[ \t]*.*$/)) {
     v = $0
     sub(/^[ \t]*path:[ \t]*/, "", v)
+    sub(/[ \t]+#.*$/, "", v)
+    gsub(/[ \t]+$/, "", v)
     gsub(/^["']|["'][ \t]*$/, "", v)
     path = v
   }
@@ -149,6 +154,7 @@ function flush_provider() {
     } else {
       resolved = path
       if (path ~ /^\.\//) resolved = CONFDIR "/" substr(path, 3)
+      else if (path !~ /^\//) resolved = CONFDIR "/" path
       sources[nsrc++] = resolved
       if (ex_filter == "" && merge_name != "" && (merge_name in anchor_filter)) {
         ex_filter = anchor_filter[merge_name]

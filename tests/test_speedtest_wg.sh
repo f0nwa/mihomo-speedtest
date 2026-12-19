@@ -129,7 +129,7 @@ wg_publish_fast 1000000
 [ ! -s "$T/put" ] || fail "тот же состав вызывает перезагрузку"
 printf '500000 n0002\n' > "$WORK/res.txt"
 BIN=/usr/bin/false
-wg_publish_fast 1000000
+if wg_publish_fast 1000000; then fail "не сообщено об ошибке применения WG"; fi
 cmp -s "$MAIN_CONFIG" "$T/good" || fail "ошибка валидации изменила конфиг"
 BIN=/usr/bin/true
 (
@@ -140,18 +140,18 @@ BIN=/usr/bin/true
       *) command cp "$@" ;;
     esac
   }
-  wg_publish_fast 1000000
+  if wg_publish_fast 1000000; then fail "не сообщено об ошибке применения WG"; fi
 )
 cmp -s "$MAIN_CONFIG" "$T/good" || fail "ошибка записи повредила конфиг"
 [ ! -d "$CONFIGEDIT_LOCK" ] || fail "ошибка записи оставила блокировку"
 curl() { return 22; }
-wg_publish_fast 1000000
+if wg_publish_fast 1000000; then fail "не сообщено об ошибке применения WG"; fi
 cmp -s "$MAIN_CONFIG" "$T/good" || fail "ошибка API не откатила конфиг"
 [ ! -d "$CONFIGEDIT_LOCK" ] || fail "блокировка не очищена"
 curl() { printf '%s\n' "$*" >> "$T/put"; }
 mkdir "$CONFIGEDIT_LOCK"
 printf '%s\n' $$ > "$CONFIGEDIT_LOCK/pid"
-wg_publish_fast 1000000
+if wg_publish_fast 1000000; then fail "не сообщено об ошибке применения WG"; fi
 cmp -s "$MAIN_CONFIG" "$T/good" || fail "занятый конфиг изменён"
 rm -rf "$CONFIGEDIT_LOCK"
 # WG, исключённая из текущего замера, сохраняет прежнее участие.
@@ -197,18 +197,18 @@ sed "s/'Blanc_NL_AMS_1', //" "$T/profiles/p2.yaml" > "$T/p2.new"
 mv "$T/p2.new" "$T/profiles/p2.yaml"
 cp "$T/profiles/p2.yaml" "$T/p2.before"
 rm "$MAIN_CONFIG"; ln -s profiles/p2.yaml "$MAIN_CONFIG"
-: > "$RUN_LOG"; wg_publish_fast 1000000
+: > "$RUN_LOG"; if wg_publish_fast 1000000; then fail "не сообщено об ошибке применения WG"; fi
 grep -qF "переключён" "$RUN_LOG" || fail "переключение профиля не замечено"
 cmp -s "$T/profiles/p2.yaml" "$T/p2.before" || fail "записан не тот профиль"
 # цель вне каталога Mihomo, с .. и цепочка - отказ
 for bad in /etc/passwd ../outside.yaml profiles/../profiles/p1.yaml; do
   rm "$MAIN_CONFIG"; ln -s "$bad" "$MAIN_CONFIG"; main_api_init || true
-  : > "$RUN_LOG"; wg_publish_fast 1000000
+  : > "$RUN_LOG"; if wg_publish_fast 1000000; then fail "не сообщено об ошибке применения WG"; fi
   grep -q WARN "$RUN_LOG" || fail "ссылка $bad принята"
 done
 ln -s p1.yaml "$T/profiles/chain.yaml"
 rm "$MAIN_CONFIG"; ln -s profiles/chain.yaml "$MAIN_CONFIG"; main_api_init || true
-: > "$RUN_LOG"; wg_publish_fast 1000000
+: > "$RUN_LOG"; if wg_publish_fast 1000000; then fail "не сообщено об ошибке применения WG"; fi
 grep -qF "цепочки" "$RUN_LOG" || fail "цепочка ссылок принята"
 rm "$MAIN_CONFIG"; RUN_CONFIG_LINK=
 MAIN_CONFIG=$REAL_CONFIG
@@ -265,7 +265,21 @@ grep -q 'МБ/с' "$E/speedtest.log" && fail "в журнале остались
 [ "$(awk -F '\t' '$1 == "Blanc_NL_AMS_1" { print $10 }' "$E/stability.tsv")" = "A" ] || fail "окно стабильности WG-ноды не A"
 
 # --- тот же прогон, но канал медленный: WG проходит порог и попадает в пул напрямую ---
-E=$T/e2e_win; mkdir -p "$E/www"
+for mode in wg mixed; do
+E=$T/e2e_win_$mode; mkdir -p "$E/www"
+# 201-й прогон должен вытеснить только самый старый, в обоих вариантах пула.
+python3 - "$E" <<'PYTEST'
+from pathlib import Path
+import sys, time
+base = Path(sys.argv[1])
+now = int(time.time())
+with (base / 'runs.tsv').open('w') as runs, (base / 'nodes.tsv').open('w') as nodes:
+    for i in range(200):
+        epoch = now - (200 - i) * 10800
+        print(epoch, f"old{i}", 1000000, 500000, 1, 1, 1, 1, 1, "ok", sep="\t", file=runs)
+        print(epoch, 900000, "old", sep="\t", file=nodes)
+(base / 'stability.tsv').write_text("Blanc_NL_AMS_1\tt0\tt0\tt0\t200\t0\t0\t0\t0\t" + "D"*200 + "\n")
+PYTEST
 cat > "$E/sources.yaml" <<'YAML'
 proxies:
   - name: Blanc_NL_AMS_1
@@ -273,11 +287,21 @@ proxies:
     server: wg.example
     port: 51121
 YAML
+if [ "$mode" = mixed ]; then
+  printf '  - name: Regular 1\n    type: vless\n    server: regular.example\n    port: 443\n' >> "$E/sources.yaml"
+fi
 printf 'external-controller: 0.0.0.0:9090\nlisteners:\n  - name: mst-speedtest\n    port: 7896\n' > "$E/config.yaml"
 cat "$E/sources.yaml" >> "$E/config.yaml"
-printf "proxy-groups:\n  - name: '⚡ Быстрый пул'\n    type: url-test\n    # --- FAST_WG_REF:BEGIN ---\n    # --- FAST_WG_REF:END ---\n" >> "$E/config.yaml"
+printf "proxy-groups:\n  - name: '⚡ Быстрый пул'\n    type: url-test\n    use: [fast]\n    # --- FAST_WG_REF:BEGIN ---\n    # --- FAST_WG_REF:END ---\n" >> "$E/config.yaml"
+printf 'proxies:\n  - name: Stale\n    type: direct\n' > "$E/fast.yaml"
+if [ "$mode" = mixed ]; then
+  # Обратный переход из пула с одними WG.
+  cp "$T/e2e_win_wg/config.yaml" "$E/config.yaml"
+fi
 (
   MST_LIB_ONLY=1 . "$SCRIPT"
+  RENDER_STATS=$ROOT/web/render_stats.awk
+  HISTORY_KEEP_RUNS=200; HISTORY_KEEP_DAYS=30; STABILITY_WINDOW=200
   FORCE=0; BLOCK='Russia'; SOURCES=$E/sources.yaml; MAIN_CONFIG=$E/config.yaml
   PREP=$ROOT/speedtest-runtime/prep.awk; NODE_STATS_UPDATE=$ROOT/speedtest-runtime/node_stats_update.awk
   WORK=$E/work; RUN_LOG=$WORK/run.log; LOG=$E/speedtest.log; LOCK=$E/lock
@@ -290,8 +314,15 @@ printf "proxy-groups:\n  - name: '⚡ Быстрый пул'\n    type: url-test
   curl() {
     printf '%s\n' "$*" >> "$E/curl.log"
     case "$*" in
-      *127.0.0.1:9099*) return 7 ;;
-      *'-X PUT'*'/proxies/MST'*|*'-X PUT'*'/configs'*) return 0 ;;
+      *'/group/D0001/delay?'*) printf '%s\n' '{"n0002":100}' > "$WORK/delay-D0001.json" ;;
+      *127.0.0.1:9099*) return 0 ;;
+      *127.0.0.1:7899*) printf '%s' '200 2000000' ;;
+      *'-X PUT'*'/configs'*)
+        if grep -q '^    use:' "$E/config.yaml" && grep -q 'Stale' "$E/fast.yaml"; then
+          touch "$E/stale-active"
+        fi
+        return 0 ;;
+      *'-X PUT'*'/proxies/MST'*) return 0 ;;
       *'/proxies/MST'*|*'/proxies/FAST-WG'*) printf '%s' '{"all":["REJECT","Blanc_NL_AMS_1"],"now":"REJECT"}' ;;
       *'/delay?'*) printf '%s' '{"delay":126}' ;;
       *'127.0.0.1:7896'*) printf '%s' '200 1000000' ;;
@@ -303,6 +334,48 @@ printf "proxy-groups:\n  - name: '⚡ Быстрый пул'\n    type: url-test
 ) > "$E/out.txt" 2>&1 || true
 grep -qF "proxies: ['Blanc_NL_AMS_1']" "$E/config.yaml" || fail "WG-победитель не включён напрямую"
 grep -q "WG: Прямые ссылки в '⚡ Быстрый пул' обновлены" "$E/speedtest.log" || fail "нет строки о WG-победителе в пуле"
-[ ! -e "$E/fast.yaml" ] || fail "WG-победитель записан в fast.yaml"
+if [ "$mode" = mixed ]; then
+  grep -qxF '    use: [fast]' "$E/config.yaml" || fail "после возврата обычных нод fast отключён"
+  grep -q 'Regular 1' "$E/fast.yaml" || fail "обычная нода потеряна"
+  ! grep -q 'Blanc_NL_AMS_1' "$E/fast.yaml" || fail "WG-победитель записан в fast.yaml"
+else
+  ! grep -q '^    use:' "$E/config.yaml" || fail "в группе только WG, но остались старые ноды из fast.yaml"
+  grep -q 'Stale' "$E/fast.yaml" || fail "резервный файл fast.yaml потерян"
+fi
+[ ! -e "$E/stale-active" ] || fail "при перечитывании конфига в группу вернулись старые ноды"
+
+python3 - "$E" "$mode" <<'PYTEST'
+import json, sys
+from pathlib import Path
+base = Path(sys.argv[1])
+mixed = sys.argv[2] == "mixed"
+data = json.loads((base / "www/stats.json").read_text())
+runs = data["runs"]["series"]
+assert data["runs"]["count"] == len(runs) == 200
+assert runs[0]["iso"] == "old1" and runs[-2]["iso"] == "old199"
+assert runs[-1]["epoch"] > runs[-2]["epoch"]
+assert next(n for n in data["node_stability"] if n["name"] == "Blanc_NL_AMS_1")["window"] == "D"*199 + "A"
+assert data["last_run"]["status"] == "ok" and data["last_run"]["winners"] == (2 if mixed else 1), data["last_run"]
+expected = [{"name": "Blanc_NL_AMS_1", "speed_mb": 8, "unit": "Мбит/с"}]
+if mixed:
+    expected.insert(0, {"name": "Regular 1", "speed_mb": 16, "unit": "Мбит/с"})
+assert data["last_measurement"] == expected, data["last_measurement"]
+history = {n["name"]: n["values"] for n in data["node_history"]["top"]}
+assert history["old"] == [900000]*199 + [None]
+assert history["Blanc_NL_AMS_1"] == [None]*199 + [1000000]
+if mixed:
+    assert history["Regular 1"] == [None]*199 + [2000000]
+PYTEST
+done
+
+# Если ни одна WG больше не проверяется, свежие обычные победители
+# должны вытеснить и прямые ссылки из предыдущего смешанного пула.
+MAIN_CONFIG=$T/e2e_win_mixed/config.yaml
+: > "$WORK/wg_ok.txt"
+: > "$WORK/win-wg.txt"
+curl() { return 0; }
+wg_publish_fast 1000000 "$WORK/win-wg.txt" 0
+! grep -q '^    proxies: ' "$MAIN_CONFIG" || fail "в смешанном пуле остались старые WG"
+grep -qxF '    use: [fast]' "$MAIN_CONFIG" || fail "обычные ноды не подключены"
 
 echo "test_speedtest_wg.sh: OK"

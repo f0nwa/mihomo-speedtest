@@ -162,7 +162,7 @@ function read_template(  rc, line, sect, inside, v, nm) {
     v = geo_value(line); if (v != "") tmpl_geo = v
     if (line ~ /^[A-Za-z0-9_-]+:/) { sect = line; sub(/:.*/, "", sect); tg = ""; continue }
     if (sect == "anchors") note_group_line("t", "*", line)
-    if (sect == "proxy-groups" && line ~ /^  - name:/) { nm = line; sub(/^  - name:/, "", nm); tg = unq(nm); base_group[tg] = 1; if (!tb_done) { tb_order[++ntb] = tg; tb_is[tg] = 1 } }
+    if (sect == "proxy-groups" && line ~ /^  - name:/) { nm = line; sub(/^  - name:/, "", nm); tg = unq(body(nm)); base_group[tg] = 1; if (!tb_done) { tb_order[++ntb] = tg; tb_is[tg] = 1 } }
     else if (sect == "proxy-groups" && tg != "") note_group_line("t", tg, line)
     else if (sect == "rule-providers" && line ~ /^  [^ #-][^:]*:/) { nm = line; sub(/^  /, "", nm); sub(/:.*/, "", nm); tmpl_prov[nm] = 1 }
     else if (sect == "rules" && line ~ /^  - /) { nm = line; sub(/^  - /, "", nm); tmpl_rule[body(nm)] = 1 }
@@ -238,7 +238,7 @@ BEGIN {
   if (sect == "proxy-groups") {
     if (cur_group != "" && !(line ~ /^  - name:/)) note_group_line("c", gr_name[cur_group], line)
     if (line ~ /^  - name:/) {
-      nm = line; sub(/^  - name:/, "", nm); nm = unq(nm)
+      nm = line; sub(/^  - name:/, "", nm); nm = unq(body(nm))
       ngr++; gr_name[ngr] = nm; cfg_group[nm] = ngr; cur_group = ngr
     } else if (cur_group != "" && line ~ /^    <<: \*select-default[ ]*$/) gr_select[cur_group] = 1
     else if (cur_group != "" && line ~ /^    icon:/) { v = line; sub(/^    icon:[ ]*/, "", v); gr_icon[cur_group] = trim(v) }
@@ -246,7 +246,7 @@ BEGIN {
       # прочие ключи группы: однострочные -> gkey, вложенные - в отчёт
       v = line; sub(/^    [A-Za-z0-9_-]+:/, "", v)
       if (trim(v) == "" || trim(v) ~ /^[|>]/) gr_nested[cur_group] = 1
-      else gr_keys[cur_group] = gr_keys[cur_group] substr(trim(line), 1) "\n"
+      else { k = trim(line); sub(/:[ \t]+/, ": ", k); gr_keys[cur_group] = gr_keys[cur_group] k "\n" }
     }
   } else if (sect == "rule-providers" && line ~ /^  [^ #-][^:]*:/) {
     nm = line; sub(/^  /, "", nm); sub(/:.*/, "", nm)
@@ -344,7 +344,7 @@ END {
       continue
     }
     if ((tg in custom_id) && f[1] == "RULE-SET" && (n == 3 || (n == 4 && f[4] == "no-resolve")) && (f[2] in cfg_prov_line) &&
-        f[2] ~ /^[A-Za-z0-9][A-Za-z0-9._!-]*@(domain|ipcidr|classical)$/ && match(cfg_prov_line[f[2]], /url: "https?:\/\/[^ "]+"/)) {
+        f[2] ~ /^[A-Za-z0-9][A-Za-z0-9._!-]*@(domain|ipcidr|classical)$/ && match(cfg_prov_line[f[2]], /url: "https?:\/\/[^ "'#]+"/)) {
       url = substr(cfg_prov_line[f[2]], RSTART + 6, RLENGTH - 7)
       pn = f[2]; kind = pn; sub(/.*@/, "", kind); sub(/@[^@]*$/, "", pn)
       src_out = src_out "src\t" id "\t" pn "\t" kind "\t" url "\n"

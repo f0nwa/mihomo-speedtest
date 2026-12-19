@@ -26,6 +26,7 @@ function reset_node() {
   gottype = 0
   in_node = 0
   ntype = ""
+  prop_ind = -1
 }
 
 function flush(   i, j, sh, line, pfx, idx, f, pad, lname, is_wg) {
@@ -70,6 +71,8 @@ function flush(   i, j, sh, line, pfx, idx, f, pad, lname, is_wg) {
   reset_node()
 }
 
+{ sub(/\r$/, "") }
+
 /^[^ \t#-]/ {
   if (inp) { flush(); inp = 0; ind = -1 }
 }
@@ -96,18 +99,27 @@ function flush(   i, j, sh, line, pfx, idx, f, pad, lname, is_wg) {
   }
 
   is_item = ($0 ~ /^[ \t]*-[ \t]*$/ || $0 ~ /^[ \t]*-[ \t]+[^\{]/)
+  is_top = 0
   if (is_item) {
     cur = index($0, "-") - 1
     if (ind < 0) ind = cur
     if (cur == ind) {
       flush()
       in_node = 1
+      is_top = 1
     }
   }
 
   if (!in_node) next
 
-  if ($0 ~ /^[ \t]*-?[ \t]*name:/) {
+  if (!is_top && $0 !~ /^[ \t]*(#.*)?$/) {
+    match($0, /[^ \t]/)
+    lead = RSTART - 1
+    if (prop_ind < 0 && lead > ind) prop_ind = lead
+    if (lead == prop_ind) is_top = 1
+  }
+
+  if (is_top && $0 ~ /^[ \t]*-?[ \t]*name:/) {
     nameline = n
     bname = $0
     sub(/^[ \t]*-?[ \t]*name:[ \t]*/, "", bname)
@@ -115,10 +127,12 @@ function flush(   i, j, sh, line, pfx, idx, f, pad, lname, is_wg) {
     gotname = 1
   }
 
-  if ($0 ~ /^[ \t]*type:/) {
+  if (is_top && $0 ~ /^[ \t]*-?[ \t]*type:/) {
     tv = $0
-    sub(/^[ \t]*type:[ \t]*/, "", tv)
+    sub(/^[ \t]*-?[ \t]*type:[ \t]*/, "", tv)
+    sub(/[ \t]+#.*$/, "", tv)
     gsub(/[ \t]+$/, "", tv)
+    gsub(/^["']|["']$/, "", tv)
     gottype = 1
     if (ntype == "") ntype = tv
     for (t = 1; t <= nt; t++) if (tv == tp[t]) bad = 1

@@ -52,13 +52,16 @@ http.server.CGIHTTPRequestHandler и модуль cgi уже удалены (PEP
   - прочие "/api/..." - 501; "/cgi-bin/..." - 404;
   - любой другой GET/HEAD - index.html (клиентский роутер SPA).
 """
+import fcntl
 import http.server
 import json
 import os
+import re
 import signal
 import socketserver
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -164,17 +167,34 @@ def load_node_provider_overrides(path=None):
 def save_node_provider_override(names, provider, path=None):
     """names - имя или список имён; пустой provider снимает ручное имя.
 
-    Запись - временный файл + os.replace.
+    Запись - межпроцессный flock + временный файл + os.replace.
     """
     path = path or node_provider_overrides_path()
-    overrides = load_node_provider_overrides(path)
-    for name in [names] if isinstance(names, str) else names:
-        if provider:
-            overrides[name] = provider
-        else:
-            overrides.pop(name, None)
-    data = json.dumps(overrides, ensure_ascii=False, indent=1, sort_keys=True).encode("utf-8") + b"\n"
-    _write_file(path, data)
+    lock_path = os.path.join(tempfile.gettempdir(), "mst-node-providers.lock")
+    lock_fd = None
+    try:
+        lock_fd = open(lock_path, "a+")
+        fcntl.flock(lock_fd.fileno(), fcntl.LOCK_EX)
+    except OSError:
+        if lock_fd is not None:
+            lock_fd.close()
+            lock_fd = None
+    try:
+        overrides = load_node_provider_overrides(path)
+        for name in [names] if isinstance(names, str) else names:
+            if provider:
+                overrides[name] = provider
+            else:
+                overrides.pop(name, None)
+        data = json.dumps(overrides, ensure_ascii=False, indent=1, sort_keys=True).encode("utf-8") + b"\n"
+        _write_file(path, data)
+    finally:
+        if lock_fd is not None:
+            try:
+                fcntl.flock(lock_fd.fileno(), fcntl.LOCK_UN)
+            except OSError:
+                pass
+            lock_fd.close()
 
 
 def static_node_provider(name):
@@ -492,10 +512,20 @@ def _build_seed():
 
 
 def _write_file(path, data):
-    tmp = path + ".tmp"
-    with open(tmp, "wb") as f:
-        f.write(data)
-    os.replace(tmp, path)
+    parent = os.path.dirname(os.path.abspath(path)) or "."
+    fd, tmp = tempfile.mkstemp(prefix=".mst-tmp-", dir=parent)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def _new_gen():
@@ -821,6 +851,26 @@ def make_handler(docroot, state_dir=None, runtime_dir=None, app_dir=None):
                 return None, False
             return rel, True
 
+        def _has_unread_body(self):
+            if getattr(self, "_body_consumed", False):
+                return False
+            if self.headers is None:
+                return False
+            if self.headers.get("Transfer-Encoding"):
+                return True
+            raw = self.headers.get("Content-Length")
+            if raw is None or raw == "":
+                return False
+            try:
+                return int(raw) != 0
+            except ValueError:
+                return True
+
+        def _maybe_close_unread(self):
+            if self._has_unread_body():
+                self.close_connection = True
+                self.send_header("Connection", "close")
+
         def _send_simple(self, status, content_type, body_bytes):
             self.send_response(status)
             self.send_header("Content-Type", content_type)
@@ -835,6 +885,7 @@ def make_handler(docroot, state_dir=None, runtime_dir=None, app_dir=None):
             # админки роутера с низкой нагрузкой безопаснее, чем городить
             # условные запросы, которые этот сервер не поддерживает.
             self.send_header("Cache-Control", "no-store")
+            self._maybe_close_unread()
             self.end_headers()
             if body_bytes and self.command != "HEAD":
                 self.wfile.write(body_bytes)
@@ -849,6 +900,7 @@ def make_handler(docroot, state_dir=None, runtime_dir=None, app_dir=None):
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
+            self._maybe_close_unread()
             for name, value in headers:
                 self.send_header(name, value)
             self.end_headers()
@@ -860,6 +912,7 @@ def make_handler(docroot, state_dir=None, runtime_dir=None, app_dir=None):
             self.send_header("Location", location)
             self.send_header("Content-Length", "0")
             self.send_header("Cache-Control", "no-store")
+            self._maybe_close_unread()
             self.end_headers()
 
         def _auth_mode(self):
@@ -907,6 +960,7 @@ def make_handler(docroot, state_dir=None, runtime_dir=None, app_dir=None):
                 return None
             try:
                 payload = self.rfile.read(length)
+                self._body_consumed = True
                 value = json.loads(payload.decode("utf-8"))
             except (OSError, UnicodeError, ValueError):
                 self._send_json(400, {"error": "invalid_json"})
@@ -939,7 +993,11 @@ def make_handler(docroot, state_dir=None, runtime_dir=None, app_dir=None):
         def _fm_send_file(self, path):
             f, size, name = stats_files.open_regular(path)
             with f:
-                ascii_name = name.encode("ascii", "replace").decode("ascii").replace('"', "_")
+                ascii_name = re.sub(
+                    r'[\x00-\x1f\x7f"\\]',
+                    "_",
+                    name.encode("ascii", "replace").decode("ascii"),
+                )
                 self.send_response(200)
                 self.send_header("Content-Type", "application/octet-stream")
                 self.send_header("Content-Length", str(size))
@@ -1017,6 +1075,7 @@ def make_handler(docroot, state_dir=None, runtime_dir=None, app_dir=None):
             limit = int(os.environ.get("FM_UPLOAD_MAX", stats_files.UPLOAD_MAX))
             try:
                 res = stats_files.save_stream(directory, name, self.rfile, length, max_bytes=limit)
+                self._body_consumed = True
             except stats_files.FileError:
                 # тело могло остаться непрочитанным - keep-alive нельзя
                 self.close_connection = True
@@ -1204,6 +1263,7 @@ def make_handler(docroot, state_dir=None, runtime_dir=None, app_dir=None):
             # для внешнего клиента, а не баг сервера.
             try:
                 body = self.rfile.read(length) if length > 0 else b""
+                self._body_consumed = True
             except OSError as exc:
                 self._send_simple(408, "text/plain; charset=utf-8",
                                    ("Request timeout: %s\n" % exc).encode())
@@ -1239,10 +1299,12 @@ def make_handler(docroot, state_dir=None, runtime_dir=None, app_dir=None):
                 self._send_simple(500, "text/plain; charset=utf-8", ("CGI error: %s\n" % exc).encode())
                 return
             out = proc.stdout
-            if b"\r\n\r\n" in out:
-                head, _, cgi_body = out.partition(b"\r\n\r\n")
-            elif b"\n\n" in out:
-                head, _, cgi_body = out.partition(b"\n\n")
+            i_crlf = out.find(b"\r\n\r\n")
+            i_lf = out.find(b"\n\n")
+            if i_crlf >= 0 and (i_lf < 0 or i_crlf < i_lf):
+                head, cgi_body = out[:i_crlf], out[i_crlf + 4:]
+            elif i_lf >= 0:
+                head, cgi_body = out[:i_lf], out[i_lf + 2:]
             else:
                 head, cgi_body = b"", out
             status = 200
@@ -1309,6 +1371,7 @@ def make_handler(docroot, state_dir=None, runtime_dir=None, app_dir=None):
             self._send_json_with_headers(200, result)
 
         def _handle(self):
+            self._body_consumed = False
             rel, ok = self._normalize_rel(self.path)
             if not ok:
                 self._send_simple(403, "text/plain; charset=utf-8", b"403 forbidden\n")

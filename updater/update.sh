@@ -108,16 +108,16 @@ initialize_web_auth() {
   auth_py=$auth_dir/stats_auth.py
   [ -f "$auth_py" ] || return 0
   if ! command -v python3 >/dev/null 2>&1; then
-    say 'WARN: Обновление применено, но Python 3 отсутствует; веб-интерфейс не запущен'
+    echo 'WARN: Обновление применено, но Python 3 отсутствует; веб-интерфейс не запущен' >&2
     return 0
   fi
   if ! setup_code=$(python3 "$auth_py" initialize --state-dir "$auth_dir/.stats-auth" --runtime-dir "${STATS_AUTH_RUNTIME_DIR:-/tmp/mihomo-speedtest-auth}"); then
-    say "WARN: Обновление применено, но авторизация не инициализирована; выполните sh $auth_dir/stats_auth.sh reset"
+    echo "WARN: Обновление применено, но авторизация не инициализирована; выполните sh $auth_dir/stats_auth.sh reset" >&2
     return 0
   fi
   if [ -n "$setup_code" ]; then
-    say "Одноразовый код первичной настройки: $setup_code"
-    say "Откройте http://<адрес роутера>:${STATS_HTTP_PORT:-8899}/setup и задайте логин и пароль"
+    echo "Одноразовый код первичной настройки: $setup_code" >&2
+    echo "Откройте http://<адрес роутера>:${STATS_HTTP_PORT:-8899}/setup и задайте логин и пароль" >&2
   fi
 }
 ensure_python3_yaml() {

@@ -205,7 +205,7 @@ cmd_input() {
   case $len in ''|*[!0-9]*) len=0 ;; esac
   [ "$len" -le 512 ] || fail_json 413 too_large "Ответ длиннее 512 байт"
   if [ "$len" -gt 0 ]; then head -c "$len" > "$WORK/in"; else : > "$WORK/in"; fi
-  head -n 1 "$WORK/in" | tr -d '\r' > "$WORK/line"
+  head -n 1 "$WORK/in" | tr -d '\r\n' > "$WORK/line"
   if LC_ALL=C grep -q '[[:cntrl:]]' "$WORK/line"; then
     fail_json 400 bad_input "В ответе нельзя управляющие символы"
   fi
@@ -231,6 +231,7 @@ cmd_runner() {
   cmd_flag "${MST_XKEEN_CMD:-}" || { rm -rf "$CONFIGEDIT_LOCK"; exit 0; }
   log=$RUN_DIR/log
   fifo=$RUN_DIR/fifo
+  my_id=$(cat "$RUN_DIR/id" 2>/dev/null || true)
   started=$(cat "$RUN_DIR/started" 2>/dev/null || date +%s)
   rm -f "$fifo"
   if ! mkfifo "$fifo" 2>/dev/null; then
@@ -242,18 +243,22 @@ cmd_runner() {
   if [ "$IA" = 1 ]; then
     # Вопросы без перевода строки ("Введите порт: ") должны быть видны до
     # ответа, поэтому читаем кусками, а не по строкам.
+    chunk=$RUN_DIR/chunk.$my_id
     ( exec 4< "$fifo"
       while :; do
-        dd bs=4096 count=1 of="$RUN_DIR/chunk" <&4 2>/dev/null
-        [ -s "$RUN_DIR/chunk" ] || break
-        [ -f "$RUN_DIR/stop" ] || cat "$RUN_DIR/chunk" >> "$log"
-      done ) &
+        dd bs=4096 count=1 of="$chunk" <&4 2>/dev/null
+        [ -s "$chunk" ] || break
+        [ "$(cat "$RUN_DIR/id" 2>/dev/null || true)" = "$my_id" ] || break
+        [ -f "$RUN_DIR/stop" ] || cat "$chunk" >> "$log"
+      done
+      rm -f "$chunk" ) &
     # Держим FIFO ввода открытым на запись: команда не получит конец ввода,
     # пока идёт, а запись из action=input не повиснет без читателя.
     exec 5<> "$RUN_DIR/in"
     insrc=$RUN_DIR/in
   else
     ( while IFS= read -r l || [ -n "$l" ]; do
+        [ "$(cat "$RUN_DIR/id" 2>/dev/null || true)" = "$my_id" ] || break
         [ -f "$RUN_DIR/stop" ] || printf '%s\n' "$l" >> "$log"
       done < "$fifo" ) &
     insrc=/dev/null
@@ -514,7 +519,7 @@ cmd_read() {
     n=$(key_name "$k"); f=$XKEEN_DIR/$n
     if [ -f "$f" ]; then ex=true; tx=$(jstr_file "$f"); else ex=false; tx='""'; fi
     # jstr_file добавляет "\n" к последней строке - отдаём текст как есть.
-    if [ -f "$f" ] && [ -s "$f" ] && [ "$(tail -c 1 "$f" | od -An -c | tr -d ' ')" != '\n' ]; then
+    if [ -f "$f" ] && [ -s "$f" ] && [ -n "$(tail -c 1 "$f")" ]; then
       tx=$(printf '%s' "$tx" | sed 's/\\n"$/"/')
     fi
     printf '%s"%s":{"name":"%s","exists":%s,"base":"%s","text":%s}' "$sep" "$k" "$n" "$ex" "$(fingerprint "$f")" "$tx" >> "$WORK/resp"

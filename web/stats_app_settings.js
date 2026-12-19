@@ -498,6 +498,7 @@ function buildSettingsForm(values) {
     var shouldRun = runAfterSave;
     setFormButtonsDisabled(true);
     showFormMessage(form, null);
+    form.querySelectorAll('.input-err').forEach(function (x) { x.classList.remove('input-err'); });
     var body = new URLSearchParams(new FormData(form));
     fetchJson('/api/settings', { method: 'POST', body: body }).then(function (resp) {
       if (!resp.ok) {

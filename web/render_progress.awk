@@ -45,8 +45,9 @@ BEGIN {
   FS = "\t"
 }
 
-function json_esc(s,   i, c, out) {
+function json_esc(s,   i, c, out, k) {
   # Как в render_stats.awk: без повторного разбора строки замены gsub.
+  if (!_json_ctl) { for (k = 1; k < 32; k++) _json_ctl = _json_ctl sprintf("%c", k) }
   out = ""
   for (i = 1; i <= length(s); i++) {
     c = substr(s, i, 1)
@@ -55,6 +56,7 @@ function json_esc(s,   i, c, out) {
     else if (c == "\t") out = out "\\t"
     else if (c == "\r") out = out "\\r"
     else if (c == "\n") out = out "\\n"
+    else if ((k = index(_json_ctl, c)) > 0) out = out sprintf("\\u%04x", k)
     else out = out c
   }
   return out

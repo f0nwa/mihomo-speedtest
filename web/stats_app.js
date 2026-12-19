@@ -51,12 +51,13 @@ function updateActiveNav(path) {
 }
 
 function navigate(path) {
+  if (path === location.pathname) { return; }
   // Несохранённые правки на вкладке "Конфиг".
-  if (configDirty() && path !== location.pathname &&
+  if (configDirty() &&
       !window.confirm('В редакторе конфига есть несохранённые изменения. Уйти со страницы?')) { return; }
-  if (xkeenDirty() && path !== location.pathname &&
+  if (xkeenDirty() &&
       !window.confirm('В списках XKeen есть несохранённые изменения. Уйти со страницы?')) { return; }
-  if (filesDirty() && path !== location.pathname &&
+  if (filesDirty() &&
       !window.confirm('В файловом менеджере есть несохранённые изменения. Уйти со страницы?')) { return; }
   history.pushState(null, '', path);
   render(path);
@@ -82,8 +83,7 @@ window.addEventListener('popstate', function () {
   }
 });
 
-function render(path) {
-  nextView();
+function stopAllViews() {
   leaveConfig();
   stopProgressPolling();
   stopUpdateJobPolling();
@@ -91,6 +91,11 @@ function render(path) {
   stopXkeenPolling();
   stopFiles();
   stopDiagPolling();
+}
+
+function render(path) {
+  nextView();
+  stopAllViews();
   if (path === '/updates') { renderUpdates(); }
   else if (path === '/settings') { renderSettings(); }
   else if (path === '/log') { renderLog(); }
@@ -129,6 +134,7 @@ function refreshSystemFooter() {
   var els = sysFooterEls();
   if (!els.el) { return; }
   fetchJson('/api/system').then(function (data) {
+    if (!session.auth) { return; }
     var fw = data.release_version ? ('FIRMWARE v' + data.release_version) : 'FIRMWARE -';
     els.left.textContent = fw + ' \u00b7 UPTIME ' + fmtUptime(data.uptime_seconds);
     var mihomo = data.mihomo_active === true ? 'активен'
@@ -178,9 +184,7 @@ function authInput(form, name, labelText, type, autocomplete) {
 
 function renderAuthForm(mode) {
   nextView();
-  stopProgressPolling();
-  stopUpdateJobPolling();
-  stopLogPolling();
+  stopAllViews();
   setAuthenticatedUi(false);
   clearApp();
   // Экран входа: шапка скрыта, над карточкой - логотип (тот же, что у
@@ -255,9 +259,7 @@ function renderAuthForm(mode) {
 
 function renderUninitialized() {
   nextView();
-  stopProgressPolling();
-  stopUpdateJobPolling();
-  stopLogPolling();
+  stopAllViews();
   setAuthenticatedUi(false);
   clearApp();
   var c = card('Авторизация не настроена');

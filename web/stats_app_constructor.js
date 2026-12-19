@@ -73,8 +73,16 @@ function suggestName(title) {
   return String(title || '').replace(/\s*\([^)]*\)\s*$/, '').replace(/,.*$/, '').replace(/[,#:'"]/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
+var activeDialogClose = null;
 export function constructorDirty() { return !!(view && view.dirty); }
-export function leaveConstructor() { view = null; }
+export function leaveConstructor() {
+  view = null;
+  if (activeDialogClose) {
+    var fn = activeDialogClose;
+    activeDialogClose = null;
+    fn();
+  }
+}
 
 var TYPE_LABELS = { suffix: 'домен и поддомены', full: 'точный адрес', keyword: 'по слову' };
 
@@ -523,11 +531,11 @@ export function renderConstructor(modeBar, opts) {
 
     function applyServiceIconVisual(iconBox, url) {
       clear(iconBox);
-      iconBox.className = 'cx-service-icon';
+      iconBox.classList.toggle('has-image', false);
       if (url && /^https?:\/\/[^\s"'#]+$/.test(url)) {
         var img = el('img'); img.alt = '';
-        iconBox.className = 'cx-service-icon has-image';
-        img.addEventListener('error', function () { img.hidden = true; iconBox.className = 'cx-service-icon'; });
+        iconBox.classList.toggle('has-image', true);
+        img.addEventListener('error', function () { img.hidden = true; iconBox.classList.toggle('has-image', false); });
         img.src = url;
         iconBox.appendChild(img);
       }
@@ -709,8 +717,6 @@ export function renderConstructor(modeBar, opts) {
     function serviceIsDirty(s) {
       var dr = svcDrafts[s.id];
       if (dr && (dr.checkErr || dr.iconErr)) { return true; }
-      if (s.deleted || s.user) { return true; }
-      // сравнение сериализации с initial достаточно быстрое для индикатора
       return false;
     }
 
@@ -731,7 +737,7 @@ export function renderConstructor(modeBar, opts) {
         var hasLineDiff = initLines !== curLines && (re.test(curLines) !== re.test(initLines) ||
           curLines.split('\n').filter(function (l) { return l.indexOf(prefix) >= 0 || l.endsWith('\t' + s.id); }).join('\n') !==
           initLines.split('\n').filter(function (l) { return l.indexOf(prefix) >= 0 || l.endsWith('\t' + s.id); }).join('\n'));
-        var dirty = serviceIsDirty(s) || hasLineDiff || Boolean(dr && (dr.checkUrl !== null && dr.checkUrl !== model.checkUrl(s.id)));
+        var dirty = serviceIsDirty(s) || hasLineDiff || Boolean(dr && (dr.checkUrl !== null && dr.checkUrl.trim() !== model.checkUrl(s.id)));
         rec.dot.hidden = !dirty;
         rec.summary.textContent = s.deleted ? 'Убрана в черновике' : serviceSummaryText(s);
       });
@@ -1061,7 +1067,15 @@ export function renderConstructor(modeBar, opts) {
       ft.appendChild(cancel); ft.appendChild(ok);
       d.appendChild(ft);
       document.body.appendChild(d);
-      function close() { closed = true; d.close(); if (d.parentNode) { d.parentNode.removeChild(d); } }
+      function close() {
+        if (closed) { return; }
+        closed = true;
+        if (activeDialogClose === close) { activeDialogClose = null; }
+        if (d.open) { d.close(); }
+        if (d.parentNode) { d.parentNode.removeChild(d); }
+      }
+      if (activeDialogClose) { activeDialogClose(); }
+      activeDialogClose = close;
       x.addEventListener('click', close);
       cancel.addEventListener('click', close);
       d.addEventListener('cancel', function (e) { e.preventDefault(); close(); });

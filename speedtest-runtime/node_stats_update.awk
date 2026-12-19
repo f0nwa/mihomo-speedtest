@@ -147,7 +147,7 @@ END {
       speed_samples++
     }
 
-    printf "%s\t%s\t%s\t%s\t%d\t%d\t%d\t%d\t%d\t%s\t%d\t%d\t%d\n", \
+    printf "%s\t%s\t%s\t%s\t%d\t%d\t%.0f\t%d\t%d\t%s\t%.0f\t%.0f\t%d\n", \
       name, first_seen, last_seen, iso, runs_seen, runs_alive, delay_sum, delay_samples, 0, win, \
       last_speed, speed_sum, speed_samples
     done[name] = 1
@@ -160,7 +160,7 @@ END {
     if (drop_after > 0 && consec_absent >= drop_after) continue
     win = old_window[name] "."
     if (length(win) > window_len) win = substr(win, length(win) - window_len + 1)
-    printf "%s\t%s\t%s\t%s\t%d\t%d\t%d\t%d\t%d\t%s\t%d\t%d\t%d\n", \
+    printf "%s\t%s\t%s\t%s\t%d\t%d\t%.0f\t%d\t%d\t%s\t%.0f\t%.0f\t%d\n", \
       name, old_first[name], old_last_seen[name], old_last_pool[name], \
       old_runs_seen[name], old_runs_alive[name], old_delay_sum[name], \
       old_delay_samples[name], consec_absent, win, \

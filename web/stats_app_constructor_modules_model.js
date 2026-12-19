@@ -736,11 +736,13 @@ export function linkToProxy(link) {
       var at = body.lastIndexOf('@');
       if (at < 0) { throw new Error('ss: нет адреса сервера'); }
       var cred = body.slice(0, at), ci = cred.indexOf(':');
+      if (ci < 0) { throw new Error('ss: нет метода шифрования или пароля'); }
       method = cred.slice(0, ci); password = cred.slice(ci + 1); a = authority('x@' + body.slice(at + 1));
     } else {
       var at2 = body.lastIndexOf('@'), c2 = body.slice(0, at2), dc;
       if (c2.indexOf(':') < 0) { try { dc = b64decode(dec(c2)); } catch (e) { throw new Error('ss: не разобрать данные доступа'); } } else { dc = dec(c2); }
       var ci2 = dc.indexOf(':');
+      if (ci2 < 0) { throw new Error('ss: нет метода шифрования или пароля'); }
       method = dc.slice(0, ci2); password = dc.slice(ci2 + 1); a = authority('x@' + body.slice(at2 + 1));
     }
     if (!method || !password) { throw new Error('ss: нет метода шифрования или пароля'); }

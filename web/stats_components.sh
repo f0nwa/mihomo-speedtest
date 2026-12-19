@@ -356,7 +356,14 @@ worker_zashboard() {
     job_fail "после обновления каталог $MIHOMO_DIR/zash пуст"
   fi
   wz_ver=$(latest_stable Zephyruso/zashboard) || wz_ver=
-  [ -z "$wz_ver" ] || printf '%s\n' "$wz_ver" > "$MIHOMO_DIR/zash/.mst-version"
+  if [ -n "$wz_ver" ]; then
+    if [ -d "$MIHOMO_DIR/zash/.mst-version" ] \
+       || ! { printf '%s\n' "$wz_ver" > "$MIHOMO_DIR/zash/.mst-version.tmp.$$" \
+              && mv -f "$MIHOMO_DIR/zash/.mst-version.tmp.$$" "$MIHOMO_DIR/zash/.mst-version"; }; then
+      rm -f "$MIHOMO_DIR/zash/.mst-version.tmp.$$" 2>/dev/null || true
+      return 1
+    fi
+  fi
   jlog "zashboard обновлён${wz_ver:+ до $wz_ver}"
 }
 
@@ -369,7 +376,10 @@ worker_mihomo() {
   fi
   wm_old=$(core_version)
   [ -n "$wm_old" ] || job_fail "ядро не отвечает: версия неизвестна - обновление не начато"
-  cp -p "$BIN" "$BIN.mst-bak" || job_fail "не удалось сохранить копию ядра $BIN.mst-bak"
+  if ! cp -p "$BIN" "$BIN.mst-bak"; then
+    rm -f "$BIN.mst-bak" 2>/dev/null || true
+    job_fail "не удалось сохранить копию ядра $BIN.mst-bak"
+  fi
   jlog "Копия ядра: $BIN.mst-bak. Запускаю обновление (POST /upgrade), сейчас: ${wm_old:-неизвестно}"
   wm_rc=0
   comp_api -X POST "http://$API_BASE/upgrade" > /dev/null 2>&1 || wm_rc=$?

@@ -91,14 +91,19 @@ function renderConsoleLog(pre, text) {
 // и в принудительном повторе после блокирующего сообщения о локальных
 // изменениях/миграции конфига (см. handlePrepareDone ниже).
 function startApply(planId, confirmLocal, confirmConfig, container) {
+  var alive = viewGuard();
   var body = new URLSearchParams();
   body.set('plan_id', planId);
   if (confirmLocal) { body.set('confirm_local', '1'); }
   if (confirmConfig) { body.set('confirm_config', '1'); }
   fetchJson('/api/updates/apply', { method: 'POST', body: body }).then(function (resp) {
+    if (!alive()) { return; }
     if (!resp.started) { showFormMessage(container, 'Уже выполняется другая операция обновления.', 'err'); return; }
     renderUpdatesProgress('apply');
-  })['catch'](function (err) { showFormMessage(container, 'Не удалось запустить обновление: ' + err.message, 'err'); });
+  })['catch'](function (err) {
+    if (!alive()) { return; }
+    showFormMessage(container, 'Не удалось запустить обновление: ' + err.message, 'err');
+  });
 }
 
 // По завершении prepare: если план не требует подтверждения - обновление
@@ -129,6 +134,7 @@ function handlePrepareDone(job, container) {
 }
 
 function renderUpdatesProgress(action) {
+  var alive = viewGuard();
   clearApp();
   var c = card(action === 'prepare' ? 'Подготовка обновления' : 'Применение обновления');
   var status = el('p', 'hint', 'Выполняется...');
@@ -138,6 +144,7 @@ function renderUpdatesProgress(action) {
   app.appendChild(c);
   var offline = false;
   startUpdateJobPolling(function (data) {
+    if (!alive()) { stopUpdateJobPolling(); return; }
     renderConsoleLog(consolePre, data.log);
     if (offline) {
       offline = false;
@@ -170,6 +177,7 @@ function renderUpdatesProgress(action) {
     var reload = function () { setTimeout(function () { location.reload(); }, UPDATE_RELOAD_DELAY_MS); };
     fetchJson('/api/updates/check', { method: 'POST' }).then(reload, reload);
   }, function () {
+    if (!alive()) { stopUpdateJobPolling(); return; }
     if (offline) { return; }
     offline = true;
     status.className = 'hint';
@@ -332,6 +340,7 @@ export function renderUpdates() {
       // подтверждения (см. handlePrepareDone).
       checkBtn.disabled = true; updateBtn.disabled = true;
       fetchJson('/api/updates/prepare', { method: 'POST' }).then(function (resp) {
+        if (!alive()) { return; }
         if (!resp.started) {
           showFormMessage(summary, 'Уже выполняется другая операция обновления.', 'err');
           checkBtn.disabled = false; updateBtn.disabled = false;
@@ -339,6 +348,7 @@ export function renderUpdates() {
         }
         renderUpdatesProgress('prepare');
       })['catch'](function (err) {
+        if (!alive()) { return; }
         showFormMessage(summary, 'Не удалось начать подготовку: ' + err.message, 'err');
         checkBtn.disabled = false; updateBtn.disabled = false;
       });

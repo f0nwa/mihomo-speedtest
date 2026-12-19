@@ -204,10 +204,30 @@ case ${REQUEST_METHOD:-GET} in
       *) respond false 'Ожидалось enabled=1 или enabled=0'; exit 0 ;;
     esac
     if ! mkdir "$LOCK" 2>/dev/null; then
-      respond false 'Изменение локального имени уже выполняется'
-      exit 0
+      old_pid=$(cat "$LOCK/pid" 2>/dev/null || true)
+      case $old_pid in
+        ''|*[!0-9]*)
+          sleep 1
+          old_pid=$(cat "$LOCK/pid" 2>/dev/null || true)
+          ;;
+      esac
+      case $old_pid in
+        ''|*[!0-9]*) ;;
+        *)
+          if kill -0 "$old_pid" 2>/dev/null; then
+            respond false 'Изменение локального имени уже выполняется'
+            exit 0
+          fi
+          ;;
+      esac
+      rm -rf "$LOCK" 2>/dev/null || true
+      if ! mkdir "$LOCK" 2>/dev/null; then
+        respond false 'Изменение локального имени уже выполняется'
+        exit 0
+      fi
     fi
-    trap 'rmdir "$LOCK" 2>/dev/null || :' EXIT
+    echo $$ > "$LOCK/pid" 2>/dev/null || true
+    trap 'rm -rf "$LOCK" 2>/dev/null || :' EXIT INT HUP TERM
     case $body in enabled=1) enable_name ;; enabled=0) disable_name ;; esac
     ;;
   *) respond false 'Метод запроса не поддерживается' ;;

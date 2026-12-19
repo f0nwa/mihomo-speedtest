@@ -510,13 +510,22 @@ function gen_rules(  out, i, prev, q) {
 }
 # Список "proxies: [...]" в строке l с добавленным служебным токеном свои-ноды
 # (см. ownscope в шапке); токен уже есть - строка как есть.
-function add_own(l,  st, e, inner) {
+function add_own(l,  st, j, ch, q, e, inner) {
   if (index(l, "__OWN_NODES__")) return l
   st = index(l, "proxies: [")
   if (!st) return l
-  e = index(substr(l, st), "]")
+  q = ""; e = 0
+  for (j = st + 10; j <= length(l); j++) {
+    ch = substr(l, j, 1)
+    if (q != "") {
+      if (q == "\"" && ch == "\\") { j++; continue }
+      if (ch == q) q = ""
+      continue
+    }
+    if (ch == "'" || ch == "\"") { q = ch; continue }
+    if (ch == "]") { e = j; break }
+  }
   if (!e) return l
-  e = st + e - 1
   inner = substr(l, st + 10, e - (st + 10))
   return substr(l, 1, e - 1) (inner ~ /[^ ]/ ? ", " : "") "__OWN_NODES__" substr(l, e)
 }

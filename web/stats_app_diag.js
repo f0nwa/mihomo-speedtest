@@ -73,6 +73,8 @@ function fmtTime(epoch) {
   return p(d.getDate()) + '.' + p(d.getMonth() + 1) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
 }
 
+var expandedDiagRows = Object.create(null);
+
 // fullChain - показывать и саму группу (у проверки домена это other).
 function diagTable(list, firstCol, fullChain) {
     var scroll = el('div', 'table-scroll diag-scroll');
@@ -89,7 +91,9 @@ function diagTable(list, firstCol, fullChain) {
     var thead = el('thead'); thead.appendChild(head); table.appendChild(thead);
     var tbody = el('tbody');
     list.forEach(function (s) {
-      var tr = el('tr', isProblem(s.verdict) ? 'diag-problem' : '');
+      var rowKey = firstCol + '\t' + String(s.name || '');
+      var wasOpen = Boolean(expandedDiagRows[rowKey]);
+      var tr = el('tr', (isProblem(s.verdict) ? 'diag-problem' : '') + (wasOpen ? ' diag-expanded' : ''));
       var nameTd = el('td', 'diag-name', s.name);
       nameTd.setAttribute('data-label', firstCol);
       tr.appendChild(nameTd);
@@ -102,11 +106,12 @@ function diagTable(list, firstCol, fullChain) {
       var vt = el('td', 'diag-verdict');
       vt.setAttribute('data-label', 'Результат');
       vt.appendChild(el('span', 'v ' + s.verdict, verdictLabel(s.verdict)));
-      var detToggle = el('button', 'small muted diag-toggle', 'Подробности');
+      var detToggle = el('button', 'small muted diag-toggle', wasOpen ? 'Скрыть детали' : 'Подробности');
       detToggle.type = 'button';
-      detToggle.setAttribute('aria-expanded', 'false');
+      detToggle.setAttribute('aria-expanded', wasOpen ? 'true' : 'false');
       detToggle.addEventListener('click', function () {
         var open = tr.classList.toggle('diag-expanded');
+        if (open) { expandedDiagRows[rowKey] = true; } else { delete expandedDiagRows[rowKey]; }
         detToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
         detToggle.textContent = open ? 'Скрыть детали' : 'Подробности';
       });
@@ -337,13 +342,15 @@ export function renderDiag() {
     // несохранённые правки сначала сохраняются - проверяется то, что видно
     var pre = listTa.value !== savedText ? saveList() : Promise.resolve();
     pre.then(function () {
-      return fetchJson('/api/diag/check?list=1', { method: 'POST' }).then(function () { oneMsg.hidden = true; loadOne(); });
-    })['catch'](function (e) {
-      listBtn.disabled = false;
-      if (e && e.data && e.data.error && e.data.error !== 'line' && e.data.error !== 'too_many') {
-        oneMsg.textContent = e.data.message || ('Не удалось запустить проверку: ' + e.message);
+      return fetchJson('/api/diag/check?list=1', { method: 'POST' }).then(function () {
+        oneMsg.hidden = true; loadOne();
+      })['catch'](function (e) {
+        listBtn.disabled = false;
+        oneMsg.textContent = (e && e.data && e.data.message) || ('Не удалось запустить проверку: ' + ((e && e.message) || e));
         oneMsg.hidden = false;
-      }
+      });
+    })['catch'](function () {
+      listBtn.disabled = false;
     });
   });
   fetchJson('/api/diag/domains').then(function (r) {

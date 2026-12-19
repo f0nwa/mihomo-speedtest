@@ -577,8 +577,7 @@ mkdir -p "$RHDIR/opt/zash"
   printf '%s\t900\toldnode3\n' "$E2" >> "$HISTORY_NODES"
   printf '%s\t900\toldnode4\n' "$E3" >> "$HISTORY_NODES"
 
-  printf '2000000 n0001\n' > "$WORK/win.txt"
-  printf 'n0001\tFastNode\n' > "$WORK/map.txt"
+  printf '2000000\tFastNode\n' > "$WORK/win.txt.history"
   printf '%s\n' 'proxies:' '  - name: one' > "$LAST"
 
   record_history 6000000 1500000 30 20 15 10 1
@@ -595,7 +594,7 @@ mkdir -p "$RHDIR/opt/zash"
   tail -1 "$HISTORY_RUNS" | grep -q '\tok$' || exit 88
 
   # Запись неуспешного прогона без живых нод (tested=0, status=no_alive)
-  : > "$WORK/win.txt"
+  : > "$WORK/win.txt.history"
   record_history "" "" 25 0 0 0 0 no_alive
   tail -1 "$HISTORY_RUNS" | grep -q '\t\t25\t0\t0\t0\t0\tno_alive$' || exit 89
 )
@@ -633,7 +632,7 @@ mkdir -p "$NOZASHDIR/opt"
   mkdir -p "$WORK"
   RUN_LOG=$WORK/run.log
   LOCK_HELD=0
-  : > "$WORK/win.txt"
+  : > "$WORK/win.txt.history"
   : > "$WORK/map.txt"
   record_history 1000000 500000 5 4 3 2 0
   [ -f "$STATS_JSON" ] && exit 91
@@ -676,8 +675,7 @@ mkdir -p "$NOHTTPDIR/opt/stats_www"
   mkdir -p "$WORK"
   RUN_LOG=$WORK/run.log
   LOCK_HELD=0
-  printf '2000000 n0001\n' > "$WORK/win.txt"
-  printf 'n0001\tFastNode\n' > "$WORK/map.txt"
+  printf '2000000\tFastNode\n' > "$WORK/win.txt.history"
   printf '%s\n' 'proxies:' '  - name: one' > "$LAST"
   record_history 6000000 1500000 30 20 15 10 1
   [ -f "$STATS_JSON" ] || exit 94

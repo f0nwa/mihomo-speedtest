@@ -212,7 +212,7 @@ publish_file() {
   dstdir=${dst%/*}
   dstbase=${dst##*/}
   PUBLISH_TMP=$dstdir/.$dstbase.$$
-  if ! cp "$src" "$PUBLISH_TMP"; then
+  if ! cp -p "$src" "$PUBLISH_TMP"; then
     rm -f "$PUBLISH_TMP"
     PUBLISH_TMP=
     return 1
@@ -270,7 +270,7 @@ write_progress() {
 remember_name() {
   name=$1
   seen_file=$2
-  if grep -qxF "$name" "$seen_file" 2>/dev/null; then
+  if grep -qxF -- "$name" "$seen_file" 2>/dev/null; then
     return 1
   fi
   echo "$name" >> "$seen_file"
@@ -318,9 +318,11 @@ select_winners() {
   sort -rn "$results" | awk -F ' ' -v mapfile="$mapfile" -v minimum="$minimum" -v top="$top" -v min_winners="$min_winners" \
       -v stabfile="$stabfile" -v min_uptime="${STABLE_MIN_UPTIME:-0}" -v lookback="${STABLE_LOOKBACK:-24}" \
       -v min_runs="${STABLE_MIN_RUNS:-8}" -v exclfile="$output.unstable" -v belowfile="$output.below" \
-      -v wgfile="$wgfile" -v wgout="$wgoutput" -v fixed="${FIXED_MIN_SPEED:-0}" '
+      -v history="$output.history" -v wgfile="$wgfile" -v wgout="$wgoutput" -v fixed="${FIXED_MIN_SPEED:-0}" '
     function emit(sp, idx, name,   wireguard) {
       wireguard = (idx in wg)
+      # Для истории сохраняем скорость и имя до разделения по типу ноды.
+      print sp "\t" name > history
       if (wireguard) print name > wgout
       else print sp, idx
       if (sp < minimum) below++
@@ -329,6 +331,7 @@ select_winners() {
     }
     BEGIN {
       bn = 0; un = 0
+      printf "" > history
       if (wgout != "") printf "" > wgout
       while ((getline line < mapfile) > 0) {
         tab = index(line, "\t")
@@ -441,15 +444,17 @@ zash_ui_dir() {
   # общего YAML-парсера, ровно то, что кладёт туда сама установка (см.
   # config.example.yaml). Пусто, если config.yaml отсутствует, строки
   # нет или значение после разбора пустое.
-  [ -f "$SOURCES" ] || return 0
-  raw=$(sed -n 's/^external-ui:[[:space:]]*//p' "$SOURCES" | head -n 1)
+  zcfg=$MAIN_CONFIG
+  [ -f "$zcfg" ] || zcfg=${SOURCES%% *}
+  [ -f "$zcfg" ] || return 0
+  raw=$(sed -n 's/^external-ui:[[:space:]]*//p' "$zcfg" | head -n 1)
   raw=${raw%%#*}
   raw=$(printf '%s' "$raw" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e "s/^'\(.*\)'\$/\1/" -e 's/^"\(.*\)"$/\1/')
-  raw=${raw#./}   # "./zash" -> "zash" - косметика, чтобы не собирать путь вида "$DIR/./zash"
+  raw=${raw#./}   # "./zash" -> "zash" - косметика, чтобы не собирать путь вида "<dir>/./zash"
   [ -n "$raw" ] || return 0
   case "$raw" in
     /*) printf '%s' "$raw" ;;
-    *) printf '%s/%s' "$DIR" "$raw" ;;
+    *) printf '%s/%s' "${zcfg%/*}" "$raw" ;;
   esac
 }
 
@@ -585,16 +590,11 @@ record_history() {
 
   cutoff=$(awk -F'\t' 'NR==1 { print $1; exit }' "$HISTORY_RUNS")
 
-  : > "$WORK/nodes.append"
-  if [ -s "$WORK/win.txt" ]; then
-    while read -r SP IDX; do
-      NM=$(awk -v k="$IDX" -F'\t' '$1 == k {print $2}' "$WORK/map.txt")
-      printf '%s\t%s\t%s\n' "$ts" "$SP" "$NM" >> "$WORK/nodes.append"
-    done < "$WORK/win.txt"
-  fi
   {
     [ -f "$HISTORY_NODES" ] && cat "$HISTORY_NODES"
-    cat "$WORK/nodes.append"
+    if [ "$winners" -gt 0 ]; then
+      awk -v ts="$ts" '{ print ts "\t" $0 }' "$WORK/win.txt.history"
+    fi
   } > "$WORK/nodes.new"
   trim_nodes_since "$WORK/nodes.new" "$WORK/nodes.trimmed" "$cutoff"
   if ! publish_file "$WORK/nodes.trimmed" "$HISTORY_NODES"; then
@@ -602,6 +602,15 @@ record_history() {
   fi
 
   render_stats
+}
+
+record_success() {
+  # Одинаковый TSV последнего замера и общая статистика для всех транспортов.
+  if ! sort -rn -k1 "$WORK/full.txt" > "$WORK/last.new" 2>/dev/null ||
+     [ ! -s "$WORK/last.new" ] || ! publish_file "$WORK/last.new" "$LAST"; then
+    say "WARN: speedtest_last.txt не записан, прежний файл сохранён"
+  fi
+  record_history "$CHANNEL" "$EFFECTIVE_MIN" "$TOTAL" "$ALIVE" "$(wc -l < "$WORK/res.txt" | tr -d ' ')" "$GOOD" "$POOL_WIN" "ok"
 }
 
 looks_like_clash_yaml() {
@@ -640,11 +649,10 @@ convert_source() {
       return 1
     fi
   fi
-  first=$(sed -n '1p' "$decoded")
-  case "$first" in
-    vless://*) ;;
-    *) say "WARN: Источник $src раскодирован, но не похож на vless-подписку, пропускаю"; return 1 ;;
-  esac
+  if ! grep -q '^vless://' "$decoded"; then
+    say "WARN: Источник $src раскодирован, но не похож на vless-подписку, пропускаю"
+    return 1
+  fi
   conv="$WORK/subconv-$base.yaml"
   LC_ALL=C awk -f "$SUB_CONVERT" "$decoded" > "$conv" 2> "$WORK/subconv-$base.log"
   n_converted=$(sed -n 's/.*converted=\([0-9]*\).*/\1/p' "$WORK/subconv-$base.log")
@@ -823,7 +831,7 @@ wg_prepare() {
   fi
   while IFS="$(printf '\t')" read -r wg_idx wg_name; do
     [ -n "$wg_idx" ] || continue
-    wg_dups=$(awk -F '\t' -v n="$wg_name" '$2 == n { c++ } END { print c + 0 }' "$WORK/map.txt")
+    wg_dups=$(WG_NAME="$wg_name" awk -F '\t' '$2 == ENVIRON["WG_NAME"] { c++ } END { print c + 0 }' "$WORK/map.txt")
     wg_members=$(grep -cxF -- "$wg_name" "$WORK/wg-members.txt" 2>/dev/null) || wg_members=0
     if [ "$wg_dups" -gt 1 ]; then
       wg_why="имя встречается в пуле несколько раз"
@@ -861,10 +869,23 @@ wg_delays() {
 # Конфиг перечитывается только при изменении состава; копий туннелей нет.
 # При общем отборе состав ссылок равен победителям; старый вызов без
 # списка победителей сохраняет незамеренные ноды для совместимости.
+# $3: 1 - в пуле только WG, 0 - свежий fast.yaml уже опубликован.
 wg_publish_fast() {
-  [ -s "$WORK/wg_ok.txt" ] || return 0
-  if ! wg_publish_config "$1" "${2:-}"; then
+  # При обычных победителях убрать устаревшие ссылки и вернуть fast
+  # нужно даже тогда, когда на этот раз не проверялась ни одна WG.
+  if [ ! -s "$WORK/wg_ok.txt" ]; then
+    [ "${3:-}" = 0 ] && [ -f "$MAIN_CONFIG" ] || return 0
+    awk '
+      /^    # MST-WG-ONLY use:/ { found = 1 }
+      /# --- FAST_WG_REF:BEGIN ---/ { inside = 1 }
+      /# --- FAST_WG_REF:END ---/ { inside = 0 }
+      inside && /^ *proxies:/ { found = 1 }
+      END { exit !found }
+    ' "$MAIN_CONFIG" || return 0
+  fi
+  if ! wg_publish_config "$1" "${2:-}" "${3:-}"; then
     say "WARN: Не удалось применить WG-победителей к быстрому пулу; см. причину выше"
+    return 1
   fi
   return 0
 }
@@ -950,7 +971,7 @@ wg_publish_config() (
   fi
   tested_file=$WORK/wg-tested
   [ -z "$2" ] || tested_file=
-  awk -v WINNERS="$WORK/wg-winners" -v TESTED="$tested_file" \
+  awk -v WG_ONLY="$3" -v WINNERS="$WORK/wg-winners" -v TESTED="$tested_file" \
     -f "$FAST_WG_AWK" "$WORK/wg-config.old" > "$WORK/wg-config.new" || exit 1
   cmp -s "$WORK/wg-config.old" "$WORK/wg-config.new" && exit 0
   if ! "$BIN" -t -d "$MIHOMO_DIR" -f "$WORK/wg-config.new" > "$WORK/wg-check.log" 2>&1; then
@@ -1274,7 +1295,6 @@ if [ -s "$WORK/wg_ok.txt" ]; then
 fi
 select_winners "$WORK/res.txt" "$WORK/map.txt" "$WORK/win.txt" "$EFFECTIVE_MIN" "$TOPN" "$MIN_WINNERS" \
   "$HISTORY_STABILITY" "$WORK/wg_ok.txt" "$WORK/win-wg.txt"
-wg_publish_fast "$EFFECTIVE_MIN" "$WORK/win-wg.txt"
 if [ -s "$WORK/win.txt.unstable" ]; then
   say "Не взяты в fast.yaml как нестабильные (uptime за $STABLE_LOOKBACK прогонов ниже $STABLE_MIN_UPTIME%): $(wc -l < "$WORK/win.txt.unstable" | tr -d ' ')"
   while read -r UPCT UNM; do say "  $UPCT  $UNM"; done < "$WORK/win.txt.unstable"
@@ -1293,7 +1313,11 @@ if [ "$BELOW_MIN" -ne 0 ]; then
 fi
 if [ "$WIN" -lt 1 ]; then
   if [ "$WG_WIN" -gt 0 ]; then
-    say "WG: Отобрано $WG_WIN нод для быстрого пула (обычных победителей нет, прежний fast.yaml сохранён)$below_note"
+    if ! wg_publish_fast "$EFFECTIVE_MIN" "$WORK/win-wg.txt" 1; then
+      record_history "$CHANNEL" "$EFFECTIVE_MIN" "$TOTAL" "$ALIVE" "$(wc -l < "$WORK/res.txt" | tr -d ' ')" "$GOOD" 0 "publish_failed"
+      exit 0
+    fi
+    say "WG: Отобрано $WG_WIN нод для быстрого пула (только WG, прежний fast.yaml в пул не входит)$below_note"
   else
     say "WARN: Рабочих победителей для быстрого пула нет, оставляю прежний fast.yaml"
   fi
@@ -1302,7 +1326,11 @@ if [ "$WIN" -lt 1 ]; then
   best_idx=${best_line#* }
   best_nm=$(awk -v k="$best_idx" -F'\t' '$1 == k {print $2}' "$WORK/map.txt")
   say "Лучший результат: $(format_mbit "$best_sp") Мбит/с  $best_nm"
-  record_history "$CHANNEL" "$EFFECTIVE_MIN" "$TOTAL" "$ALIVE" "$(wc -l < "$WORK/res.txt" | tr -d ' ')" "$GOOD" 0 "no_winners"
+  if [ "$WG_WIN" -gt 0 ]; then
+    record_success
+  else
+    record_history "$CHANNEL" "$EFFECTIVE_MIN" "$TOTAL" "$ALIVE" "$(wc -l < "$WORK/res.txt" | tr -d ' ')" "$GOOD" 0 "no_winners"
+  fi
   exit 0
 fi
 
@@ -1333,9 +1361,10 @@ if ! publish_fast "$WORK/fast.new" "$OUT"; then
   record_history "$CHANNEL" "$EFFECTIVE_MIN" "$TOTAL" "$ALIVE" "$(wc -l < "$WORK/res.txt" | tr -d ' ')" "$GOOD" 0 "publish_failed"
   exit 0
 fi
-sort -rn -k1 "$WORK/full.txt" > "$WORK/last.new" 2>/dev/null
-if ! publish_file "$WORK/last.new" "$LAST"; then
-  say "WARN: speedtest_last.txt не записан, прежний файл сохранён"
+# Подключать fast к группе можно только после записи свежего файла.
+if ! wg_publish_fast "$EFFECTIVE_MIN" "$WORK/win-wg.txt" 0; then
+  record_history "$CHANNEL" "$EFFECTIVE_MIN" "$TOTAL" "$ALIVE" "$(wc -l < "$WORK/res.txt" | tr -d ' ')" "$GOOD" 0 "publish_failed"
+  exit 0
 fi
 if ! has_fast_group "$MAIN_CONFIG"; then
   # Режим "свой конфиг" (см. install.sh:resolve_config_mode): провайдера
@@ -1349,7 +1378,7 @@ else
   say "WARN: fast.yaml не изменился, провайдер не перечитан"
 fi
 
-record_history "$CHANNEL" "$EFFECTIVE_MIN" "$TOTAL" "$ALIVE" "$(wc -l < "$WORK/res.txt" | tr -d ' ')" "$GOOD" "$WIN" "ok"
+record_success
 }
 
 parse_args() {

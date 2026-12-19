@@ -18,7 +18,7 @@ function hexval(c,    p) {
 
 # %XX -> байт, "+" -> пробел, остальное без изменений. Безопасно
 # вызывать и на уже "сыром" UTF-8 без единого "%" - тогда это no-op.
-function urldecode(s,    out, i, n, c, h1, h2, v) {
+function urldecode(s, plus_as_space,    out, i, n, c, h1, h2, v) {
   out = ""
   i = 1
   n = length(s)
@@ -29,7 +29,7 @@ function urldecode(s,    out, i, n, c, h1, h2, v) {
       h2 = hexval(substr(s, i + 2, 1))
       if (h1 < 0 || h2 < 0) { out = out c; i += 1 }
       else { v = h1 * 16 + h2; out = out sprintf("%c", v); i += 3 }
-    } else if (c == "+") {
+    } else if (c == "+" && plus_as_space) {
       out = out " "; i += 1
     } else {
       out = out c; i += 1
@@ -38,11 +38,20 @@ function urldecode(s,    out, i, n, c, h1, h2, v) {
   return out
 }
 
-# экранирование значения для двойных кавычек YAML: сам символ " и обратный слэш
-function yq(s,    r) {
-  r = s
-  gsub(/\\/, "\\\\", r)
-  gsub(/"/, "\\\"", r)
+# экранирование значения для двойных кавычек YAML: ", \, и управляющие байты
+function yq(s,    r, i, n, ch, k) {
+  if (!_yq_ctl) { for (k = 1; k < 32; k++) _yq_ctl = _yq_ctl sprintf("%c", k) }
+  r = ""; n = length(s)
+  for (i = 1; i <= n; i++) {
+    ch = substr(s, i, 1)
+    if (ch == "\\") r = r "\\\\"
+    else if (ch == "\"") r = r "\\\""
+    else if (ch == "\t") r = r "\\t"
+    else if (ch == "\r") r = r "\\r"
+    else if (ch == "\n") r = r "\\n"
+    else if ((k = index(_yq_ctl, ch)) > 0) r = r sprintf("\\u%04x", k)
+    else r = r ch
+  }
   return "\"" r "\""
 }
 
@@ -60,7 +69,7 @@ function split_query(qs, q,    i, n, pairs, key, val, eq) {
     eq = index(pairs[i], "=")
     if (eq == 0) { key = pairs[i]; val = "" }
     else { key = substr(pairs[i], 1, eq - 1); val = substr(pairs[i], eq + 1) }
-    q[urldecode(key)] = urldecode(val)
+    q[urldecode(key, 1)] = urldecode(val, 1)
   }
 }
 
@@ -83,6 +92,10 @@ function emit_vless(name, userinfo, server, port, q,    net, sec) {
   print "    udp: true"
   print "    uuid: " yq(userinfo)
   net = (q["type"] != "" ? q["type"] : "tcp")
+  if (net !~ /^[A-Za-z0-9_-]+$/) {
+    warn("vless: некорректный type (" net "), строка пропущена (" name ")")
+    return 0
+  }
   print "    network: " net
   if (sec == "reality" || sec == "tls") print "    tls: true"
   if (q["sni"] != "") print "    servername: " yq(q["sni"])
@@ -108,7 +121,7 @@ function emit_vless(name, userinfo, server, port, q,    net, sec) {
   return 1
 }
 
-function process_line(raw,    line, rest, hashpos, frag, qpos, qs, atpos, userinfo, hostport, cpos, host, port, name, ok) {
+function process_line(raw,    line, rest, hashpos, frag, qpos, qs, atpos, userinfo, hostport, bpos, cpos, host, port, name, ok) {
   line = raw
   gsub(/^[ \t\r]+|[ \t\r]+$/, "", line)
   if (line == "" || line ~ /^#/) return
@@ -132,14 +145,21 @@ function process_line(raw,    line, rest, hashpos, frag, qpos, qs, atpos, userin
   userinfo = substr(rest, 1, atpos - 1)
   hostport = substr(rest, atpos + 1)
 
-  cpos = index(hostport, ":")
-  if (cpos == 0) { warn("vless: Нет порта у " hostport ", строка пропущена"); return }
-  host = substr(hostport, 1, cpos - 1)
-  port = substr(hostport, cpos + 1)
-  if (host == "" || port !~ /^[0-9]+$/) { warn("vless: Некорректный host/port (" hostport "), строка пропущена"); return }
+  if (substr(hostport, 1, 1) == "[") {
+    bpos = index(hostport, "]")
+    if (bpos == 0 || substr(hostport, bpos + 1, 1) != ":") { warn("vless: Некорректный IPv6 host/port (" hostport "), строка пропущена"); return }
+    host = substr(hostport, 2, bpos - 2)
+    port = substr(hostport, bpos + 2)
+  } else {
+    cpos = index(hostport, ":")
+    if (cpos == 0) { warn("vless: Нет порта у " hostport ", строка пропущена"); return }
+    host = substr(hostport, 1, cpos - 1)
+    port = substr(hostport, cpos + 1)
+  }
+  if (host == "" || port !~ /^[0-9]+$/ || (port + 0) < 1 || (port + 0) > 65535) { warn("vless: Некорректный host/port (" hostport "), строка пропущена"); return }
 
   split_query(qs, q)
-  name = (frag != "") ? urldecode(frag) : ("vless-" host "-" port)
+  name = (frag != "") ? urldecode(frag, 0) : ("vless-" host "-" port)
 
   if (userinfo == "") { warn("vless: Пустой uuid, строка пропущена (" name ")"); return }
   ok = emit_vless(name, userinfo, host, port, q)

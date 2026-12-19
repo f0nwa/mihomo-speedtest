@@ -19,6 +19,7 @@ export function configDirty() { return !!(configView && configView.dirty) || con
 // Вызывается при уходе с вкладки (render() в app.js).
 var activeNav = null;    // createConfigNav() открытой вкладки YAML
 export function leaveConfig() {
+  if (configView && configView.cleanup) { configView.cleanup(); }
   configView = null;
   if (activeNav) { activeNav.destroy(); activeNav = null; }
   leaveConstructor();
@@ -85,7 +86,10 @@ function templateActionFromConstructor(name) {
 var codeMirrorPromise = null;
 
 function loadCodeMirror() {
-  if (window.CodeMirror) { return Promise.resolve(window.CodeMirror); }
+  if (window.CodeMirror) {
+    if (!window.CodeMirror.modes || !window.CodeMirror.modes['mst-yaml']) { defineYamlMode(window.CodeMirror); }
+    return Promise.resolve(window.CodeMirror);
+  }
   if (codeMirrorPromise) { return codeMirrorPromise; }
   // Стили ждём вместе со скриптом: CodeMirror меряет строки при создании,
   // и без своих стилей рисует пустое поле до первой прокрутки.
@@ -1234,7 +1238,7 @@ function renderYaml(bar) {
     backupsCard.appendChild(backupView);
     app.appendChild(backupsCard);
 
-    var all = [checkBtn, saveBtn, diffBtn, resetBtn, fmtBtn, tplBtn, workBtn, wgBtn];  // logBtn - доступна и во время применения
+    var all = [checkBtn, saveBtn, diffBtn, resetBtn, fmtBtn, tplBtn, resetTplBtn, workBtn, wgBtn];  // logBtn - доступна и во время применения
     function busy(on) {
       all.forEach(function (b) { b.disabled = on; });
       nav.setBusy(on);
@@ -1261,6 +1265,11 @@ function renderYaml(bar) {
     }
 
     var applyTimer = null;
+    var waitDone = null;
+    view.cleanup = function () {
+      clearInterval(applyTimer); applyTimer = null;
+      clearInterval(waitDone); waitDone = null;
+    };
     function applyLineClass(line) {
       if (/===/.test(line)) { return 'log-line sep'; }
       if (/ОШИБКА|ERROR|FAIL|не удалось|не поднял/i.test(line)) { return 'log-line err'; }
@@ -1277,7 +1286,7 @@ function renderYaml(bar) {
       if (atBottom || applyTimer) { applyPre.scrollTop = applyPre.scrollHeight; }
     }
     function fetchApplyLog() {
-      return fetchJson('/api/config/log').then(function (d) { renderApplyLog(d.text); return d; })
+      return fetchJson('/api/config/log').then(function (d) { if (!alive()) { return null; } renderApplyLog(d.text); return d; })
         ['catch'](function () { return null; });
     }
     function startApplyLog() {
@@ -1285,13 +1294,14 @@ function renderYaml(bar) {
       applyStatus.textContent = 'идёт применение...';
       while (applyPre.firstChild) { applyPre.removeChild(applyPre.firstChild); }
       clearInterval(applyTimer);
-      applyTimer = setInterval(fetchApplyLog, 1000);
+      applyTimer = setInterval(function () { if (!alive()) { clearInterval(applyTimer); applyTimer = null; return; } fetchApplyLog(); }, 1000);
       fetchApplyLog();
     }
     function stopApplyLog() {
       clearInterval(applyTimer);
       applyTimer = null;
       return fetchApplyLog().then(function () {
+        if (!alive()) { return; }
         applyStatus.textContent = 'завершено в ' + new Date().toLocaleTimeString('ru-RU');
         applyBox.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
       });
@@ -1300,16 +1310,19 @@ function renderYaml(bar) {
       if (!applyBox.hidden && !applyTimer) { applyBox.hidden = true; return; }
       applyBox.hidden = false;
       if (!applyTimer) { applyStatus.textContent = 'последнее применение'; }
-      fetchApplyLog().then(function () { applyBox.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); });
+      fetchApplyLog().then(function () { if (alive()) { applyBox.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); } });
     });
     // Применение уже идёт (из другой вкладки или до перезагрузки страницы) -
     // сразу показываем журнал и ждём окончания.
     fetchJson('/api/config/log').then(function (d) {
-      if (!d.running) { return; }
+      if (!alive() || !d.running) { return; }
       startApplyLog();
-      var waitDone = setInterval(function () {
+      clearInterval(waitDone);
+      waitDone = setInterval(function () {
+        if (!alive()) { clearInterval(waitDone); waitDone = null; return; }
         fetchJson('/api/config/log').then(function (x) {
-          if (!x.running) { clearInterval(waitDone); stopApplyLog(); reload(); }
+          if (!alive()) { clearInterval(waitDone); waitDone = null; return; }
+          if (!x.running) { clearInterval(waitDone); waitDone = null; stopApplyLog(); reload(); }
         })['catch'](function () {});
       }, 1500);
     })['catch'](function () {});
@@ -1428,6 +1441,7 @@ function renderYaml(bar) {
     function loadBackups() { return backupBrowser.load(); }
 
     createEditor(editorHost, view.saved, setDirty).then(function (ed) {
+      if (!alive()) { return; }
       view.editor = ed;
       nav.attach(ed);
       ed.refresh();

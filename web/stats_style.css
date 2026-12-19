@@ -428,7 +428,7 @@ label.config-fs-sec{display:inline-flex;align-items:center;gap:6px;margin:0 0 0 
 .xk-gtab:hover{background:var(--hover);border-color:#667477}
 .xk-gtab.on{border-color:var(--accent);background:var(--accent-bg);color:var(--accent);font-weight:600}
 .xk-intro{margin:0 0 12px}
-.xk-pane .xk-grid{grid-template-columns:repeat(auto-fit,minmax(280px,1fr))}
+.xk-pane .xk-grid{grid-template-columns:repeat(auto-fit,minmax(min(280px,100%),1fr))}
 .xk-pane .xk-grid .wide{grid-column:auto}
 @media (max-width:900px){.xk-layout{grid-template-columns:minmax(0,1fr)}}
 /* Списки XKeen (renderLists() в stats_app_xkeen.js) */

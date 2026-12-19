@@ -434,7 +434,7 @@ case $action:$method in
       fail_json 422 bad_nodes "Ноды не прошли проверку mihomo -t: $(sed -n 's/.*level=error msg=//p' "$WORK/core/t.log" | head -n 1)"
     fi
     PN_PID=
-    trap '[ -z "$PN_PID" ] || kill "$PN_PID" 2>/dev/null' EXIT
+    trap '[ -z "$PN_PID" ] || kill "$PN_PID" 2>/dev/null; cleanup' EXIT
     "$BIN" -d "$WORK/core" -f "$WORK/core/c.yaml" > "$WORK/core.log" 2>&1 < /dev/null &
     PN_PID=$!
     pn_up=0; pn_i=0

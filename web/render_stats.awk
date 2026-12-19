@@ -63,10 +63,11 @@ function join_series_values(p_idx, p_speed, pn, run_n,   i, j, out) {
 # кавычка и управляющие \n/\r/\t. HTML-сущности НЕ добавляются -
 # потребитель JSON (JSON.parse) ожидает сырую строку, а экранирует при
 # выводе сам браузерный код (textContent).
-function json_esc(s,   i, c, out) {
+function json_esc(s,   i, c, out, k) {
   # gsub повторно разбирает слеши в строке замены; BusyBox awk может
   # оставить один слеш и испортить JSON (например, имя с буквальным \U).
   # Собираем результат напрямую, сохраняя исходное имя после JSON.parse.
+  if (!_json_ctl) { for (k = 1; k < 32; k++) _json_ctl = _json_ctl sprintf("%c", k) }
   out = ""
   for (i = 1; i <= length(s); i++) {
     c = substr(s, i, 1)
@@ -75,6 +76,7 @@ function json_esc(s,   i, c, out) {
     else if (c == "\t") out = out "\\t"
     else if (c == "\r") out = out "\\r"
     else if (c == "\n") out = out "\\n"
+    else if ((k = index(_json_ctl, c)) > 0) out = out sprintf("\\u%04x", k)
     else out = out c
   }
   return out

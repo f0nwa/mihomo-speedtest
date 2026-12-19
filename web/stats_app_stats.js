@@ -202,19 +202,25 @@ function renderRunBar(container, onRunning, lastRun, runsCount) {
     }
   };
 
+  var alive = viewGuard();
+
   fetchJson('/api/run').then(function (d) {
+    if (!alive()) { return; }
     setRunning(!!d.running);
     if (d.running && onRunning) { onRunning(); }
   })['catch'](function (err) {
+    if (!alive()) { return; }
     stateText.textContent = 'Не удалось узнать статус: ' + err.message;
   });
 
   btn.addEventListener('click', function () {
     btn.disabled = true;
     fetchJson('/api/run', { method: 'POST' }).then(function (d) {
+      if (!alive()) { return; }
       setRunning(!!d.running, d.started ? 'Прогон запущен' : (d.running ? 'Прогон уже шёл, новый не запускался' : null));
       if (d.running && onRunning) { onRunning(); }
     })['catch'](function (err) {
+      if (!alive()) { return; }
       setRunning(false, 'Не удалось запустить: ' + err.message);
     });
   });

@@ -270,8 +270,7 @@ validate_settings_fields() {
     _add_err geo_filter "Гео-фильтр обязателен - без него подписка может подставить российскую ноду."
   else
     case $geo_filter in
-      *"
-"*) _add_err geo_filter "Гео-фильтр не должен содержать перевод строки." ;;
+      *[[:cntrl:]]*) _add_err geo_filter "Гео-фильтр не должен содержать перевод строки и управляющие символы." ;;
       '|'*|*'|'|*'||'*) _add_err geo_filter "В гео-фильтре есть пустые куски: лишний | в начале, в конце или два подряд." ;;
     esac
     if [ "${#geo_filter}" -gt 4000 ]; then
@@ -279,8 +278,7 @@ validate_settings_fields() {
     fi
   fi
   case $extype in
-    *"
-"*) _add_err extype "Исключаемые типы не должны содержать перевод строки." ;;
+    *[[:cntrl:]]*) _add_err extype "Исключаемые типы не должны содержать перевод строки и управляющие символы." ;;
   esac
   if ! is_decimal_in_range "$size_mb" 1 incl 100; then
     _add_err size_mb "«Объём скачивания на одну ноду» должен быть числом от 1 до 100 МБ."
@@ -343,8 +341,21 @@ print_settings_json() {
   if [ "$method" = "POST" ]; then
     if [ -n "$err" ]; then
       printf '%s\n' "$err_fields" | awk -F'|' '
-        function esc(s) { gsub(/\\/, "\\\\", s); gsub(/"/, "\\\"", s); return s }
-        BEGIN { printf "{\"ok\":false,\"errors\":{"; first = 1 }
+        function esc(s,    out, i, n, ch, k) {
+          out = ""; n = length(s)
+          for (i = 1; i <= n; i++) {
+            ch = substr(s, i, 1)
+            if (ch == "\\") out = out "\\\\"
+            else if (ch == "\"") out = out "\\\""
+            else if (ch == "\t") out = out "\\t"
+            else if (ch == "\r") out = out "\\r"
+            else if (ch == "\n") out = out "\\n"
+            else if ((k = index(_ctl, ch)) > 0) out = out sprintf("\\u%04x", k)
+            else out = out ch
+          }
+          return out
+        }
+        BEGIN { for (i = 1; i < 32; i++) _ctl = _ctl sprintf("%c", i); printf "{\"ok\":false,\"errors\":{"; first = 1 }
         NF >= 2 {
           field = $1
           msg = $0
@@ -378,8 +389,22 @@ print_settings_json() {
       -v stability_drop_after="$STABILITY_DROP_AFTER" \
       -v stable_min_uptime="$STABLE_MIN_UPTIME" -v stable_lookback="$STABLE_LOOKBACK" \
       -v stable_min_runs="$STABLE_MIN_RUNS" '
-    function esc(s) { gsub(/\\/, "\\\\", s); gsub(/"/, "\\\"", s); return s }
+    function esc(s,    out, i, n, ch, k) {
+      out = ""; n = length(s)
+      for (i = 1; i <= n; i++) {
+        ch = substr(s, i, 1)
+        if (ch == "\\") out = out "\\\\"
+        else if (ch == "\"") out = out "\\\""
+        else if (ch == "\t") out = out "\\t"
+        else if (ch == "\r") out = out "\\r"
+        else if (ch == "\n") out = out "\\n"
+        else if ((k = index(_ctl, ch)) > 0) out = out sprintf("\\u%04x", k)
+        else out = out ch
+      }
+      return out
+    }
     BEGIN {
+      for (i = 1; i < 32; i++) _ctl = _ctl sprintf("%c", i)
       geo_filter = ENVIRON["MST_API_GEO"]
       extype = ENVIRON["MST_API_EXTYPE"]
       update_channel = ENVIRON["MST_API_CHANNEL"]

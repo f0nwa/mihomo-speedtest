@@ -150,11 +150,20 @@ cmd_status() {
   lp=$(cat "$RUN/lock/pid" 2>/dev/null)
   if [ -d "$RUN/lock" ] && [ -n "$lp" ] && ! pid_alive "$lp"; then
     # Раннер умер, не дописав итог (перезагрузка службы, kill).
+    # Сбрасываем именно тот режим, который держал замок.
+    lmode=$(cat "$RUN/lock/mode" 2>/dev/null || true)
+    saved_one=${MST_DIAG_ONE:-}
+    if [ "$lmode" = one ]; then
+      MST_DIAG_ONE=1; set_paths
+    elif [ "$lmode" = full ]; then
+      MST_DIAG_ONE=; set_paths
+    fi
     [ -f "$D_META" ] && {
       meta_set running 0; meta_set stage error
       meta_set error "Проверка прервалась неожиданно. Запустите её ещё раз."
       meta_set finished "$(date +%s)"; diag_write_state
     }
+    MST_DIAG_ONE=$saved_one; set_paths
     rm -rf "$RUN/lock"
   fi
   if [ -f "$D_STATE" ]; then reply 200 "$(cat "$D_STATE")"; fi
@@ -169,8 +178,11 @@ check_url() {
     function hv(c) { return index("0123456789abcdef", tolower(c)) - 1 }
     { s = $0; gsub(/\+/, " ", s); out = ""
       for (i = 1; i <= length(s); i++) { c = substr(s, i, 1)
-        if (c == "%" && i + 2 <= length(s)) { out = out sprintf("%c", hv(substr(s, i + 1, 1)) * 16 + hv(substr(s, i + 2, 1))); i += 2 }
-        else out = out c }
+        if (c == "%" && i + 2 <= length(s)) {
+          h1 = hv(substr(s, i + 1, 1)); h2 = hv(substr(s, i + 2, 1))
+          if (h1 >= 0 && h2 >= 0) { out = out sprintf("%c", h1 * 16 + h2); i += 2; continue }
+        }
+        out = out c }
       print out }')
   url_of "$cu_v"
 }
@@ -180,7 +192,8 @@ check_url() {
 url_of() {
   case $1 in
     http://*|https://*)
-      case $1 in *[\ \"\'\<\>\\]*) return 1 ;; esac
+      case $1 in *[\ \"\'\<\>\\]*|*[[:cntrl:]]*) return 1 ;; esac
+      case ${1#*://} in ''|/*|:*|\?*) return 1 ;; esac
       printf '%s\n' "$1" ;;
     *)
       printf '%s\n' "$1" | grep -q -E '^[A-Za-z0-9][A-Za-z0-9.-]*\.[A-Za-z]{2,}$' || return 1
@@ -206,9 +219,22 @@ list_targets() {
 
 json_text() {
   # файл -> JSON-строка в кавычках
-  awk 'BEGIN { printf "\"" }
-    { gsub(/\r/, ""); gsub(/\\/, "\\\\"); gsub(/"/, "\\\""); gsub(/\t/, "\\t")
-      if (NR > 1) printf "\\n"; printf "%s", $0 }
+  awk '
+    function esc(s,    out, i, n, ch, k) {
+      out = ""; n = length(s)
+      for (i = 1; i <= n; i++) {
+        ch = substr(s, i, 1)
+        if (ch == "\r") continue
+        if (ch == "\\") out = out "\\\\"
+        else if (ch == "\"") out = out "\\\""
+        else if (ch == "\t") out = out "\\t"
+        else if ((k = index(_ctl, ch)) > 0) out = out sprintf("\\u%04x", k)
+        else out = out ch
+      }
+      return out
+    }
+    BEGIN { for (i = 1; i < 32; i++) _ctl = _ctl sprintf("%c", i); printf "\"" }
+    { if (NR > 1) printf "\\n"; printf "%s", esc($0) }
     END { printf "\"" }' "$1"
 }
 
@@ -220,22 +246,25 @@ cmd_domains() {
 cmd_domains_save() {
   [ "${REQUEST_METHOD:-GET}" = POST ] || reply 405 '{"error":"method"}'
   mkdir -p "$RUN" || reply 500 '{"error":"run_dir"}'
-  head -c "${CONTENT_LENGTH:-0}" > "$RUN/domains.new"
-  if ! list_targets "$RUN/domains.new" > "$RUN/domains.tsv"; then
-    rm -f "$RUN/domains.new" "$RUN/domains.tsv"
-    reply 400 "{\"error\":\"line\",\"message\":$(printf '%s\n' "$LT_ERR" > "$RUN/err"; json_text "$RUN/err")}"
+  dnew=$RUN/domains.new.$$ dtsv=$RUN/domains.tsv.$$ derr=$RUN/err.$$
+  head -c "${CONTENT_LENGTH:-0}" > "$dnew"
+  if ! list_targets "$dnew" > "$dtsv"; then
+    printf '%s\n' "$LT_ERR" > "$derr"
+    jerr=$(json_text "$derr")
+    rm -f "$dnew" "$dtsv" "$derr"
+    reply 400 "{\"error\":\"line\",\"message\":$jerr}"
   fi
-  n=$(wc -l < "$RUN/domains.tsv" | tr -d ' ')
-  rm -f "$RUN/domains.tsv" "$RUN/err"
+  n=$(wc -l < "$dtsv" | tr -d ' ')
+  rm -f "$dtsv" "$derr"
   if [ "$n" -gt "$DIAG_LIST_MAX" ]; then
-    rm -f "$RUN/domains.new"
+    rm -f "$dnew"
     reply 400 "{\"error\":\"too_many\",\"message\":\"В списке $n доменов, можно не больше $DIAG_LIST_MAX\"}"
   fi
-  if cp "$RUN/domains.new" "$DIAG_DOMAINS.tmp.$$" 2>/dev/null && mv -f "$DIAG_DOMAINS.tmp.$$" "$DIAG_DOMAINS"; then
-    rm -f "$RUN/domains.new"
+  if cp "$dnew" "$DIAG_DOMAINS.tmp.$$" 2>/dev/null && mv -f "$DIAG_DOMAINS.tmp.$$" "$DIAG_DOMAINS"; then
+    rm -f "$dnew"
     reply 200 "{\"saved\":true,\"count\":$n}"
   fi
-  rm -f "$RUN/domains.new" "$DIAG_DOMAINS.tmp.$$"
+  rm -f "$dnew" "$DIAG_DOMAINS.tmp.$$"
   reply 500 '{"error":"write","message":"Не удалось записать список доменов"}'
 }
 
@@ -268,10 +297,11 @@ cmd_start() {
   fi
   # pid сразу: status без pid считает, что запуск ещё идёт
   echo $$ > "$RUN/lock/pid"
+  if [ -n "${MST_DIAG_ONE:-}" ]; then echo one > "$RUN/lock/mode"; else echo full > "$RUN/lock/mode"; fi
   id=$(date +%s)-$$
   rm -f "$RUN/cancel" "$D_SVC" "$D_STATE" "$D_META"
-  [ -z "${MST_DIAG_ONE:-}" ] || meta_set one 1
   : > "$D_SVC"; : > "$D_META"
+  [ -z "${MST_DIAG_ONE:-}" ] || meta_set one 1
   meta_set id "$id"; meta_set running 1; meta_set stage phase1
   meta_set started "$(date +%s)"; meta_set current "Готовлю проверку"
   diag_write_state

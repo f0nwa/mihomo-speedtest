@@ -110,13 +110,17 @@ export function buildComponentsCard(onChanged) {
     function tick() {
       if (!document.body.contains(c)) { stopComponentsPolling(); return; }
       fetchJson('/api/components/status').then(function (data) {
+        if (!document.body.contains(c)) { stopComponentsPolling(); return; }
         renderConsole(pre, data.log);
         var job = data.job;
         if (!job || job.state === 'running') { return; }
         stopComponentsPolling();
         load(job.state === 'error' ? 'Обновление не выполнено: ' + (job.error || 'неизвестная ошибка') : 'Обновление выполнено.', job.state === 'error' ? 'err' : 'ok');
         changed();
-      })['catch'](function () { status.textContent = 'Нет ответа от панели, жду...'; });
+      })['catch'](function () {
+        if (!document.body.contains(c)) { stopComponentsPolling(); return; }
+        status.textContent = 'Нет ответа от панели, жду...';
+      });
     }
     tick();
     jobPollTimer = setInterval(tick, JOB_POLL_MS);
@@ -125,8 +129,12 @@ export function buildComponentsCard(onChanged) {
   function apply(name) {
     if (!window.confirm(CONFIRM_TEXTS[name] || 'Обновить?')) { return; }
     fetchJson('/api/components/apply?name=' + encodeURIComponent(name), { method: 'POST' }).then(function () {
+      if (!document.body.contains(c)) { return; }
       showProgress(name);
-    })['catch'](function (err) { showFormMessage(body, 'Не удалось запустить обновление: ' + err.message, 'err'); });
+    })['catch'](function (err) {
+      if (!document.body.contains(c)) { return; }
+      showFormMessage(body, 'Не удалось запустить обновление: ' + err.message, 'err');
+    });
   }
 
   function render(data, msg, kind) {
@@ -154,9 +162,11 @@ export function buildComponentsCard(onChanged) {
 
   function load(msg, kind) {
     fetchJson('/api/components/status').then(function (data) {
+      if (!document.body.contains(c)) { return; }
       if (data && data.job && data.job.state === 'running') { showProgress(data.job.name); return; }
       render(data, msg, kind);
     })['catch'](function (err) {
+      if (!document.body.contains(c)) { return; }
       clear();
       body.appendChild(el('p', 'msg-err', 'Не удалось загрузить компоненты: ' + err.message));
     });
