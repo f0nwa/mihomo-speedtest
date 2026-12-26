@@ -195,9 +195,11 @@ function buildUpdateSettingsCard(values) {
   var form = document.createElement('form');
   form.className = 'card';
   form.appendChild(el('h2', null, 'Настройки обновлений'));
+  var fields = el('div', 'update-fields');
   ['update_channel', 'update_check_hours'].forEach(function (name) {
-    form.appendChild(buildField(name, values[name]));
+    fields.appendChild(buildField(name, values[name]));
   });
+  form.appendChild(fields);
   var row = el('div', 'btn-row');
   var saveBtn = el('button', 'submit', 'Сохранить');
   saveBtn.type = 'submit';
