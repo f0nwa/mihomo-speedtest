@@ -309,7 +309,12 @@ function buildCommands(host) {
       var t = el('button', 'xk-gtab' + (gi === xkGroup ? ' on' : ''), group.title);
       t.type = 'button';
       t.setAttribute('aria-pressed', gi === xkGroup ? 'true' : 'false');
-      t.addEventListener('click', function () { xkGroup = gi; draw(); });
+      t.addEventListener('click', function () {
+        if (xkGroup === gi) { return; }
+        xkGroup = gi;
+        draw();
+        tabs.children[gi].focus({ preventScroll: true });
+      });
       tabs.appendChild(t);
     });
     var group = XKEEN_COMMANDS[xkGroup];

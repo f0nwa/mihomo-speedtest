@@ -43,12 +43,12 @@ export function componentRows(components) {
       key: key,
       title: COMPONENT_TITLES[key],
       installed: it.installed || 'неизвестна',
-      latest: it.latest || '—',
+      latest: it.latest || '-',
       channel: it.channel || null,
       status: status,
       tone: tone,
       canApply: canApply,
-      note: key === 'xkeen' ? 'Обновляется вручную по SSH: панель только сообщает о новой версии.' : ''
+      note: key === 'xkeen' ? 'Обновляется вручную по SSH.' : ''
     };
   });
 }
@@ -64,30 +64,47 @@ function renderConsole(pre, text) {
 }
 
 function buildTable(rows, onApply, busy) {
-  var table = el('table');
+  var wrap = el('div', 'table-wrap component-table-wrap');
+  var table = el('table', 'component-table');
+  var columns = ['Компонент', 'Установлено', 'Последняя', 'Статус', ''];
   var head = el('tr');
-  ['Компонент', 'Установлено', 'Последняя', 'Статус', ''].forEach(function (t) { head.appendChild(el('th', null, t)); });
-  table.appendChild(head);
+  columns.forEach(function (t) {
+    var th = el('th', null, t);
+    th.setAttribute('scope', 'col');
+    head.appendChild(th);
+  });
+  table.createTHead().appendChild(head);
+  var body = table.createTBody();
   rows.forEach(function (r) {
     var tr = el('tr');
-    var name = el('td', null, r.title + (r.channel ? ' (' + r.channel + ')' : ''));
+    var name = el('td', 'component-name', r.title + (r.channel ? ' (' + r.channel + ')' : ''));
     if (r.note) { name.appendChild(el('div', 'hint', r.note)); }
     tr.appendChild(name);
-    tr.appendChild(el('td', null, r.installed));
-    tr.appendChild(el('td', null, r.latest));
-    tr.appendChild(el('td', r.tone === 'err' ? 'msg-err-text' : null, r.status));
+    [r.installed, r.latest].forEach(function (version, i) {
+      var cell = el('td', 'component-version');
+      var label = el('span', 'component-label', columns[i + 1]);
+      label.setAttribute('aria-hidden', 'true');
+      cell.appendChild(label);
+      cell.appendChild(document.createTextNode(version));
+      tr.appendChild(cell);
+    });
+    var status = el('td', 'component-status');
+    status.appendChild(el('span', 'component-state ' + r.tone, r.status));
+    tr.appendChild(status);
     var act = el('td');
     if (r.canApply) {
-      var b = el('button', 'submit', 'Обновить');
+      var b = el('button', 'submit secondary', 'Обновить');
+      b.setAttribute('aria-label', 'Обновить ' + r.title);
       b.type = 'button';
       b.disabled = !!busy;
       b.addEventListener('click', function () { onApply(r.key); });
       act.appendChild(b);
     }
     tr.appendChild(act);
-    table.appendChild(tr);
+    body.appendChild(tr);
   });
-  return table;
+  wrap.appendChild(table);
+  return wrap;
 }
 
 // onChanged - вызывается после проверки и после завершения обновления
@@ -146,7 +163,7 @@ export function buildComponentsCard(onChanged) {
       : 'Проверок ещё не было.'));
     body.appendChild(buildTable(componentRows(comps), apply, false));
     var row = el('div', 'btn-row');
-    var checkBtn = el('button', 'submit', 'Проверить сейчас');
+    var checkBtn = el('button', 'submit secondary', 'Проверить сейчас');
     checkBtn.type = 'button';
     checkBtn.addEventListener('click', function () {
       checkBtn.disabled = true;

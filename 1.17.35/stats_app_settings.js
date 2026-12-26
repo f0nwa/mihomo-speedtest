@@ -152,8 +152,8 @@ var FIELD_DEFS = {
   },
   update_channel: {
     label: 'Канал обновлений', type: 'select', dflt: 'stable',
-    options: [['stable', 'Стабильный'], ['dev', 'Разработка (тестовые сборки)']],
-    hint: 'Стабильный - для всех. Разработка - новые функции раньше, но возможны ошибки.',
+    options: [['stable', 'Стабильный'], ['dev', 'Разработка']],
+    hint: 'В канале «Разработка» выходят тестовые сборки. В них возможны ошибки.',
     help: [
       ['Что это', 'Откуда роутер берёт обновления проекта: только стабильные релизы или ещё и тестовые сборки из разработки.'],
       ['Разработка', 'Тестовые сборки выходят чаще и могут содержать ошибки. Подходят, если хотите проверить новое раньше всех.'],
@@ -162,9 +162,9 @@ var FIELD_DEFS = {
     ]
   },
   update_check_hours: {
-    label: 'Проверять обновления', type: 'select', dflt: 12,
-    options: [[1, 'каждый час'], [2, 'раз в 2 часа'], [3, 'раз в 3 часа'], [4, 'раз в 4 часа'], [6, 'раз в 6 часов'], [8, 'раз в 8 часов'], [12, 'раз в 12 часов'], [24, 'раз в сутки']],
-    hint: 'Только проверка. Обновление ставится кнопкой «Обновить» выше.',
+    label: 'Частота проверки', type: 'select', dflt: 12,
+    options: [[1, 'Каждый час'], [2, 'Раз в 2 часа'], [3, 'Раз в 3 часа'], [4, 'Раз в 4 часа'], [6, 'Раз в 6 часов'], [8, 'Раз в 8 часов'], [12, 'Раз в 12 часов'], [24, 'Раз в сутки']],
+    hint: 'Роутер только проверяет наличие новых версий. Для установки нажмите «Обновить».',
     help: [
       ['Что это', 'Как часто роутер сам спрашивает GitHub, не вышла ли новая версия проекта. Если вышла - на вкладке «Обновления» появляется отметка и кнопка «Обновить».'],
       ['Важно', 'Ничего не устанавливается само: обновление всегда запускается только кнопкой «Обновить».'],
@@ -340,9 +340,9 @@ function attachHelp(wrap, head, name, def) {
 // граница порога, минимум нод, окно Uptime) пресеты не трогают. Значения не
 // совпали ни с одним пресетом - «Свои значения» (ничего не затирается).
 var STRICTNESS_PRESETS = [
-  { id: 'soft', label: 'Мягко - ниже требование к Uptime', min_ratio: 0.15, stable_min_uptime: 60 },
+  { id: 'soft', label: 'Мягко', min_ratio: 0.15, stable_min_uptime: 60 },
   { id: 'normal', label: 'Обычно (рекомендуется)', min_ratio: 0.25, stable_min_uptime: 80 },
-  { id: 'strict', label: 'Строго - выше Uptime, дольше замер', min_ratio: 0.4, stable_min_uptime: 90 }
+  { id: 'strict', label: 'Строго', min_ratio: 0.4, stable_min_uptime: 90 }
 ];
 function numberOf(v, dflt) {
   var n = parseFloat(String(v === undefined || v === null ? '' : v).replace(',', '.'));
@@ -379,12 +379,15 @@ function buildPresetField(values, form) {
   STRICTNESS_PRESETS.forEach(function (p) {
     var o = el('option', null, p.label); o.value = p.id; sel.appendChild(o);
   });
-  var custom = el('option', null, 'Свои значения (заданы в «Дополнительно»)');
+  var custom = el('option', null, 'Свои значения');
   custom.value = 'custom';
   sel.appendChild(custom);
   sel.value = presetOf(values);
   wrap.appendChild(sel);
-  wrap.appendChild(el('p', 'hint', 'Режим меняет требование к Uptime и порог досрочной остановки замеров. Размер пула задаётся отдельно.'));
+  var hint = el('p', 'hint', 'Чем строже режим, тем выше требования к Uptime и тем дольше может идти замер. Пороги можно настроить в разделе «Дополнительно». Размер пула задаётся отдельно.');
+  hint.id = 'hint-strictness';
+  sel.setAttribute('aria-describedby', hint.id);
+  wrap.appendChild(hint);
   function field(name) { return form.querySelector('[name="' + name + '"]'); }
   sel.addEventListener('change', function () {
     var v = presetValues(sel.value);
@@ -433,7 +436,12 @@ export function buildField(name, value) {
   input.value = value === undefined || value === null ? '' : value;
   if (def.type === 'select' && !input.value) { input.value = String(def.dflt); }
   wrap.appendChild(input);
-  if (def.hint) { wrap.appendChild(el('p', 'hint', def.hint)); }
+  if (def.hint) {
+    var hint = el('p', 'hint', def.hint);
+    hint.id = 'hint-' + name;
+    input.setAttribute('aria-describedby', hint.id);
+    wrap.appendChild(hint);
+  }
   if (def.help) { attachHelp(wrap, head, name, def); }
   return wrap;
 }
@@ -545,7 +553,7 @@ function buildResetStatsCard() {
   var c = card('Сброс статистики');
   c.appendChild(el('p', 'hint', 'Очищает всю статистику: историю прогонов, ленту «Доступность нод по прогонам» и таблицу «Статистика доступности нод» - они начнут копиться заново со следующего прогона. Настройки не меняются.'));
   var msg = el('p', 'hint');
-  var btn = el('button', 'submit secondary', 'Сбросить статистику');
+  var btn = el('button', 'submit secondary danger', 'Сбросить статистику');
   btn.type = 'button';
   btn.addEventListener('click', function () {
     if (!window.confirm('Сбросить всю статистику: историю прогонов, ленту и таблицу доступности нод? Отменить сброс нельзя.')) { return; }
@@ -578,9 +586,10 @@ function buildResetStatsCard() {
 function buildLocalDnsCard(options) {
   var c = card(options.title);
   c.appendChild(el('p', 'hint', 'Имя работает для устройств, которые используют DNS Keenetic. Настройки DHCP панель не меняет.'));
-  var label = el('label', 'field');
+  var label = el('label', 'field switch-row');
   var input = document.createElement('input');
   input.type = 'checkbox';
+  input.setAttribute('role', 'switch');
   input.disabled = true;
   label.appendChild(input);
   label.appendChild(el('span', null, 'Включить ' + options.name));
