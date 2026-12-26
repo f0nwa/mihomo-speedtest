@@ -102,4 +102,72 @@ awk -v providers_file="$TMPD/subs.tsv" \
 grep -q 'additional-prefix: "\[BL\] "' "$TMPD/rendered.yaml" || fail "render_config.awk не записал additional-prefix [BL]"
 grep -q 'additional-prefix: "\[WPN\] "' "$TMPD/rendered.yaml" || fail "render_config.awk не записал additional-prefix [WPN]"
 
+# 6. Порция 2: providers.awk -> PREFIXOUT, prep.awk -> PREFIXMAP (fast.yaml + WG + map.txt)
+mkdir -p "$TMPD/prov/proxy-providers" "$TMPD/nodes"
+cat > "$TMPD/prov/proxy-providers/sub-a.yaml" <<'EOF'
+proxies:
+  - name: "DE Frankfurt"
+    type: vless
+    server: 1.1.1.1
+    port: 443
+EOF
+cat > "$TMPD/prov/proxy-providers/sub-b.yaml" <<'EOF'
+proxies:
+  - name: "US Miami"
+    type: vless
+    server: 2.2.2.2
+    port: 443
+  - name: "FI Helsinki WG"
+    type: wireguard
+    server: 3.3.3.3
+    port: 51820
+EOF
+cat > "$TMPD/prov/config.yaml" <<'EOF'
+proxy-providers:
+  sub-a:
+    type: http
+    url: "https://a.example/sub"
+    path: ./proxy-providers/sub-a.yaml
+  sub-b:
+    type: http
+    url: "https://b.example/sub"
+    path: ./proxy-providers/sub-b.yaml
+    override:
+      additional-prefix: "[BL] "
+EOF
+
+awk -v CONFIG="$TMPD/prov/config.yaml" -v CONFDIR="$TMPD/prov" -v PREFIXOUT="$TMPD/pfx.tsv" \
+  -f "$ROOT/speedtest-runtime/providers.awk" "$TMPD/prov/config.yaml" > "$TMPD/prov.out" \
+  || fail "providers.awk упал с override.additional-prefix"
+
+grep -Fq "$TMPD/prov/proxy-providers/sub-b.yaml	[BL] " "$TMPD/pfx.tsv" || fail "providers.awk не выгрузил префикс sub-b"
+! grep -Fq "sub-a.yaml" "$TMPD/pfx.tsv" || fail "у sub-a не должно быть префикса в PREFIXOUT"
+
+awk -v NODEDIR="$TMPD/nodes" -v MAPFILE="$TMPD/map.txt" -v WGFILE="$TMPD/wg.txt" \
+  -v CNTFILE="$TMPD/cnt.txt" -v BLOCK="russia" -v EXTYPE="trojan" -v PREFIXMAP="$TMPD/pfx.tsv" \
+  -f "$ROOT/speedtest-runtime/prep.awk" \
+  "$TMPD/prov/proxy-providers/sub-a.yaml" "$TMPD/prov/proxy-providers/sub-b.yaml" > "$TMPD/all.yaml" \
+  || fail "prep.awk упал с PREFIXMAP"
+
+grep -Fq "	DE Frankfurt" "$TMPD/map.txt" || fail "sub-a нода должна остаться без префикса"
+grep -Fq "	[BL] US Miami" "$TMPD/map.txt" || fail "sub-b нода в map.txt должна иметь префикс [BL] "
+grep -Fq "	[BL] FI Helsinki WG" "$TMPD/wg.txt" || fail "sub-b WG-нода в wg.txt должна иметь префикс [BL] "
+grep -Fq 'name: "[BL] US Miami"' "$TMPD/nodes/n0002.yaml" || fail "файл ноды для fast.yaml должен содержать префикс [BL] "
+grep -Fq 'name: "DE Frankfurt"' "$TMPD/nodes/n0001.yaml" || fail "файл ноды без префикса не должен меняться"
+
+# 7. Порция 2: stats_httpd.py node_provider_labels учитывает override.additional-prefix
+if command -v python3 >/dev/null 2>&1; then
+  python3 - "$ROOT/web/stats_httpd.py" "$TMPD/prov/config.yaml" <<'PY'
+import importlib.util, os, sys
+sys.path.insert(0, os.path.dirname(sys.argv[1]))
+spec = importlib.util.spec_from_file_location("stats_httpd", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+labels = mod.node_provider_labels(sys.argv[2], overrides={}, details=True)
+assert "[BL] US Miami" in labels, f"нет [BL] US Miami в {labels}"
+assert labels["[BL] US Miami"][0]["provider"] == "sub-b", labels["[BL] US Miami"]
+assert "DE Frankfurt" in labels and labels["DE Frankfurt"][0]["provider"] == "sub-a", labels
+PY
+fi
+
 echo "OK test_provider_prefix"

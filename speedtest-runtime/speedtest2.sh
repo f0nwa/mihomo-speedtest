@@ -674,8 +674,11 @@ prepare_nodes() {
   # config.yaml может измениться позже через конструктор или YAML-редактор.
   # Перед каждым прогоном берём актуальные пути; при ошибке разбора оставляем
   # прежний список, чтобы не потерять рабочие источники.
+  : > "$WORK/raw_prefixes.tsv"
+  : > "$WORK/prefixes.tsv"
   if [ -f "$MAIN_CONFIG" ] && [ -f "$UPDATE_PROVIDERS_AWK" ]; then
     if parsed_sources=$(awk -v CONFIG="$MAIN_CONFIG" -v CONFDIR="$(dirname "$MAIN_CONFIG")" \
+      -v PREFIXOUT="$WORK/raw_prefixes.tsv" \
       -f "$UPDATE_PROVIDERS_AWK" "$MAIN_CONFIG" 2> "$WORK/providers.err"); then
       fresh_sources=$(printf '%s\n' "$parsed_sources" | sed -n "s/^SOURCES='\(.*\)'$/\1/p")
       [ -z "$fresh_sources" ] || SOURCES=$fresh_sources
@@ -687,6 +690,10 @@ prepare_nodes() {
   for src in $SOURCES; do
     csrc=$(convert_source "$src") || continue
     conv_sources="$conv_sources $csrc"
+    if [ -s "$WORK/raw_prefixes.tsv" ]; then
+      src_pfx=$(awk -F '\t' -v s="$src" '$1 == s { print $2; exit }' "$WORK/raw_prefixes.tsv")
+      [ -n "$src_pfx" ] && printf '%s\t%s\n' "$csrc" "$src_pfx" >> "$WORK/prefixes.tsv"
+    fi
   done
   if [ -z "$conv_sources" ]; then
     say "WARN: Ни один источник не прошёл проверку/конвертацию, пул пуст"
@@ -697,6 +704,7 @@ prepare_nodes() {
   : > "$WORK/wg.txt"
   awk -v NODEDIR="$WORK/nodes" -v MAPFILE="$WORK/map.txt" -v WGFILE="$WORK/wg.txt" \
       -v CNTFILE="$WORK/cnt.txt" -v BLOCK="$BLOCK" -v EXTYPE="$EXTYPE" \
+      -v PREFIXMAP="$WORK/prefixes.tsv" \
       -f "$PREP" $conv_sources > "$WORK/all.yaml" 2> "$WORK/prep.err"
 }
 
