@@ -18,6 +18,8 @@ grep -q 'ALL_PROJECT_FILES=.* stats_app_diag.js' "$ROOT/install.sh" || fail "sta
 grep -q 'stats_app_diag.js' "$ROOT/release/components.txt" || fail "stats_app_diag.js нет в components.txt"
 grep -q 'stats_app_diag.js' "$ROOT/uninstall.sh" || fail "stats_app_diag.js нет в uninstall.sh"
 grep -q '\.v\.blocked' "$ROOT/web/stats_style.css" || fail "нет стилей пилюль вердиктов"
+grep -q 'button\.small\.diag-toggle' "$ROOT/web/stats_style.css" || fail "скрытие .diag-toggle на широком экране должно перебивать button.small"
+grep -q '\.diag-table button\.small\.diag-toggle' "$ROOT/web/stats_style.css" || fail "показ .diag-toggle в узком контейнере должен перебивать скрытие"
 ! grep -q 'Проверить домен' "$JS" || fail "отдельная строка проверки домена должна быть убрана - только список"
 grep -q "/api/diag/check" "$JS" || fail "проверка домена не вызывает /api/diag/check"
 grep -q "/api/diag/one" "$JS" || fail "результат проверки домена не опрашивается"

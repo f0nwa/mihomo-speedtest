@@ -796,7 +796,7 @@ button.geo-chip:hover{border-color:var(--accent)}
 .diag-error{border-color:var(--bad-line);background:var(--bad-bg)}
 .table-scroll td.diag-detail{white-space:normal;min-width:240px}
 .table-scroll td.diag-alt{white-space:normal;min-width:160px}
-.diag-toggle{display:none}
+button.small.diag-toggle,.diag-toggle{display:none}
 @media (max-width:760px){
   .diag-scroll{border:0;border-radius:0;background:transparent}
 }
@@ -812,7 +812,7 @@ button.geo-chip:hover{border-color:var(--accent)}
   .diag-table td.diag-name{font-weight:650;font-size:15px}
   .diag-table td.diag-verdict{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px}
   .diag-table td.diag-chain::before,.diag-table td.diag-detail::before,.diag-table td.diag-alt::before{content:attr(data-label) ": ";color:var(--muted);font-weight:550}
-  .diag-table .diag-toggle{display:inline-flex;min-height:32px;padding:4px 10px;font-size:12.5px}
+  .diag-table button.small.diag-toggle,.diag-table .diag-toggle{display:inline-flex;min-height:32px;padding:4px 10px;font-size:12.5px}
   .diag-table tr:not(.diag-expanded) td.diag-detail,.diag-table tr:not(.diag-expanded) td.diag-alt{display:none}
   .diag-table tr.diag-expanded td.diag-detail,.diag-table tr.diag-expanded td.diag-alt{padding-top:6px;border-top:1px solid var(--hairline)}
 }
