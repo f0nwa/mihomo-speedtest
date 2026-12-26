@@ -657,6 +657,9 @@ button.geo-chip:hover{border-color:var(--accent)}
 .cx-ua-note details{margin-top:4px}
 .cx-hwid{display:inline-flex;gap:4px;align-items:center;font-size:13px;white-space:nowrap;cursor:pointer}
 .cx-hwid input,.xk-add .cx-hwid input{flex:0 0 auto;width:auto;margin:0}
+.cx-prefix{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:4px}
+.cx-prefix .cx-prefix-input{flex:0 1 170px;width:170px;min-width:110px;min-height:32px;padding:4px 8px;font-size:13px}
+.cx-prefix-preview{font-family:var(--font-mono);font-size:12px;color:var(--muted);padding:2px 8px;border:1px solid var(--line);border-radius:4px;background:var(--chip)}
 .cx-sub-add-row{align-items:center}
 .cx-sub-add-notes{display:flex;flex-direction:column;gap:4px}
 .cx-sub-add-notes .cx-ua-note{margin:0}
