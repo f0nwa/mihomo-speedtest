@@ -79,7 +79,7 @@ function assertName(expected, step) {
   if (actual !== expected) { throw new Error(step + ': имя группы ' + JSON.stringify(actual) + ', ожидалось ' + JSON.stringify(expected)); }
 }
 await new Promise(resolve => setTimeout(resolve, 0));
-button('+ Добавить сервис из базы').click();
+button('Добавить сервис из базы').click();
 await new Promise(resolve => setTimeout(resolve, 0));
 const search = field('Поиск по базе');
 search.value = 'alpha'; search.fire('input'); pick('alpha', true);

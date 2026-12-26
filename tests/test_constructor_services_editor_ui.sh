@@ -144,5 +144,24 @@ const applyCall = calls.find(c => c.url.startsWith('/api/constructor/apply'));
 assert(applyCall, 'после исправления должен уйти POST /api/constructor/apply');
 assert(applyCall.body.includes('check\tyoutube\thttps://m.youtube.com/robots.txt'), 'в payload нет правки YouTube');
 assert(applyCall.body.includes('noquic\ttwitch'), 'в payload нет правки Twitch');
+// 4. Поиск по сервисам фильтрует список и сбрасывается по очистке / Escape
+const ytRowAfter = one(app, n => n.attrs['data-service'] === 'youtube', 'нет строки YouTube после применения');
+const twRowAfter = one(app, n => n.attrs['data-service'] === 'twitch', 'нет строки Twitch после применения');
+const searchIn = one(app, n => n.attrs['aria-label'] === 'Поиск по сервисам', 'нет поля поиска по сервисам');
+const clearBtn = one(app, n => n.attrs['aria-label'] === 'Очистить поиск по сервисам', 'нет кнопки очистки поиска');
+const countEl = one(app, n => n.className === 'cx-svc-list-count', 'нет счётчика сервисов');
+assert(clearBtn.hidden === true, 'кнопка очистки скрыта при пустом поиске');
+searchIn.value = 'twit';
+searchIn.fire('input');
+assert(ytRowAfter.hidden === true && twRowAfter.hidden === false, 'поиск по имени должен оставить только Twitch');
+assert(countEl.textContent === 'Найдено 1 из 2', 'счётчик должен показывать число найденных сервисов');
+assert(clearBtn.hidden === false, 'кнопка очистки должна появиться при непустом запросе');
+searchIn.value = 'несуществующий';
+searchIn.fire('input');
+assert(ytRowAfter.hidden === true && twRowAfter.hidden === true, 'при отсутствии совпадений все строки скрыты');
+const noHits = one(app, n => n.className.includes('cx-svc-nohits'), 'нет сообщения о пустом поиске');
+assert(noHits.hidden === false && noHits.textContent.includes('несуществующий'), 'должно показаться сообщение о пустом поиске');
+searchIn.fire('keydown', { key: 'Escape' });
+assert(searchIn.value === '' && ytRowAfter.hidden === false && twRowAfter.hidden === false, 'Escape должен сбрасывать поиск и возвращать все сервисы');
 console.log('OK test_constructor_services_editor_ui');
 JS
