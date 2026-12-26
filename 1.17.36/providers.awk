@@ -78,11 +78,30 @@ in_pp && $0 ~ /^[ \t]+[A-Za-z0-9_-]+:[ \t]*$/ {
     ex_type = ""
     ex_filter = ""
     merge_name = ""
+    in_ov = 0
+    add_prefix = ""
     next
   }
 }
 
 in_pp && cur_name != "" {
+  if ($0 ~ /^[ \t]*override:[ \t]*$/) { in_ov = 1; next }
+  if (in_ov) {
+    if ($0 ~ /^[ \t]+additional-prefix:/) {
+      v = $0
+      sub(/^[ \t]*additional-prefix:[ \t]*/, "", v)
+      sub(/[ \t]+#.*$/, "", v)
+      sub(/[ \t]+$/, "", v)
+      if (v ~ /^".*"$/) { v = substr(v, 2, length(v) - 2) }
+      else if (v ~ /^\047.*\047$/) { v = substr(v, 2, length(v) - 2); gsub(/\047\047/, "\047", v) }
+      add_prefix = v
+      next
+    }
+    if ($0 ~ /^[ \t]*[A-Za-z0-9_-]+:/) {
+      match($0, /[^ \t]/)
+      if (RSTART - 1 <= prov_indent + 2) in_ov = 0
+    }
+  }
   if ($0 ~ /url:/) has_url = 1
   if ($0 ~ /^[ \t]*type:[ \t]*file[ \t]*$/) is_file = 1
   if (match($0, /^[ \t]*path:[ \t]*.*$/)) {
@@ -156,6 +175,9 @@ function flush_provider() {
       if (path ~ /^\.\//) resolved = CONFDIR "/" substr(path, 3)
       else if (path !~ /^\//) resolved = CONFDIR "/" path
       sources[nsrc++] = resolved
+      if (PREFIXOUT != "" && add_prefix != "") {
+        printf "%s\t%s\n", resolved, add_prefix >> PREFIXOUT
+      }
       if (ex_filter == "" && merge_name != "" && (merge_name in anchor_filter)) {
         ex_filter = anchor_filter[merge_name]
       }

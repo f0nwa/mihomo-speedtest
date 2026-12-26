@@ -80,6 +80,7 @@ export function renderLog() {
   var row = el('div', 'row-checkbox log-auto');
   var auto = el('input');
   auto.type = 'checkbox';
+  auto.setAttribute('role', 'switch');
   auto.id = 'logAutoScroll';
   auto.checked = true;
   row.appendChild(auto);

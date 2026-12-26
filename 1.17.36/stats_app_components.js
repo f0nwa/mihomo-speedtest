@@ -64,10 +64,15 @@ function renderConsole(pre, text) {
 }
 
 function buildTable(rows, onApply, busy) {
+  var wrap = el('div', 'table-wrap component-table-wrap');
   var table = el('table', 'component-table');
   var columns = ['Компонент', 'Установлено', 'Последняя', 'Статус', ''];
   var head = el('tr');
-  columns.forEach(function (t) { head.appendChild(el('th', null, t)); });
+  columns.forEach(function (t) {
+    var th = el('th', null, t);
+    th.setAttribute('scope', 'col');
+    head.appendChild(th);
+  });
   table.createTHead().appendChild(head);
   var body = table.createTBody();
   rows.forEach(function (r) {
@@ -98,7 +103,8 @@ function buildTable(rows, onApply, busy) {
     tr.appendChild(act);
     body.appendChild(tr);
   });
-  return table;
+  wrap.appendChild(table);
+  return wrap;
 }
 
 // onChanged - вызывается после проверки и после завершения обновления
@@ -157,7 +163,7 @@ export function buildComponentsCard(onChanged) {
       : 'Проверок ещё не было.'));
     body.appendChild(buildTable(componentRows(comps), apply, false));
     var row = el('div', 'btn-row');
-    var checkBtn = el('button', 'submit', 'Проверить сейчас');
+    var checkBtn = el('button', 'submit secondary', 'Проверить сейчас');
     checkBtn.type = 'button';
     checkBtn.addEventListener('click', function () {
       checkBtn.disabled = true;

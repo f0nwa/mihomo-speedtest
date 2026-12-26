@@ -553,7 +553,7 @@ function buildResetStatsCard() {
   var c = card('Сброс статистики');
   c.appendChild(el('p', 'hint', 'Очищает всю статистику: историю прогонов, ленту «Доступность нод по прогонам» и таблицу «Статистика доступности нод» - они начнут копиться заново со следующего прогона. Настройки не меняются.'));
   var msg = el('p', 'hint');
-  var btn = el('button', 'submit secondary', 'Сбросить статистику');
+  var btn = el('button', 'submit secondary danger', 'Сбросить статистику');
   btn.type = 'button';
   btn.addEventListener('click', function () {
     if (!window.confirm('Сбросить всю статистику: историю прогонов, ленту и таблицу доступности нод? Отменить сброс нельзя.')) { return; }
@@ -586,9 +586,10 @@ function buildResetStatsCard() {
 function buildLocalDnsCard(options) {
   var c = card(options.title);
   c.appendChild(el('p', 'hint', 'Имя работает для устройств, которые используют DNS Keenetic. Настройки DHCP панель не меняет.'));
-  var label = el('label', 'field');
+  var label = el('label', 'field switch-row');
   var input = document.createElement('input');
   input.type = 'checkbox';
+  input.setAttribute('role', 'switch');
   input.disabled = true;
   label.appendChild(input);
   label.appendChild(el('span', null, 'Включить ' + options.name));

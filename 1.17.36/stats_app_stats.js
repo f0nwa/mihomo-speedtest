@@ -97,14 +97,18 @@ function buildNodeBreakdown() {
     var table = el('table', 'node-summary-table');
     var head = el('thead'); var tr = el('tr');
     [nodeBreakdownBy === 'provider' ? 'Провайдер' : 'Протокол', 'Нод', 'Доступны', 'Не проверены',
-      'Измерено', 'Средняя скорость, Мбит/с', 'Лучшая скорость, Мбит/с', 'Средний пинг, мс'].forEach(function (title) { tr.appendChild(el('th', null, title)); });
+      'Измерено', 'Средняя скорость, Мбит/с', 'Лучшая скорость, Мбит/с', 'Средний пинг, мс'].forEach(function (title, idx) {
+      var th = el('th', idx > 0 ? 'col-num' : null, title);
+      th.setAttribute('scope', 'col');
+      tr.appendChild(th);
+    });
     head.appendChild(tr); table.appendChild(head);
     var body = el('tbody');
     summary.forEach(function (g) {
       var row = el('tr');
       [g.name, String(g.total), g.alive + '/' + g.total, String(g.skipped), String(g.measured),
-        fmtMbit(g.avgSpeed), fmtMbit(g.bestSpeed), g.avgPing === null ? '-' : String(Math.round(g.avgPing))].forEach(function (text) {
-        row.appendChild(el('td', null, text));
+        fmtMbit(g.avgSpeed), fmtMbit(g.bestSpeed), g.avgPing === null ? '-' : String(Math.round(g.avgPing))].forEach(function (text, idx) {
+        row.appendChild(el('td', idx > 0 ? 'col-num' : null, text));
       });
       body.appendChild(row);
     });
@@ -249,11 +253,17 @@ export function stopProgressPolling() {
 }
 
 function buildProgressTable(results) {
-  var table = el('table');
+  var box = el('div', 'table-scroll');
+  box.tabIndex = 0;
+  box.setAttribute('role', 'region');
+  box.setAttribute('aria-label', 'Замеры скорости нод');
+  var table = el('table', 'progress-table');
   var thead = el('thead');
   var htr = el('tr');
-  ['Нода', 'Скорость, Мбит/с', 'Статус'].forEach(function (t) {
-    htr.appendChild(el('th', null, t));
+  [['Нода', null], ['Скорость, Мбит/с', 'col-num'], ['Статус', null]].forEach(function (col) {
+    var th = el('th', col[1], col[0]);
+    th.setAttribute('scope', 'col');
+    htr.appendChild(th);
   });
   thead.appendChild(htr);
   table.appendChild(thead);
@@ -262,13 +272,16 @@ function buildProgressTable(results) {
     var r = results[i];
     var tr = el('tr');
     tr.appendChild(nodeCell(r.name));
-    tr.appendChild(el('td', null, fmtMbit(r.speed_bytes)));
+    tr.appendChild(el('td', 'col-num', fmtMbit(r.speed_bytes)));
     var ok = r.status === 'ok';
-    tr.appendChild(el('td', ok ? 'status-alive' : 'status-absent', ok ? 'выше порога' : 'ниже порога'));
+    var stTd = el('td');
+    stTd.appendChild(el('span', 'status-pill ' + (ok ? 'status-alive' : 'status-absent'), ok ? 'выше порога' : 'ниже порога'));
+    tr.appendChild(stTd);
     tbody.appendChild(tr);
   }
   table.appendChild(tbody);
-  return table;
+  box.appendChild(table);
+  return box;
 }
 
 function updateProgressCard(progress) {
@@ -281,7 +294,7 @@ function updateProgressCard(progress) {
   summary.textContent = total > 0
     ? ('Протестировано ' + tested + ' из ' + total + '.')
     : 'Ожидание начала скоростного теста...';
-  var oldTable = progressCardEl.querySelector('table');
+  var oldTable = progressCardEl.querySelector('.table-scroll, table');
   var table = buildProgressTable(results);
   if (oldTable) { progressCardEl.replaceChild(table, oldTable); } else { progressCardEl.appendChild(table); }
 }
@@ -740,10 +753,11 @@ function buildStabilityTable(rows) {
   var table = el('table', 'stability-table');
   var thead = el('thead');
   var htr = el('tr');
-  htr.appendChild(el('th'));
   var headBtns = [];
   STABILITY_COLUMNS.forEach(function (col) {
-    var th = el('th');
+    var isNum = col.key !== 'name' && col.key !== 'status';
+    var th = el('th', isNum ? 'col-num' : null);
+    th.setAttribute('scope', 'col');
     var btn = el('button', 'th-sort');
     btn.type = 'button';
     btn.addEventListener('click', function () {
@@ -776,16 +790,15 @@ function buildStabilityTable(rows) {
       tr.setAttribute('data-name', nodeLabel(r.name));
       tr.hidden = !nodeSelected(r.name) || !stabilityRowVisible(group, nodeLabel(r.name));
       var st = statusLabel(r.status);
-      var swTd = el('td');
-      swTd.appendChild(el('span', 'sw ' + st.sw));
-      tr.appendChild(swTd);
       tr.appendChild(nodeCell(r.name));
-      tr.appendChild(el('td', st.cls, st.text));
-      tr.appendChild(el('td', null, fmtLastSeen(r.last_seen)));
-      tr.appendChild(el('td', null, r.uptime_pct === null ? '-' : r.uptime_pct + '%'));
-      tr.appendChild(el('td', null, r.avg_delay_ms == null ? '-' : String(r.avg_delay_ms)));
-      tr.appendChild(el('td', null, fmtMbit(r.last_speed_bytes)));
-      tr.appendChild(el('td', null, fmtMbit(r.avg_speed_bytes)));
+      var stTd = el('td');
+      stTd.appendChild(el('span', 'status-pill ' + st.cls, st.text));
+      tr.appendChild(stTd);
+      tr.appendChild(el('td', 'col-num', fmtLastSeen(r.last_seen)));
+      tr.appendChild(el('td', 'col-num', r.uptime_pct === null ? '-' : r.uptime_pct + '%'));
+      tr.appendChild(el('td', 'col-num', r.avg_delay_ms == null ? '-' : String(r.avg_delay_ms)));
+      tr.appendChild(el('td', 'col-num', fmtMbit(r.last_speed_bytes)));
+      tr.appendChild(el('td', 'col-num', fmtMbit(r.avg_speed_bytes)));
       tbody.appendChild(tr);
     });
   }
