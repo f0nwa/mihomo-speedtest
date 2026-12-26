@@ -45,10 +45,20 @@ function updateActiveNav(path) {
   }
   var title = ROUTE_TITLES[path] || 'Статистика';
   document.title = title + ' · Mihomo-Speedtest';
-  if (activeLink && activeLink.parentElement && activeLink.parentElement.scrollWidth > activeLink.parentElement.clientWidth) {
-    activeLink.parentElement.scrollLeft = Math.max(0, activeLink.offsetLeft - activeLink.parentElement.offsetLeft - 12);
-  }
+  revealNavLink(activeLink);
 }
+
+function revealNavLink(link) {
+  if (!link || mainNav.scrollWidth <= mainNav.clientWidth) { return; }
+  var box = mainNav.getBoundingClientRect();
+  var item = link.getBoundingClientRect();
+  if (item.left < box.left) { mainNav.scrollLeft += item.left - box.left - 12; }
+  else if (item.right > box.right) { mainNav.scrollLeft += item.right - box.right + 12; }
+}
+
+window.addEventListener('resize', function () {
+  if (!mainNav.hidden) { revealNavLink(mainNav.querySelector('[aria-current="page"]')); }
+});
 
 function navigate(path) {
   if (path === location.pathname) { return; }

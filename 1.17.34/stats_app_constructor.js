@@ -240,7 +240,7 @@ export function renderConstructor(modeBar, opts) {
       var migrateBtn = button('Миграция к шаблону', 'submit secondary');
       migrateBtn.title = 'Служебные разделы из шаблона, подписки и локальные настройки сохраняются; результат - в редакторе YAML';
       migrateBtn.addEventListener('click', function () { opts.templateAction('migrate'); });
-      var replaceBtn = button('Заменить шаблоном…', 'submit secondary');
+      var replaceBtn = button('Заменить шаблоном…', 'submit secondary danger');
       replaceBtn.title = 'Оставляет только подписки и прокси, всё остальное берётся из шаблона; старый конфиг уходит в бэкап';
       replaceBtn.addEventListener('click', function () { opts.templateAction('reset'); });
       bar.appendChild(migrateBtn); bar.appendChild(replaceBtn);
@@ -998,13 +998,19 @@ export function renderConstructor(modeBar, opts) {
       bodyBox.appendChild(q);
       var filter = '';
       var chips = el('div', 'cx-chips');
+      chips.setAttribute('role', 'group');
+      chips.setAttribute('aria-label', 'Фильтр наборов правил');
       var chipEls = {};
       FILTERS.forEach(function (f) {
         var c = button(f.label, 'cx-chip' + (f.id === filter ? ' on' : ''));
+        c.setAttribute('aria-pressed', f.id === filter ? 'true' : 'false');
         chipEls[f.id] = c;
         c.addEventListener('click', function () {
           filter = f.id;
-          Object.keys(chipEls).forEach(function (k) { chipEls[k].className = 'cx-chip' + (k === filter ? ' on' : ''); });
+          Object.keys(chipEls).forEach(function (k) {
+            chipEls[k].className = 'cx-chip' + (k === filter ? ' on' : '');
+            chipEls[k].setAttribute('aria-pressed', k === filter ? 'true' : 'false');
+          });
           if (catalog) { show(catalog); }
         });
         chips.appendChild(c);

@@ -485,6 +485,7 @@ function createBackupBrowser(opts) {
     filtered.forEach(function (b) { (backupDate(b.name) ? known : unknown).push(b); });
     if (!newestFirst) { known.reverse(); }
     filtered = known.concat(unknown);
+    var wrap = el('div', 'table-wrap backups-wrap');
     var table = el('table', 'config-backups');
     var head = el('thead'), header = el('tr'), dateHead = el('th');
     dateHead.setAttribute('scope', 'col');
@@ -499,16 +500,16 @@ function createBackupBrowser(opts) {
     });
     sortControl = sort;
     dateHead.appendChild(sort); header.appendChild(dateHead);
-    ['Источник', 'Размер', 'Действия'].forEach(function (label) {
-      var th = el('th', null, label); th.setAttribute('scope', 'col'); header.appendChild(th);
+    [['Источник', null], ['Размер', 'col-num'], ['Действия', null]].forEach(function (col) {
+      var th = el('th', col[1], col[0]); th.setAttribute('scope', 'col'); header.appendChild(th);
     });
     head.appendChild(header); table.appendChild(head);
     var tbody = el('tbody');
     filtered.forEach(function (b) {
       var tr = el('tr');
-      tr.appendChild(el('td', null, fmtBackupName(b.name)));
+      tr.appendChild(el('td', 'config-backup-date', fmtBackupName(b.name)));
       tr.appendChild(el('td', 'hint', b.kind === 'edit' ? 'редактор' : 'setup.sh'));
-      tr.appendChild(el('td', 'hint', b.size < 1024 ? (b.size + ' Б') : ((Math.round(b.size / 102.4) / 10) + ' КБ')));
+      tr.appendChild(el('td', 'hint col-num', b.size < 1024 ? (b.size + ' Б') : ((Math.round(b.size / 102.4) / 10) + ' КБ')));
       var td = el('td', 'config-backup-actions');
       function act(text, fn) {
         var button = el('button', 'theme-btn', text); button.type = 'button';
@@ -520,7 +521,8 @@ function createBackupBrowser(opts) {
       tr.appendChild(td); tbody.appendChild(tr);
     });
     table.appendChild(tbody);
-    listBox.appendChild(table);
+    wrap.appendChild(table);
+    listBox.appendChild(wrap);
   }
   function load() {
     return opts.load().then(function (d) {
