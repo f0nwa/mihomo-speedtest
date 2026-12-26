@@ -171,6 +171,26 @@ prune_plans() {
     if [ "$created" -le "$((now - 86400))" ]; then rm -rf "$entry"; fi
   done
 }
+# Порядок FILE задаёт номера в files/ и в транзакции. Для совпадающих
+# файлов сохраняем номер без копии. Миграция запускает инструменты из RAM.
+# При проверке заново выводим решение из снимка, а не из каталога плана.
+plan_transfers() {
+  awk -F'|' -v migrate="$migration_required" '
+    FILENAME == ARGV[1] {
+      if ($2 == "regular") { sha[$1]=$3; bytes[$1]=$4; mode[$1]=$5 }
+      next
+    }
+    $1 == "FILE" {
+      action="download"
+      if ("x" sha[$4] == "x" $6 && bytes[$4] == $5) {
+        action="copy"
+        if ("0" mode[$4] == $7 && !(migrate && $2 == "config-tools")) action="keep"
+      }
+      if ($2 == "updater" && action != "keep") action="engine"
+      print action "|" $0
+    }
+  ' "$WORK/snapshot.tsv" "$WORK/records" > "$WORK/transfers" || die 'Не удалось составить список загрузок'
+}
 prepare_files() {
   check_schema_release
   pinned_base
@@ -187,21 +207,28 @@ prepare_files() {
     cp "$DIR/$engine_file" "$WORK/engine/$engine_file" || die 'Не удалось сохранить движок плана'
     case $engine_file in *.sh) chmod 0755 "$WORK/engine/$engine_file" ;; *) chmod 0644 "$WORK/engine/$engine_file" ;; esac
   done
+  plan_transfers
   file_number=0
-  while IFS='|' read -r kind cid src dest bytes sum mode check; do
-    [ "$kind" = FILE ] || continue
+  while IFS='|' read -r transfer kind cid src dest bytes sum mode check; do
     file_number=$((file_number + 1))
-    # Построчный прогресс для мини консоли раздела /updates (job.log,
-    # см. stats_update.sh) - пункт фидбека по макету "Панель управления":
-    # раньше на весь prepare был один общий чекпоинт, не видно, что
-    # реально скачивается.
-    echo "Загрузка файла: $dest" >&2
-    download_release_file "$src" "$WORK/files/$file_number" "$bytes"
+    case $transfer in
+      keep)
+        check_file_syntax "$(target_file "$dest")" "$check"
+        continue ;;
+      copy)
+        cp "$(target_file "$dest")" "$WORK/files/$file_number" || die 'Не удалось подготовить локальную копию' ;;
+      engine)
+        cp "$WORK/engine/$src" "$WORK/files/$file_number" || die 'Не удалось подготовить файл движка' ;;
+      download)
+        echo "Загрузка файла: $dest" >&2
+        download_release_file "$src" "$WORK/files/$file_number" "$bytes" ;;
+      *) die 'Неизвестный способ подготовки файла' ;;
+    esac
     check_download "$WORK/files/$file_number" "$bytes" "$sum"
     check_file_syntax "$WORK/files/$file_number" "$check"
     chmod "$mode" "$WORK/files/$file_number" || die 'Не удалось задать режим файла'
     [ "$(mode_of "$WORK/files/$file_number")" = "${mode#0}" ] || die 'Неверный режим подготовленного файла'
-  done < "$WORK/records"
+  done < "$WORK/transfers"
   # После загрузки не должен сохраниться план уже изменившегося состояния.
   build_snapshot
   [ "$plan_id" = "$initial_id" ] || die 'Локальное состояние изменилось при подготовке; запустите обновление заново'
@@ -262,16 +289,21 @@ verify_plan() {
   fi
   check_schema_release
   total=$(file_budget) || exit 1
+  plan_transfers
   file_number=0
-  while IFS='|' read -r kind cid src dest bytes sum mode check; do
-    [ "$kind" = FILE ] || continue
+  while IFS='|' read -r transfer kind cid src dest bytes sum mode check; do
     file_number=$((file_number + 1))
     safe_path "$saved/files/$file_number"
+    if [ "$transfer" = keep ]; then
+      [ ! -e "$saved/files/$file_number" ] || die 'Лишний файл в подготовленном плане'
+      check_file_syntax "$(target_file "$dest")" "$check"
+      continue
+    fi
     [ -f "$saved/files/$file_number" ] || die 'Неполный набор файлов'
     check_download "$saved/files/$file_number" "$bytes" "$sum"
     [ "$(mode_of "$saved/files/$file_number")" = "${mode#0}" ] || die 'Изменён режим подготовленного файла'
     check_file_syntax "$saved/files/$file_number" "$check"
-  done < "$WORK/records"
+  done < "$WORK/transfers"
   bootstrap_header
   while IFS='|' read -r kind cid src dest bytes sum mode check; do
     safe_path "$saved/engine/$src"

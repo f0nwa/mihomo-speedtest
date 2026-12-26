@@ -472,8 +472,21 @@ bootstrap_prepare() {
   bootstrap_header
   pinned_base
   mkdir "$WORK/bootstrap"
+  bootstrap_root=
+  if [ -n "${UPDATE_TARGET_ROOT:-}" ]; then
+    bootstrap_root=$(CDPATH= cd -- "$UPDATE_TARGET_ROOT" && pwd -P) || die 'Корень установки недоступен'
+  fi
   while IFS='|' read -r kind cid src dest bytes sum mode check; do
-    download_release_file "$src" "$WORK/bootstrap/$src" "$bytes"
+    # До запуска движка доверяем только манифесту. Даже локальную копию
+    # проверяем повторно в RAM, до подключения любого из помощников.
+    bootstrap_local=$bootstrap_root$dest
+    safe_path "$bootstrap_local"
+    if [ -f "$bootstrap_local" ] && [ "$(wc -c < "$bootstrap_local" | tr -d ' ')" = "$bytes" ] &&
+       [ "$(sha256_of "$bootstrap_local")" = "$sum" ]; then
+      cp "$bootstrap_local" "$WORK/bootstrap/$src" || die 'Не удалось скопировать движок'
+    else
+      download_release_file "$src" "$WORK/bootstrap/$src" "$bytes"
+    fi
     check_download "$WORK/bootstrap/$src" "$bytes" "$sum"
     case $check in
       sh) sh -n "$WORK/bootstrap/$src" || die 'Неверный синтаксис bootstrap' ;;

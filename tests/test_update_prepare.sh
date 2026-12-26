@@ -76,6 +76,78 @@ sys.stdout.buffer.write(p.read_bytes())
   self.assertEqual(stat.S_IMODE((p/'files/1').stat().st_mode),0o755)
   self.assertEqual(stat.S_IMODE(p.stat().st_mode),0o700)
   self.cli('--verify-plan',d['plan_id'],'--format=json');self.clean()
+ def test_reuse_mixed_and_reject_stale_plan(self):
+  base=self.target/'opt/etc/mihomo-speedtest'
+  current=base/'a.sh';shutil.copyfile(self.server/'a.sh',current);current.chmod(0o755)
+  changed=base/'b.txt';changed.write_bytes(b'other\n')
+  self.add('b','new.txt',b'new\n','0644','none');self.release()
+  before=self.snapshot();d,p=self.prepare('a,b')
+  urls=self.log.read_text().splitlines()
+  self.assertNotIn(PIN+'/a.sh',urls)
+  for name in ('b.txt','new.txt'):self.assertEqual(urls.count(PIN+'/'+name),1)
+  self.assertFalse((p/'files/1').exists())
+  self.assertEqual(self.snapshot(),before)
+  self.cli('--verify-plan',d['plan_id'],'--confirm-local')
+  current.write_bytes(b'changed after prepare')
+  self.cli('--apply',d['plan_id'],'--confirm-local',ok=False)
+  self.assertEqual(changed.read_bytes(),b'other\n')
+  self.assertFalse((base/'new.txt').exists())
+ def test_reuse_mode_only_and_rollback(self):
+  path=self.target/'opt/etc/mihomo-speedtest/a.sh'
+  shutil.copyfile(self.server/'a.sh',path);path.chmod(0o644)
+  d,p=self.prepare()
+  self.assertNotIn(PIN+'/a.sh',self.log.read_text().splitlines())
+  self.assertEqual(stat.S_IMODE(path.stat().st_mode),0o644)
+  self.cli('--apply',d['plan_id'],ok=False)
+  self.cli('--apply',d['plan_id'],'--confirm-local')
+  self.assertEqual(stat.S_IMODE(path.stat().st_mode),0o755)
+  self.cli('--rollback-last')
+  self.assertEqual(stat.S_IMODE(path.stat().st_mode),0o644)
+  self.assertEqual(path.read_bytes(),(self.server/'a.sh').read_bytes())
+ def test_reuse_damaged_mode_copy_rejected(self):
+  path=self.target/'opt/etc/mihomo-speedtest/a.sh'
+  shutil.copyfile(self.server/'a.sh',path);path.chmod(0o644)
+  d,p=self.prepare()
+  (p/'files/1').write_bytes(b'#!/bin/sh\nexit 1\n')
+  before=self.snapshot()
+  self.cli('--apply',d['plan_id'],'--confirm-local',ok=False)
+  self.assertEqual(self.snapshot(),before)
+ def test_reuse_with_obsolete_file_and_rollback(self):
+  base=self.target/'opt/etc/mihomo-speedtest'
+  self.add('a','obsolete.txt',b'old\n','0644','none');self.release(version=8)
+  self.state.mkdir();shutil.copyfile(self.server/'manifest.txt',self.state/'installed-manifest.txt')
+  for name,mode in [('a.sh',0o755),('obsolete.txt',0o644)]:
+   shutil.copyfile(self.server/name,base/name);(base/name).chmod(mode)
+  self.entries.pop();self.release()
+  d,p=self.prepare()
+  self.assertNotIn(PIN+'/a.sh',self.log.read_text().splitlines())
+  self.cli('--apply',d['plan_id'],'--confirm-local')
+  self.assertFalse((base/'obsolete.txt').exists())
+  self.cli('--rollback-last')
+  self.assertEqual((base/'obsolete.txt').read_bytes(),b'old\n')
+ def test_reuse_bootstrap_and_current_payload(self):
+  base=self.target/'opt/etc/mihomo-speedtest'
+  for _,name,_,_,_,mode,_ in self.entries:
+   shutil.copyfile(self.server/name,base/name);(base/name).chmod(int(mode,8))
+  (base/'update.sh').write_text('old')
+  inode=(base/'a.sh').stat().st_ino
+  d,p=self.prepare('updater,a')
+  self.assertEqual(self.log.read_text().splitlines(),[BASE+'/manifest.txt',PIN+'/update.sh'])
+  self.assertTrue(self.bootlog.is_file())
+  self.cli('--apply',d['plan_id'],'--confirm-local')
+  self.assertEqual((base/'a.sh').stat().st_ino,inode)
+  self.assertEqual((base/'update.sh').read_bytes(),(self.server/'update.sh').read_bytes())
+  self.cli('--rollback-last')
+  self.assertEqual((base/'update.sh').read_text(),'old')
+ def test_reuse_all_current(self):
+  base=self.target/'opt/etc/mihomo-speedtest'
+  for _,name,_,_,_,mode,_ in self.entries:
+   shutil.copyfile(self.server/name,base/name);(base/name).chmod(int(mode,8))
+  d,p=self.prepare('a,b')
+  self.assertEqual(self.log.read_text().splitlines(),[BASE+'/manifest.txt'])
+  self.assertEqual(list((p/'files').iterdir()),[])
+  self.cli('--apply',d['plan_id'],'--confirm-local')
+  self.assertTrue((self.state/'installed-manifest.txt').is_file())
  def test_preview_id_and_canonical_selection(self):
   d1=json.loads(self.cli('--plan','--components=a,b','--format=json').stdout)
   d2=json.loads(self.cli('--plan','--components=b,a','--format=json').stdout)

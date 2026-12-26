@@ -529,14 +529,15 @@ transaction_apply() (
         tx_actual=$(target_file "$tx_dest")
         safe_path "$tx_actual.mst-update-new"
         [ ! -e "$tx_actual.mst-update-new" ] || die 'Временный путь назначения занят'
+        # Совпадающий файл не меняем и не включаем в откат. Перед
+        # публикацией повторно проверяем снимок и каждое назначение.
+        tx_verify_file "$tx_actual" "$tx_sha" "$tx_bytes" "$tx_mode" && continue
         cp "$saved/files/$tx_file" "$WORK/tx-files/$tx_file" || die 'Не удалось подготовить новый файл'
         chmod "$tx_mode" "$WORK/tx-files/$tx_file" || die 'Не удалось подготовить режим'
         tx_verify_file "$WORK/tx-files/$tx_file" "$tx_sha" "$tx_bytes" "$tx_mode" || die 'Повреждён подготовленный файл'
         check_file_syntax "$WORK/tx-files/$tx_file" "$tx_check"
-        if ! tx_verify_file "$tx_actual" "$tx_sha" "$tx_bytes" "$tx_mode"; then
-          tx_changed=1
-          case $tx_dest in */stats_*|*/render_stats.awk|/opt/etc/init.d/S80speedtest-stats) tx_web=1 ;; esac
-        fi
+        tx_changed=1
+        case $tx_dest in */stats_*|*/render_stats.awk|/opt/etc/init.d/S80speedtest-stats) tx_web=1 ;; esac
         tx_backup_record FILE "$tx_dest" "$tx_actual" >> "$WORK/tx-bundle/list.txt" || die 'Не удалось сохранить старый файл'
         tx_space=$((tx_space + tx_bytes)) ;;
       REMOVE)
@@ -620,6 +621,7 @@ transaction_apply() (
       FILE)
         tx_file=$((tx_file + 1)); tx_actual=$(target_file "$tx_dest")
         tx_verify_file "$tx_actual" "$tx_sha" "$tx_bytes" "$tx_mode" && continue
+        [ -f "$WORK/tx-files/$tx_file" ] || die 'Локальный файл изменился во время обновления'
         # Построчный прогресс для мини консоли раздела /updates (job.log) -
         # пункт фидбека по макету "Панель управления": показываем только
         # файлы, которые реально записываются (уже совпадающие пропущены
