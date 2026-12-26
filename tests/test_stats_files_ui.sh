@@ -24,7 +24,9 @@ for f in stats_files.py stats_app_files.js; do
   grep -q "$f" "$ROOT/install.sh" || fail "12: $f не в install.sh"
   grep -q "$f" "$ROOT/uninstall.sh" || fail "13: $f не в uninstall.sh"
   grep -q "^FILE|web|web/$f|" "$ROOT/release/components.txt" || fail "14: $f не в release/components.txt"
-  grep -q "$f" "$ROOT/tests/test_install_bootstrap.sh" || fail "15: $f не в test_install_bootstrap.sh"
+  # Bootstrap получает плоский список из install.sh, а пути из манифеста.
+  files=$(INSTALL_LIB_ONLY=1 SELFDIR="$ROOT/installer" sh -c '. "$1"; printf "%s" "$ALL_PROJECT_FILES"' sh "$ROOT/install.sh") || fail "не удалось прочитать список bootstrap"
+  case " $files " in *" $f "*) ;; *) fail "$f нет в списке bootstrap" ;; esac
 done
 grep -q 'stats_files.py' "$ROOT/docs/guide.md" || grep -q 'Файловый менеджер' "$ROOT/docs/guide.md" || fail "16: нет раздела в docs/guide.md"
 if command -v node >/dev/null 2>&1; then

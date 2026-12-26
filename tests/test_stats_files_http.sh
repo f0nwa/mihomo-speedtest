@@ -61,7 +61,8 @@ printf 'hello' > "$DATA/one.txt"
 c "$B/list?path=$DATA" | grep -q '"name": "one.txt"' || fail "2: list не показал файл"
 c "$B/tree?path=$TEST_ROOT" | grep -q '"data"' || fail "3: tree не показал подкаталог"
 [ "$(nocsrf -X POST -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' -d "{\"path\":\"$DATA/d\"}" "$B/mkdir")" = "403" ] || fail "4: mkdir без CSRF ожидался 403"
-[ "$(code -X POST -H 'Content-Type: application/json' -d "{\"path\":\"$DATA/d\"}" "$B/mkdir")" = "200" ] || fail "5: mkdir"
+payload="{\"path\":\"$DATA/d\"}"
+[ "$(code -X POST -H 'Content-Type: application/json' -d "$payload" "$B/mkdir")" = "200" ] || fail "5: mkdir"
 [ -d "$DATA/d" ] || fail "5: каталог не создан"
 
 # загрузка 5 МиБ (больше лимита тела обычных скриптов API) и скачивание
@@ -77,17 +78,22 @@ grep -qi '^Content-Disposition: attachment' "$TEST_ROOT/h.txt" || fail "7: не�
 # чтение и сохранение текста
 c "$B/read?path=$DATA/one.txt" | grep -q '"content": "hello"' || fail "9: read"
 MT=$(c "$B/read?path=$DATA/one.txt" | python3 -c 'import json,sys; print(json.load(sys.stdin)["mtime"])')
-[ "$(code -X PUT -H 'Content-Type: application/json' -d "{\"path\":\"$DATA/one.txt\",\"content\":\"changed\",\"mtime\":$MT}" "$B/write")" = "200" ] || fail "10: write"
+payload="{\"path\":\"$DATA/one.txt\",\"content\":\"changed\",\"mtime\":$MT}"
+[ "$(code -X PUT -H 'Content-Type: application/json' -d "$payload" "$B/write")" = "200" ] || fail "10: write"
 [ "$(cat "$DATA/one.txt")" = "changed" ] || fail "10: содержимое не сохранено"
 [ "$(cat "$DATA/one.txt.bak")" = "hello" ] || fail "10: нет .bak"
-[ "$(code -X PUT -H 'Content-Type: application/json' -d "{\"path\":\"$DATA/one.txt\",\"content\":\"again\",\"mtime\":1}" "$B/write")" = "409" ] || fail "11: устаревший mtime ожидался 409"
+payload="{\"path\":\"$DATA/one.txt\",\"content\":\"again\",\"mtime\":1}"
+[ "$(code -X PUT -H 'Content-Type: application/json' -d "$payload" "$B/write")" = "409" ] || fail "11: устаревший mtime ожидался 409"
 
 # переименование и удаление
-[ "$(code -X POST -H 'Content-Type: application/json' -d "{\"src\":\"$DATA/one.txt\",\"dst\":\"$DATA/two.txt\"}" "$B/rename")" = "200" ] || fail "12: rename"
+payload="{\"src\":\"$DATA/one.txt\",\"dst\":\"$DATA/two.txt\"}"
+[ "$(code -X POST -H 'Content-Type: application/json' -d "$payload" "$B/rename")" = "200" ] || fail "12: rename"
 [ -f "$DATA/two.txt" ] || fail "12: файл не переименован"
 c -X POST -H 'Content-Type: application/json' -d '{"path":"/etc"}' "$B/delete" | grep -q '"error": "protected"' || fail "13: удаление /etc не отклонено"
-[ "$(code -X POST -H 'Content-Type: application/json' -d "{\"path\":\"$DATA/d\"}" "$B/delete")" = "409" ] || fail "14: непустой каталог ожидался 409"
-[ "$(code -X POST -H 'Content-Type: application/json' -d "{\"path\":\"$DATA/d\",\"recursive\":true,\"confirm\":\"$DATA/d\"}" "$B/delete")" = "200" ] || fail "15: recursive delete с confirm"
+payload="{\"path\":\"$DATA/d\"}"
+[ "$(code -X POST -H 'Content-Type: application/json' -d "$payload" "$B/delete")" = "409" ] || fail "14: непустой каталог ожидался 409"
+payload="{\"path\":\"$DATA/d\",\"recursive\":true,\"confirm\":\"$DATA/d\"}"
+[ "$(code -X POST -H 'Content-Type: application/json' -d "$payload" "$B/delete")" = "200" ] || fail "15: recursive delete с confirm"
 [ ! -e "$DATA/d" ] || fail "15: каталог остался"
 [ "$(code "$B/download?path=/dev/null")" = "415" ] || fail "16: /dev/null ожидался 415"
 [ "$(code "$B/nothing")" = "501" ] || fail "17: неизвестный маршрут ожидался 501"

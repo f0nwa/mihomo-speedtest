@@ -81,7 +81,7 @@ ui_init() {
     UI_MODE=live
   fi
 
-  UI_COLS=$(stty size 2>/dev/null </dev/tty | awk '{print $2}')
+  UI_COLS=$(stty size <&2 2>/dev/null | awk '{print $2}')
   case $UI_COLS in ''|*[!0-9]*) UI_COLS=80 ;; esac
   [ "$UI_COLS" -gt 0 ] || UI_COLS=80
 
@@ -187,8 +187,13 @@ ui_fail() { ui__sub "$UI_C_ERR"  "$UI_G_ERR"  "$@"; }
 
 ui_warn() { ui__sub "$UI_C_WARN" "$UI_G_WARN" "$@"; }
 
+# Считаем символы по начальным байтам UTF-8, как ui__len.
 ui__cut() {
-  printf '%s' "$1" | awk -v n="$2" '{ print substr($0, 1, n) }'
+  printf '%s' "$1" | LC_ALL=C awk -v n="$2" '{
+    for (i = 1; i <= length($0); i++)
+      if (substr($0, i, 1) !~ /[\200-\277]/ && ++count > n) break
+    print substr($0, 1, i - 1)
+  }'
 }
 
 ui__frame() {
@@ -797,11 +802,11 @@ bootstrap_disable_proxy() {
 
 bootstrap_fail_hint() {
   [ -n "${BOOTSTRAP_FAIL_HINT:-}" ] || return 0
-  [ -z "${BOOTSTRAP_MIRRORS_TRIED:-}" ] || echo "Зеркала релиза (jsDelivr) тоже не ответили." >&2
+  [ -z "${BOOTSTRAP_MIRRORS_TRIED:-}" ] || ui_warn "Зеркала релиза (jsDelivr) тоже не ответили."
   # Свежая диагностика: почему не скачалось, и что настроить (вместо голых
   # кодов curl). При отключении и подменённом транспорте (тесты) пропускается.
   if [ "${INSTALL_NETCHECK:-1}" != 0 ] && [ -z "${UPDATE_HTTP_CMD:-}" ] && command -v curl >/dev/null 2>&1; then
-    printf '\nДиагностика сети:\n' >&2
+    ui_warn "Диагностика сети:"
     [ -z "${INSTALL_PROXY:-}" ] || NC_PROXY=$INSTALL_PROXY
     nc_diagnose || :
   fi

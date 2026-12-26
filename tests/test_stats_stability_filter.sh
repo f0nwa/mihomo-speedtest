@@ -8,11 +8,11 @@ FILE=$ROOT/web/stats_app_stats.js
 CSS=$ROOT/web/stats_style.css
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
-grep -q "function buildStabilityFilter(rows, table, emptyHint)" "$FILE" || fail "нет buildStabilityFilter()"
+grep -q "function buildStabilityFilter(rows, table, emptyHint," "$FILE" || fail "нет buildStabilityFilter()"
 grep -q "var group = stabilityGroup(r.status);" "$FILE" && grep -q "tr.setAttribute('data-group', group)" "$FILE" || fail "строки таблицы не помечены группой статуса"
 grep -q "var stabilityFilter = { alive: true, down: true, other: true };" "$FILE" || fail "выбор фильтра должен храниться вне DOM и по умолчанию показывать всё"
-grep -q "buildStabilityFilter(data.node_stability, stabilityTable, stabilityEmpty)" "$FILE" || fail "фильтр не подключён к карточке доступности"
-grep -q "Нет нод с выбранными статусами." "$FILE" || fail "нет подсказки для пустого результата"
+grep -q "buildStabilityFilter(rows, stabilityTable, stabilityEmpty," "$FILE" || fail "фильтр не подключён к карточке доступности"
+grep -q "Нет нод с выбранными фильтрами." "$FILE" || fail "нет подсказки для пустого результата"
 grep -q "label.stability-filter-item" "$CSS" || fail "нет стилей фильтра"
 
 # Фильтр не должен ходить на сервер: внутри функции нет fetch.

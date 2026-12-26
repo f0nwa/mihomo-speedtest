@@ -36,7 +36,7 @@ ui_init() {
     UI_MODE=live
   fi
 
-  UI_COLS=$(stty size 2>/dev/null </dev/tty | awk '{print $2}')
+  UI_COLS=$(stty size <&2 2>/dev/null | awk '{print $2}')
   case $UI_COLS in ''|*[!0-9]*) UI_COLS=80 ;; esac
   [ "$UI_COLS" -gt 0 ] || UI_COLS=80
 
@@ -162,10 +162,13 @@ ui_abort() {
   printf '   Подробности: %s\n' "$UI_LOG" >&2
 }
 
-# ui__cut ТЕКСТ N - обрезать до N байт (awk substr). UTF-8 считается по
-# байтам - допустимо: режем с запасом, на узком терминале важнее не переполнить строку.
+# Считаем символы по начальным байтам UTF-8, как ui__len.
 ui__cut() {
-  printf '%s' "$1" | awk -v n="$2" '{ print substr($0, 1, n) }'
+  printf '%s' "$1" | LC_ALL=C awk -v n="$2" '{
+    for (i = 1; i <= length($0); i++)
+      if (substr($0, i, 1) !~ /[\200-\277]/ && ++count > n) break
+    print substr($0, 1, i - 1)
+  }'
 }
 
 # ui__frame N - кадр спиннера номер N кладём в UI_FR (без подоболочки:

@@ -93,7 +93,7 @@ own_notice() {
 }
 
 # 1. Свой конфиг из окружения - без вопроса.
-CONFIG_MODE=own run_mode ''
+( CONFIG_MODE=own run_mode '' )
 [ "$(cat "$T/rc")" = 0 ] || fail "CONFIG_MODE=own: rc"
 unchanged "CONFIG_MODE=own"; own_notice "CONFIG_MODE=own"; no_schema "CONFIG_MODE=own"
 grep -q "Введите номер" "$T/err" && fail "CONFIG_MODE=own не должен спрашивать"
@@ -135,12 +135,12 @@ unchanged "отказ"; own_notice "отказ"; no_schema "отказ"
 [ -f "$FAKE_XKEEN_LOG" ] && fail "отказ: ядро не должно перезапускаться"
 
 # 5. Кандидат не прошёл mihomo -t.
-FAKE_MIHOMO_RC=1 run_mode '1\ny\n'
+( FAKE_MIHOMO_RC=1 run_mode '1\ny\n' )
 unchanged "mihomo -t"; own_notice "mihomo -t"
 grep -q "не прошёл mihomo -t" "$T/err" || fail "нет сообщения о mihomo -t"
 
 # 6. Ядро не поднялось ни на новом, ни на прежнем конфиге: откат и стоп.
-FAKE_CURL_RC=7 run_mode '1\ny\n'
+( FAKE_CURL_RC=7 run_mode '1\ny\n' )
 [ "$(cat "$T/rc")" = 1 ] || fail "ядро не поднялось: установка должна остановиться"
 unchanged "откат"; no_schema "откат"
 grep -q "возвращаю прежний" "$T/err" || fail "нет сообщения об откате"
@@ -172,14 +172,14 @@ grep -q PRIVATE_TOKEN "$T/mihomo/profiles/default.yaml" || fail "ссылка: �
 [ "$(stat -c %a "$T/mihomo/profiles/default.yaml" 2>/dev/null || stat -f %Lp "$T/mihomo/profiles/default.yaml")" = 640 ] || fail "ссылка: права профиля изменились"
 set -- "$CONFIG".*.bak
 [ -f "$1" ] && [ ! -L "$1" ] && cmp -s "$1" "$T/own-link.yaml" || fail "ссылка: бэкап должен быть копией содержимого"
-FAKE_CURL_RC=7 link_mode '1\ny\n' "ссылка, откат"
+( FAKE_CURL_RC=7 link_mode '1\ny\n' "ссылка, откат" )
 cmp -s "$T/mihomo/profiles/default.yaml" "$T/own-link.yaml" || fail "ссылка, откат: профиль не восстановлен"
 rm -f "$CONFIG" "$CONFIG".*.bak; rm -rf "$T/mihomo/profiles"
 
 # 10. Замена шаблоном (CONFIG_MODE=reset и пункт 3 меню): остаются только
 # подписки и ноды, остальное из шаблона; бэкап, перезапуск, схема конфига.
 cp "$T/own-link.yaml" "$T/own.yaml"
-CONFIG_MODE=reset run_mode ''
+( CONFIG_MODE=reset run_mode '' )
 [ "$(cat "$T/rc")" = 0 ] || fail "замена: rc $(cat "$T/rc"): $(cat "$T/err")"
 has_fast_group "$CONFIG" || fail "после замены нет провайдера fast"
 grep -q PRIVATE_TOKEN "$CONFIG" || fail "замена потеряла подписку"
@@ -201,16 +201,16 @@ grep -q '^\[??\] Введите номер или Enter для 2: ' "$T/err" || 
 run_mode '3\nn\n'
 unchanged "отказ от замены"; own_notice "отказ от замены"; no_schema "отказ от замены"
 # Кандидат замены не прошёл mihomo -t.
-FAKE_MIHOMO_RC=1 CONFIG_MODE=reset run_mode ''
+( FAKE_MIHOMO_RC=1 CONFIG_MODE=reset run_mode '' )
 unchanged "замена, mihomo -t"; own_notice "замена, mihomo -t"
 grep -q "не прошёл mihomo -t" "$T/err" || fail "замена: нет сообщения о mihomo -t"
 # Ядро не поднялось ни на новом, ни на прежнем конфиге: откат и стоп.
-FAKE_CURL_RC=7 CONFIG_MODE=reset run_mode ''
+( FAKE_CURL_RC=7 CONFIG_MODE=reset run_mode '' )
 [ "$(cat "$T/rc")" = 1 ] || fail "замена, ядро не поднялось: установка должна остановиться"
 unchanged "замена, откат"; no_schema "замена, откат"
 # Нечего переносить: ни подписок, ни нод - причина и свой конфиг.
 printf 'log-level: silent\nrules:\n  - MATCH,DIRECT\n' > "$T/own.yaml"
-CONFIG_MODE=reset run_mode ''
+( CONFIG_MODE=reset run_mode '' )
 grep -q "Замена шаблоном невозможна:.*нет ни подписок, ни нод" "$T/err" || fail "нет причины отказа замены: $(cat "$T/err")"
 unchanged "замена без подписок"; own_notice "замена без подписок"
 
@@ -250,21 +250,21 @@ run_broken '3\nn\n'
 [ "$(cat "$T/rc")" = 0 ] && [ "$(cat "$T/soft")" = 1 ] || fail "отказ от замены: мягкий режим"
 unchanged "отказ от замены в мягком режиме"
 # mihomo -t не принял кандидата - мягкий режим, установка не останавливается
-FAKE_MIHOMO_RC=1 run_broken '3\ny\n'
+( FAKE_MIHOMO_RC=1 run_broken '3\ny\n' )
 [ "$(cat "$T/rc")" = 0 ] && [ "$(cat "$T/soft")" = 1 ] || fail "кандидат не прошёл mihomo -t: должен остаться мягкий режим"
 unchanged "кандидат не прошёл mihomo -t"
 # ядро не поднялось и на прежнем конфиге - тоже мягкий режим, а не остановка
-FAKE_CURL_RC=7 run_broken '3\ny\n'
+( FAKE_CURL_RC=7 run_broken '3\ny\n' )
 [ "$(cat "$T/rc")" = 0 ] && [ "$(cat "$T/soft")" = 1 ] || fail "ядро не поднялось: должен остаться мягкий режим"
 unchanged "ядро не поднялось"
 # CONFIG_MODE отвечает без вопроса
-CONFIG_MODE=reset run_broken ''
+( CONFIG_MODE=reset run_broken '' )
 [ "$(cat "$T/soft")" = 0 ] || fail "CONFIG_MODE=reset: замена без вопроса"
-CONFIG_MODE=template run_broken 'y\n'
+( CONFIG_MODE=template run_broken 'y\n' )
 [ "$(cat "$T/soft")" = 0 ] || fail "CONFIG_MODE=template: миграция (подтверждение - y)"
-CONFIG_MODE=own run_broken ''
+( CONFIG_MODE=own run_broken '' )
 [ "$(cat "$T/soft")" = 1 ] || fail "CONFIG_MODE=own: оставить как есть"
-CONFIG_MODE=nonsense run_broken ''
+( CONFIG_MODE=nonsense run_broken '' )
 [ "$(cat "$T/soft")" = 1 ] || fail "неизвестный CONFIG_MODE: оставить как есть"
 grep -q "Неизвестный CONFIG_MODE=nonsense" "$T/err" || fail "нет предупреждения про неизвестный CONFIG_MODE"
 
@@ -274,7 +274,7 @@ run_mode ''
 [ "$(cat "$T/rc")" = 0 ] && [ ! -s "$T/err" ] || fail "с провайдером fast вопросов быть не должно: $(cat "$T/err")"
 unchanged "есть fast"; no_schema "есть fast"
 # Конфиг только что создал мастер setup.sh (MST_CONFIG_FROM_TEMPLATE=1).
-MST_CONFIG_FROM_TEMPLATE=1 run_mode ''
+( MST_CONFIG_FROM_TEMPLATE=1 run_mode '' )
 [ "$(cat "$T/rc")" = 0 ] || fail "после setup.sh: rc"
 [ "$(cat "$SV" 2>/dev/null)" = 4 ] || fail "после setup.sh: схема конфига не записана"
 grep -q 'MST_CONFIG_FROM_TEMPLATE=1 exec sh "$SELFDIR/install.sh"' "$ROOT/config-tools/setup.sh" || fail "setup.sh не помечает конфиг из шаблона"

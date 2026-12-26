@@ -123,7 +123,7 @@ NC_CONFIG=$T/nonexistent.yaml
 run_case "$GH_DIRECT_FAIL"
 eq "$(cat "$T/verdict")" blocked-no-proxy "прокси не настроен"
 # NC_PROXY из окружения заменяет конфиг
-NC_PROXY=http://127.0.0.1:9999 run_case "$GH_DIRECT_FAIL"
+( NC_PROXY=http://127.0.0.1:9999 run_case "$GH_DIRECT_FAIL" )
 eq "$(cat "$T/verdict")" blocked-proxy-ok "NC_PROXY"
 # 9. HTTP 403/451 от GitHub
 run_case "github.com 0 451

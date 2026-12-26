@@ -98,7 +98,9 @@ else
 fi
 
 # test_reset_subs_only: без своих нод
-sed -e '/^proxies:/,/^proxy-groups:/{/^proxy-groups:/!d}' "$WORK/source.yaml" > "$WORK/subs-only.yaml"
+sed -e '/^proxies:/,/^proxy-groups:/{
+/^proxy-groups:/!d
+}' "$WORK/source.yaml" > "$WORK/subs-only.yaml"
 if sh "$SCRIPT" --source "$WORK/subs-only.yaml" --output "$WORK/out2.yaml" --report "$WORK/report2" \
     --state-out "$WORK/state2" > "$WORK/log2" 2>&1; then
   grep -q '^RESET|kept-nodes|0$' "$WORK/report2" || fail "без нод: kept-nodes должен быть 0"
@@ -108,7 +110,9 @@ else
 fi
 
 # test_reset_nodes_only: ноды без подписок - можно
-sed -e '/^proxy-providers:/,/^proxies:/{/^proxies:/!d}' "$WORK/source.yaml" > "$WORK/nodes-only.yaml"
+sed -e '/^proxy-providers:/,/^proxies:/{
+/^proxies:/!d
+}' "$WORK/source.yaml" > "$WORK/nodes-only.yaml"
 if sh "$SCRIPT" --source "$WORK/nodes-only.yaml" --output "$WORK/out3.yaml" --report "$WORK/report3" \
     --state-out "$WORK/state3" > "$WORK/log3" 2>&1; then
   grep -q '^RESET|kept-subscriptions|0$' "$WORK/report3" || fail "только ноды: kept-subscriptions должен быть 0"

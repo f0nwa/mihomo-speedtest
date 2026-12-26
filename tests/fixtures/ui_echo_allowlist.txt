@@ -62,3 +62,9 @@ uninstall.sh:ui_ask() { printf
 # тот же вид, что у ui_run после ui_fail - отступ 6, dim, «Подробности:».
 install.sh:"$UI_C_DIM" "$rt_l" "$UI_C_0" >&2
 install.sh:Подробности: %s\n' "$DIR/speedtest.log" >&2
+
+# Встроенная копия nc_say из installer/netcheck.sh. Автономная библиотека
+# поддерживает запуск без UI. Совпадение проверяет test_install_netcheck.sh.
+install.sh:if command -v ui_ok >/dev/null 2>&1; then ui_ok "$2"; else printf
+install.sh:if command -v ui_warn >/dev/null 2>&1; then ui_warn "$2"; else printf
+install.sh:if command -v ui_fail >/dev/null 2>&1; then ui_fail "$2"; else printf

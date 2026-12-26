@@ -346,8 +346,9 @@ for f in stats_components.sh stats_app_components.js; do
   grep -q "$f" "$ROOT/install.sh" || fail "$f нет в install.sh"
   grep -q "$f" "$ROOT/uninstall.sh" || fail "$f нет в uninstall.sh"
   grep -q "|web/$f|" "$ROOT/release/components.txt" || fail "$f нет в components.txt"
-  grep -q "$f" "$ROOT/tests/test_install_bootstrap.sh" || fail "$f нет в test_install_bootstrap.sh"
-  [ "$(grep -c "$f" "$ROOT/tests/test_install.sh")" -ge 3 ] || fail "$f нет во всех списках test_install.sh"
+  # Bootstrap получает плоский список из install.sh, а пути из манифеста.
+  files=$(INSTALL_LIB_ONLY=1 SELFDIR="$ROOT/installer" sh -c '. "$1"; printf "%s" "$ALL_PROJECT_FILES"' sh "$ROOT/install.sh") || fail "не удалось прочитать список bootstrap"
+  case " $files " in *" $f "*) ;; *) fail "$f нет в списке bootstrap" ;; esac
 done
 [ -x "$ROOT/web/stats_components.sh" ] || fail "stats_components.sh не исполняемый"
 

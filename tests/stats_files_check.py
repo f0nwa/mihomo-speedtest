@@ -2,6 +2,7 @@
 
 Запускается из tests/test_stats_files.sh: python3 -I tests/stats_files_check.py
 """
+import errno
 import io
 import json
 import os
@@ -135,7 +136,12 @@ class ListTests(Base):
         self.assertEqual(by["tolink"]["type"], "link")
 
     def test_list_dir_non_utf8_name(self):
-        open(os.path.join(os.fsencode(self.root), b"bad\xff.txt"), "wb").close()
+        try:
+            open(os.path.join(os.fsencode(self.root), b"bad\xff.txt"), "wb").close()
+        except OSError as exc:
+            if exc.errno == errno.EILSEQ:
+                self.skipTest("файловая система не допускает имена с невалидным UTF-8")
+            raise
         res = sf.list_dir(self.root)
         json.dumps(res)  # не должно падать
         self.assertEqual(len(res["entries"]), 1)

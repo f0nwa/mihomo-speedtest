@@ -87,7 +87,7 @@ sub_device_read() {
 
 # 16 случайных символов [A-Za-z0-9]; запасной источник - UUID ядра.
 sub_device_new_hwid() {
-  sdn=$(tr -dc 'A-Za-z0-9' < /dev/urandom 2>/dev/null | head -c 16) || sdn=""
+  sdn=$(LC_ALL=C tr -dc 'A-Za-z0-9' < /dev/urandom 2>/dev/null | head -c 16) || sdn=""
   if ! sub_device_hwid_ok "$sdn"; then
     sdn=$(tr -d '-' < /proc/sys/kernel/random/uuid 2>/dev/null | head -c 16) || sdn=""
   fi

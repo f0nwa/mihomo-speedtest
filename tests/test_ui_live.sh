@@ -31,6 +31,7 @@ pty_run() {
 
 test_live_escapes() {
   cat > "$T/e.sh" <<EOS
+unset NO_COLOR UI
 TERM=xterm; export TERM
 . "$LIB"
 UI_LOG=$T/e.log
@@ -47,8 +48,9 @@ EOS
 test_live_narrow() {
   # Подпись из 70 символов на терминале в 40 колонок должна быть обрезана.
   cat > "$T/n.sh" <<EOS
+unset NO_COLOR UI
 TERM=xterm; export TERM
-stty cols 40
+stty rows 24 cols 40
 . "$LIB"
 UI_LOG=$T/n.log
 ui_init
@@ -61,7 +63,7 @@ ui_progress_end
 EOS
   pty_run "$T/n.sh" "$T/n.out"
   grep -q 'xxxx' "$T/n.out" || fail "narrow: нет вывода спиннера"
-  grep -q '12/31' "$T/n.out" || fail "narrow: нет строки ui_progress"
+  grep -q 'Файлы релиза  12/31' "$T/n.out" || fail "narrow: нет строки ui_progress"
   ! grep -q TAILMARK "$T/n.out" || fail "narrow: подпись не обрезана"
   # Каждый кадр между \r (без ESC-последовательностей) не длиннее ширины.
   # Считаем символы, а не байты: continuation-байты UTF-8 отбрасываем.
@@ -74,20 +76,22 @@ test_live_int() {
   # Ctrl+C посреди ui_run: курсор возвращён, дочерний процесс убит, хук выполнен.
   # INT шлём из самого скрипта: у фоновых процессов теста INT игнорируется.
   cat > "$T/i.sh" <<EOS
+unset NO_COLOR UI
 TERM=xterm; export TERM
 . "$LIB"
 UI_LOG=$T/i.log
 ui_init
 ui_on_exit 'echo HOOKRAN >&2'
 ( sleep 1; kill -INT \$\$ ) &
-ui_run T sleep 37
+ui_run T sh -c 'echo \$\$ > "$T/child.pid"; exec sleep 37'
 EOS
   pty_run "$T/i.sh" "$T/i.out"
   grep -q "${ESC}\[?25h" "$T/i.out" || fail "int: курсор не возвращён"
   grep -q HOOKRAN "$T/i.out" || fail "int: хук ui_on_exit не выполнен"
-  if pgrep -f 'sleep 37' >/dev/null 2>&1; then
-    pkill -f 'sleep 37' 2>/dev/null || :
-    fail "int: sleep 37 остался жить"
+  child=$(cat "$T/child.pid") || fail "int: нет PID дочернего процесса"
+  case $child in ''|0|*[!0-9]*) fail "int: неверный PID" ;; esac
+  if kill -0 "$child" 2>/dev/null; then
+    fail "int: дочерний процесс остался жить"
   fi
 }
 

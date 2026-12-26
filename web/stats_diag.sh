@@ -210,7 +210,7 @@ list_targets() {
     lt_n=$((lt_n + 1))
     lt_l=$(printf '%s' "$lt_l" | tr -d '\r' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
     case $lt_l in ''|'#'*) continue ;; esac
-    if ! lt_u=$(url_of "$lt_l"); then LT_ERR="Строка $lt_n: «$lt_l» - не домен и не адрес http(s)://"; return 1; fi
+    if ! lt_u=$(url_of "$lt_l"); then LT_ERR="Строка $lt_n: «${lt_l}» - не домен и не адрес http(s)://"; return 1; fi
     case $lt_seen in *" $lt_u "*) continue ;; esac
     lt_seen="$lt_seen$lt_u "
     printf '%s\t%s\t%s\n' "$lt_l" "$lt_u" "$DIAG_ONE_GROUP"

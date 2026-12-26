@@ -58,7 +58,8 @@ test_log_written() {
 
 test_log_unwritable() {
   # stderr целиком в файл: недоступный лог не должен ничего печатать
-  r=$( . "$LIB"; UI_LOG=/nonexistent/ro/x.log; ui_init; ui_log x; echo "$UI_LOG" ) 2>"$T/ul.err" \
+  : > "$T/not-a-directory"
+  r=$( . "$LIB"; UI_LOG=$T/not-a-directory/x.log; ui_init; ui_log x; echo "$UI_LOG" ) 2>"$T/ul.err" \
     || fail "недоступный лог не должен ронять установку"
   [ "$r" = /dev/null ] || fail "UI_LOG должен стать /dev/null, получено $r"
   [ ! -s "$T/ul.err" ] || fail "недоступный лог утёк в stderr: $(cat "$T/ul.err")"

@@ -261,7 +261,7 @@ case $s in *'"verdict":"pending"'*) fail "после остановки оста
 assert_contains '"verdict":"skipped"' "$s" "непроверенные - skipped"
 # лимит времени фазы 2 - не начатые поиски помечены
 reset_sc; site https://github.com 0 403; echo 84 > "$SC/delay-$E_NL"
-DIAG_TOTAL_MAX_SEC=0 run_diag L
+( DIAG_TOTAL_MAX_SEC=0 run_diag L )
 assert_eq "$(svc GitHub alt.state)" skipped "поиск не начат из-за лимита времени"
 
 # ----- E: выбор группы сменился во время проверки -----
@@ -338,7 +338,7 @@ assert_eq "$(svc LB alt.found)" DE-01 "load-balance: поиск по нодам 
 assert_eq "$(svc LB alt.checked)" 2 "load-balance: обе ноды проверены"
 
 reset_sc; site https://big.example 0 403; echo 50 > "$SC/delay-$(enc N0)"; echo 0.3 > "$SC/slow"
-DIAG_ALT_MAX_SEC=1 run_diag P4
+( DIAG_ALT_MAX_SEC=1 run_diag P4 )
 c=$(svc Big alt.checked)
 [ "$c" -ge 1 ] && [ "$c" -lt 15 ] || fail "остановка по времени: проверено $c"
 

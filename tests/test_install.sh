@@ -39,20 +39,31 @@ export PATH="$FAKEBIN:$PATH"
 
 trap 'rm -rf "$TEST_ROOT" "$FAKEBIN"' EXIT INT TERM
 
-# install.sh сорсит version_check.sh через $SELFDIR при подключении (даже
-# под INSTALL_LIB_ONLY=1). Дефолт SELFDIR=. не годится - рабочий каталог
-# этого теста не обязательно каталог tests/, а корень репозитория (см.
-# инструкцию запуска "sh tests/test_install.sh"). Указываем реальный
-# каталог, где лежит version_check.sh; отдельные сценарии ниже (FIXDIR и
-# т.п.) переопределяют SELFDIR локально в своих подшеллах под свои нужды.
-SELFDIR=$(mktemp -d)
-cp "$ROOT"/install.sh "$ROOT"/uninstall.sh "$ROOT"/mihomo-speedtest.sh "$ROOT"/*/*.sh "$ROOT"/*/*.awk "$ROOT"/*/*.py "$ROOT"/*/*.html "$ROOT"/*/*.css "$ROOT"/*/*.js "$ROOT"/*/*.yaml "$ROOT"/*/*.tsv "$SELFDIR/" 2>/dev/null
-export SELFDIR
-
 fail() {
   echo "FAIL: $*" >&2
   exit 1
 }
+
+# Все ответы даёт сценарий. Установщик не должен открывать терминал тестировщика.
+run_fixture_main() {
+  INSTALL_LIB_ONLY=1 . "$SCRIPT"
+  reopen_tty() { :; }
+  main
+}
+
+copy_release() {
+  while IFS='|' read -r kind component src rest; do
+    [ "$kind" = FILE ] || continue
+    cp "$ROOT/$src" "$1/" || exit 1
+  done < "$ROOT/release/components.txt"
+  [ -x "$1/stats_components.sh" ] || fail "В тестовом релизе недоступен stats_components.sh"
+  [ -s "$1/stats_app_components.js" ] || fail "В тестовом релизе нет stats_app_components.js"
+}
+# install.sh подключает version_check.sh из SELFDIR даже в режиме библиотеки.
+SELFDIR=$TEST_ROOT/release
+mkdir "$SELFDIR"
+copy_release "$SELFDIR"
+export SELFDIR
 
 assert_eq() {
   [ "$1" = "$2" ] || fail "expected [$1] = [$2]"
@@ -328,12 +339,14 @@ grep -q 'content-v1' "$ATOMIC_DIR/dst.txt" || fail "atomic_install did not write
 [ -f "$ATOMIC_DIR/.dst.txt.$$" ] && fail "atomic_install left a temp file"
 
 ENVOUT=$TEST_ROOT/speedtest2.env
-SOURCES='/opt/etc/mihomo/config.yaml /opt/etc/mihomo/proxy-providers/a.yaml'
-EXTYPE='trojan|ss'
-BLOCK='Russia|RU'
-BLOCK_SOURCE='из конфига'
-MIN_SPEED=1572864
-write_env "$ENVOUT" || fail "write_env failed"
+(
+  SOURCES='/opt/etc/mihomo/config.yaml /opt/etc/mihomo/proxy-providers/a.yaml'
+  EXTYPE='trojan|ss'
+  BLOCK='Russia|RU'
+  BLOCK_SOURCE='из конфига'
+  MIN_SPEED=1572864
+  write_env "$ENVOUT" || fail "write_env failed"
+)
 grep -qF "SOURCES='/opt/etc/mihomo/config.yaml /opt/etc/mihomo/proxy-providers/a.yaml'" "$ENVOUT" \
   || fail "write_env lost SOURCES"
 grep -qF "EXTYPE='trojan|ss'" "$ENVOUT" || fail "write_env lost EXTYPE"
@@ -452,7 +465,7 @@ rm -rf "$MISSING_PIDOF" "$WORK"
 
 FIXDIR=$TEST_ROOT/install-fixture
 mkdir -p "$FIXDIR/proxy-providers" "$FIXDIR/bin"
-cp "$ROOT/speedtest-runtime/speedtest2.sh" "$ROOT/speedtest-runtime/prep.awk" "$ROOT/speedtest-runtime/providers.awk" "$ROOT/installer/version_check.sh" "$ROOT/installer/ui.sh" "$ROOT/installer/netcheck.sh" "$ROOT/web/render_stats.awk" "$ROOT/web/stats_cgi.sh" "$ROOT/web/stats_run.sh" "$ROOT/web/stats_update.sh" "$ROOT/web/stats_config.sh" "$ROOT/web/stats_xkeen.sh" "$ROOT/web/stats_diag.sh" "$ROOT/web/diag.awk" "$ROOT/web/stats_components.sh" "$ROOT/web/stats_constructor.sh" "$ROOT/web/stats_codemirror.js" "$ROOT/web/stats_codemirror.css" "$ROOT/web/stats_httpd.py" "$ROOT/web/stats_files.py" "$ROOT/web/stats_auth.py" "$ROOT/web/stats_auth.sh" "$ROOT/web/stats_index.html" "$ROOT/web/stats_style.css" "$ROOT/web/stats_app.js" "$ROOT/web/stats_app_core.js" "$ROOT/web/stats_app_stats.js" "$ROOT/web/stats_app_settings.js" "$ROOT/web/stats_app_updates.js" "$ROOT/web/stats_app_log.js" "$ROOT/web/stats_app_config.js" "$ROOT/web/stats_app_xkeen.js" "$ROOT/web/stats_app_diag.js" "$ROOT/web/stats_app_files.js" "$ROOT/web/stats_app_components.js" "$ROOT/web/stats_app_constructor.js" "$ROOT/web/stats_app_constructor_model.js" "$ROOT/web/stats_app_constructor_modules.js" "$ROOT/web/stats_app_constructor_modules_model.js" "$ROOT/speedtest-runtime/node_stats_update.awk" "$ROOT/speedtest-runtime/sub_convert.awk" "$ROOT/web/render_progress.awk" "$ROOT/web/stats_service.sh" "$ROOT/web/stats_init.sh" "$ROOT/install.sh" "$ROOT/uninstall.sh" "$ROOT/mihomo-speedtest.sh" "$ROOT/installer/update_interactive.sh" "$ROOT/config-tools/setup.sh" "$ROOT/config-tools/detect_ua.sh" "$ROOT/config-tools/render_config.awk" "$ROOT/config-tools/fast_wg.awk" "$ROOT/config-tools/wg_import.awk" "$ROOT/config-tools/existing_config.awk" "$ROOT/config-tools/config.example.yaml" "$ROOT/config-tools/render_services.awk" "$ROOT/config-tools/services.default.tsv" "$ROOT/config-tools/config_to_state.awk" "$ROOT/config-tools/constructor_build.sh" "$ROOT/config-tools/reset_config.sh" "$ROOT/config-tools/rule-catalog.tsv" "$ROOT/config-tools/icon-catalog.tsv" "$ROOT/updater/update.sh" "$ROOT/updater/update_plan.awk" "$ROOT/updater/update_prepare.sh" "$ROOT/updater/update_transaction.sh" "$ROOT/config-tools/migrate_config.sh" "$ROOT/config-tools/migrate_config.awk" "$ROOT/config-tools/config_diff.awk" "$FIXDIR/"
+copy_release "$FIXDIR/"
 
 # Порция 3 (независимая служба): реальный STATS_HTTPD_PY/STATS_HTTPD_CMD
 # ни к чему - main() ниже теперь сам вызывает "$INITD_SCRIPT restart" не
@@ -535,8 +548,7 @@ chmod +x "$FIXDIR/bin/crontab"
   # подшелл; без unset они сохранили бы старые пути вместо путей внутри
   # фикстуры ("${VAR:-default}" не пересчитывает уже непустую переменную).
   unset INSTALLED_SCRIPT STATS_SERVICE_DEST INITD_SCRIPT
-  INSTALL_LIB_ONLY=1 . "$SCRIPT"
-  main
+  run_fixture_main
 ) 2>"$TEST_ROOT/main1.err"
 
 # Шаги установки по порядку (без бутстрапа - 01..05 из 05), сводка, plain.
@@ -667,8 +679,7 @@ if MST_CONFIG_FROM_TEMPLATE=1 install_config_is_stub "$TEST_ROOT/c-stub.yaml"; t
   export STATS_HTTPD_PY="$FAKE_HTTPD"
   export STATS_HTTPD_CMD="sh $FAKE_HTTPD"
   unset INSTALLED_SCRIPT STATS_SERVICE_DEST INITD_SCRIPT
-  INSTALL_LIB_ONLY=1 . "$SCRIPT"
-  main
+  run_fixture_main
 ) 2>"$TEST_ROOT/main3.err" || fail "main без нод и без запущенного ядра должен завершаться успешно: $(cat "$TEST_ROOT/main3.err")"
 grep -q 'нет ни подписок, ни нод: проверка mihomo -t и запуск ядра пропущены' "$TEST_ROOT/main3.err" || fail "нет предупреждения про пропуск mihomo -t: $(cat "$TEST_ROOT/main3.err")"
 grep -q 'Пробный прогон пропущен: в конфиге нет нод' "$TEST_ROOT/main3.err" || fail "пробный прогон без нод не пропущен"
@@ -732,8 +743,7 @@ run_main_soft() {
     export STATS_HTTPD_PY="$FAKE_HTTPD"
     export STATS_HTTPD_CMD="sh $FAKE_HTTPD"
     unset INSTALLED_SCRIPT STATS_SERVICE_DEST INITD_SCRIPT
-    INSTALL_LIB_ONLY=1 . "$SCRIPT"
-    main
+    run_fixture_main
   ) 2>"$2" <"$1"
 }
 stop_soft_web() {
@@ -812,7 +822,7 @@ fi
 
 FIXDIR2=$TEST_ROOT/install-fixture-curlfail
 mkdir -p "$FIXDIR2/proxy-providers" "$FIXDIR2/bin"
-cp "$ROOT/speedtest-runtime/speedtest2.sh" "$ROOT/speedtest-runtime/prep.awk" "$ROOT/speedtest-runtime/providers.awk" "$ROOT/installer/version_check.sh" "$ROOT/installer/ui.sh" "$ROOT/installer/netcheck.sh" "$ROOT/web/render_stats.awk" "$ROOT/web/stats_cgi.sh" "$ROOT/web/stats_run.sh" "$ROOT/web/stats_update.sh" "$ROOT/web/stats_config.sh" "$ROOT/web/stats_xkeen.sh" "$ROOT/web/stats_diag.sh" "$ROOT/web/diag.awk" "$ROOT/web/stats_components.sh" "$ROOT/web/stats_constructor.sh" "$ROOT/web/stats_codemirror.js" "$ROOT/web/stats_codemirror.css" "$ROOT/web/stats_httpd.py" "$ROOT/web/stats_files.py" "$ROOT/web/stats_auth.py" "$ROOT/web/stats_auth.sh" "$ROOT/web/stats_index.html" "$ROOT/web/stats_style.css" "$ROOT/web/stats_app.js" "$ROOT/web/stats_app_core.js" "$ROOT/web/stats_app_stats.js" "$ROOT/web/stats_app_settings.js" "$ROOT/web/stats_app_updates.js" "$ROOT/web/stats_app_log.js" "$ROOT/web/stats_app_config.js" "$ROOT/web/stats_app_xkeen.js" "$ROOT/web/stats_app_diag.js" "$ROOT/web/stats_app_files.js" "$ROOT/web/stats_app_components.js" "$ROOT/web/stats_app_constructor.js" "$ROOT/web/stats_app_constructor_model.js" "$ROOT/web/stats_app_constructor_modules.js" "$ROOT/web/stats_app_constructor_modules_model.js" "$ROOT/speedtest-runtime/node_stats_update.awk" "$ROOT/speedtest-runtime/sub_convert.awk" "$ROOT/web/render_progress.awk" "$ROOT/web/stats_service.sh" "$ROOT/web/stats_init.sh" "$ROOT/install.sh" "$ROOT/uninstall.sh" "$ROOT/mihomo-speedtest.sh" "$ROOT/installer/update_interactive.sh" "$ROOT/config-tools/setup.sh" "$ROOT/config-tools/detect_ua.sh" "$ROOT/config-tools/render_config.awk" "$ROOT/config-tools/fast_wg.awk" "$ROOT/config-tools/wg_import.awk" "$ROOT/config-tools/existing_config.awk" "$ROOT/config-tools/config.example.yaml" "$ROOT/config-tools/render_services.awk" "$ROOT/config-tools/services.default.tsv" "$ROOT/config-tools/config_to_state.awk" "$ROOT/config-tools/constructor_build.sh" "$ROOT/config-tools/reset_config.sh" "$ROOT/config-tools/rule-catalog.tsv" "$ROOT/config-tools/icon-catalog.tsv" "$ROOT/updater/update.sh" "$ROOT/updater/update_plan.awk" "$ROOT/updater/update_prepare.sh" "$ROOT/updater/update_transaction.sh" "$ROOT/config-tools/migrate_config.sh" "$ROOT/config-tools/migrate_config.awk" "$ROOT/config-tools/config_diff.awk" "$FIXDIR2/"
+copy_release "$FIXDIR2/"
 
 FAKE_HTTPD2=$FIXDIR2/fake_httpd.sh
 cat > "$FAKE_HTTPD2" <<'EOF'
@@ -883,8 +893,7 @@ DEFAULT_MIN_SPEED=$(awk -F= '/^MIN_SPEED=/{split($2,a," "); print a[1]; exit}' "
   export STATS_HTTPD_CMD="sh $FAKE_HTTPD2"
   unset INSTALLED_SCRIPT STATS_SERVICE_DEST INITD_SCRIPT
   CONFIG_MODE=own
-  INSTALL_LIB_ONLY=1 . "$SCRIPT"
-  main
+  run_fixture_main
 ) 2>"$TEST_ROOT/main-own.err" || fail "main must not abort install.sh when curl fails (set -e regression)"
 # Свой конфиг: жёлтый блок - после шага «Пробный прогон», прямо перед итогом.
 OWN_NOTICE_LINE=$(grep -n '^  | .*быстрый пул НЕ применяется' "$TEST_ROOT/main-own.err" | head -n 1 | cut -d: -f1)
@@ -1035,7 +1044,7 @@ printf '%s' "$OUT" | grep -q "Не удалось поставить python3-yam
 # реальном роутере ломало бы пробный запуск mihomo (там нет geo-баз).
 FIXDIR3=$TEST_ROOT/install-fixture-mihomo-dir-arg
 mkdir -p "$FIXDIR3/proxy-providers" "$FIXDIR3/bin"
-cp "$ROOT/speedtest-runtime/speedtest2.sh" "$ROOT/speedtest-runtime/prep.awk" "$ROOT/speedtest-runtime/providers.awk" "$ROOT/installer/version_check.sh" "$ROOT/installer/ui.sh" "$ROOT/installer/netcheck.sh" "$ROOT/web/render_stats.awk" "$ROOT/web/stats_cgi.sh" "$ROOT/web/stats_run.sh" "$ROOT/web/stats_update.sh" "$ROOT/web/stats_config.sh" "$ROOT/web/stats_xkeen.sh" "$ROOT/web/stats_diag.sh" "$ROOT/web/diag.awk" "$ROOT/web/stats_components.sh" "$ROOT/web/stats_constructor.sh" "$ROOT/web/stats_codemirror.js" "$ROOT/web/stats_codemirror.css" "$ROOT/web/stats_httpd.py" "$ROOT/web/stats_files.py" "$ROOT/web/stats_auth.py" "$ROOT/web/stats_auth.sh" "$ROOT/web/stats_index.html" "$ROOT/web/stats_style.css" "$ROOT/web/stats_app.js" "$ROOT/web/stats_app_core.js" "$ROOT/web/stats_app_stats.js" "$ROOT/web/stats_app_settings.js" "$ROOT/web/stats_app_updates.js" "$ROOT/web/stats_app_log.js" "$ROOT/web/stats_app_config.js" "$ROOT/web/stats_app_xkeen.js" "$ROOT/web/stats_app_diag.js" "$ROOT/web/stats_app_files.js" "$ROOT/web/stats_app_components.js" "$ROOT/web/stats_app_constructor.js" "$ROOT/web/stats_app_constructor_model.js" "$ROOT/web/stats_app_constructor_modules.js" "$ROOT/web/stats_app_constructor_modules_model.js" "$ROOT/speedtest-runtime/node_stats_update.awk" "$ROOT/speedtest-runtime/sub_convert.awk" "$ROOT/web/render_progress.awk" "$ROOT/web/stats_service.sh" "$ROOT/web/stats_init.sh" "$ROOT/install.sh" "$ROOT/uninstall.sh" "$ROOT/mihomo-speedtest.sh" "$ROOT/installer/update_interactive.sh" "$ROOT/config-tools/setup.sh" "$ROOT/config-tools/detect_ua.sh" "$ROOT/config-tools/render_config.awk" "$ROOT/config-tools/fast_wg.awk" "$ROOT/config-tools/wg_import.awk" "$ROOT/config-tools/existing_config.awk" "$ROOT/config-tools/config.example.yaml" "$ROOT/config-tools/render_services.awk" "$ROOT/config-tools/services.default.tsv" "$ROOT/config-tools/config_to_state.awk" "$ROOT/config-tools/constructor_build.sh" "$ROOT/config-tools/reset_config.sh" "$ROOT/config-tools/rule-catalog.tsv" "$ROOT/config-tools/icon-catalog.tsv" "$ROOT/updater/update.sh" "$ROOT/updater/update_plan.awk" "$ROOT/updater/update_prepare.sh" "$ROOT/updater/update_transaction.sh" "$ROOT/config-tools/migrate_config.sh" "$ROOT/config-tools/migrate_config.awk" "$ROOT/config-tools/config_diff.awk" "$FIXDIR3/"
+copy_release "$FIXDIR3/"
 
 cat > "$FIXDIR3/config.yaml" <<'EOF'
 proxy-providers:
@@ -1068,8 +1077,7 @@ mkdir -p "$MIHOMO_HOME3"
   CONFIG=$FIXDIR3/config.yaml
   MIHOMO_DIR=$MIHOMO_HOME3
   export DIR MIHOMO_DIR
-  INSTALL_LIB_ONLY=1 . "$SCRIPT"
-  main >/dev/null 2>&1 || true
+  run_fixture_main >/dev/null 2>&1 || true
 )
 
 [ -f "$MIHOMO_DIR_ARG_LOG" ] \
@@ -1341,8 +1349,7 @@ rm -f "$FIXDIR/runtime/supervisor.pid"
   export STATS_HTTPD_PY="$FAKE_HTTPD"
   export STATS_HTTPD_CMD="sh $FAKE_HTTPD"
   unset INSTALLED_SCRIPT STATS_SERVICE_DEST INITD_SCRIPT
-  INSTALL_LIB_ONLY=1 . "$SCRIPT"
-  main
+  run_fixture_main
 ) 2>"$TEST_ROOT/main-reinstall.err"
 grep -q 'Режим: *Переустановка' "$TEST_ROOT/main-reinstall.err" || fail "повторная установка должна показывать «Режим: Переустановка»: $(cat "$TEST_ROOT/main-reinstall.err")"
 grep -q 'Открыть: .*отключ' "$TEST_ROOT/main-reinstall.err" || fail "после stop-web итог должен сообщать, что веб-интерфейс отключён"
