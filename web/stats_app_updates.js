@@ -36,6 +36,7 @@ export function refreshUpdatesBadge() {
     var kpiTile = document.getElementById('kpiUpdateTile');
     if (kpiTile) {
       kpiTile.classList.toggle('kpi-danger', available);
+      kpiTile.classList.toggle('kpi-ok', !available);
       var kpiValue = document.getElementById('kpiUpdateTileValue');
       if (kpiValue) { kpiValue.textContent = available ? 'ЕСТЬ ОБНОВЛЕНИЕ' : 'АКТУАЛЬНО'; }
     }
