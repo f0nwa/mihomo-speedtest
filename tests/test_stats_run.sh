@@ -116,4 +116,41 @@ assert_contains 'диагностика' "$OUT_DIAG" "refusal explains diagnosti
 sleep 0.3
 [ -f "$W3/speedtest2.log" ] && fail "POST spawned speedtest2.sh during diagnostics"
 
+# Два POST попали в окно до записи PID. Задерживаем только дочерний
+# процесс, без обращения к сети и настоящим службам.
+W4=$TEST_ROOT/w4
+mkdir -p "$W4"
+cp "$ROOT/web/stats_run.sh" "$W4/"
+cat > "$W4/speedtest2.sh" <<'SH'
+#!/bin/sh
+[ "${MST_LIB_ONLY:-0}" = 1 ] && return 0
+[ "${FORCE_WAIT:-}" = 0 ] || exit 1
+sleep 0.3
+mkdir "$LOCK" || exit 1
+echo $$ > "$LOCK/pid"
+echo start >> "$DIR/starts"
+sleep 0.4
+rm -rf "$LOCK"
+SH
+chmod +x "$W4/speedtest2.sh"
+post_pair() {
+  DIR="$W4" LOCK="$W4/mst.lock" TMPROOT="$W4" REQUEST_METHOD=POST sh "$W4/stats_run.sh"
+}
+post_pair > "$W4/a" & a=$!
+post_pair > "$W4/b" & b=$!
+wait "$a"; wait "$b"
+wait_for_log start "$W4/starts" || fail "оба POST пропустили запуск"
+sleep 0.6
+[ "$(grep -h -c '"started":true' "$W4/a" "$W4/b" | awk '{s+=$1} END {print s}')" = 1 ] || fail "два POST подтвердили запуск"
+[ "$(grep -c '^start$' "$W4/starts")" = 1 ] || fail "запущено два замера"
+grep -q '"running":true' "$W4/a" && grep -q '"running":true' "$W4/b" || fail "потерян статус запуска"
+[ ! -L "$W4/mst.lock.start" ] || fail "после ответа осталась резервная блокировка"
+ln -s "$$" "$W4/mst.lock.start"
+assert_contains '"started":false' "$(post_pair)" "идёт запуск другого CGI"
+rm "$W4/mst.lock.start"
+ln -s 99999999 "$W4/mst.lock.start"
+assert_contains '"started":true' "$(post_pair)" "прерванный CGI не мешает следующему запуску"
+sleep 0.6
+[ ! -L "$W4/mst.lock.start" ] || fail "не убрана зависшая резервная блокировка"
+
 echo "test_stats_run.sh: OK"
