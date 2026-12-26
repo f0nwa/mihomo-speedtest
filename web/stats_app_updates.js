@@ -124,7 +124,7 @@ function handlePrepareDone(job, container) {
   if (needsLocal) { reasons.push('есть локально изменённые файлы - они будут перезаписаны'); }
   if (needsConfig) { reasons.push('миграция config.yaml требует отдельного подтверждения'); }
   showFormMessage(container, 'Обновление остановлено: ' + reasons.join('; ') + '.', 'err');
-  var forceBtn = el('button', 'submit', 'Обновить принудительно');
+  var forceBtn = el('button', 'submit secondary danger', 'Обновить принудительно');
   forceBtn.type = 'button';
   forceBtn.addEventListener('click', function () {
     forceBtn.disabled = true;
@@ -205,15 +205,31 @@ function buildUpdateSettingsCard(values) {
   saveBtn.type = 'submit';
   row.appendChild(saveBtn);
   form.appendChild(row);
-  form.addEventListener('submit', function (e) {
-    e.preventDefault();
-    saveBtn.disabled = true;
+  function snapshot() { return new URLSearchParams(new FormData(form)).toString(); }
+  var saved = snapshot();
+  var saving = false;
+  function syncSave() { saveBtn.disabled = saving || snapshot() === saved; }
+  fields.addEventListener('change', function () {
     showFormMessage(form, null);
     form.querySelectorAll('.input-err').forEach(function (x) { x.classList.remove('input-err'); });
-    var body = new URLSearchParams(new FormData(form));
+    syncSave();
+  });
+  syncSave();
+  form.addEventListener('submit', function (e) {
+    e.preventDefault();
+    if (saveBtn.disabled) { return; }
+    saving = true;
+    syncSave();
+    showFormMessage(form, null);
+    form.querySelectorAll('.input-err').forEach(function (x) { x.classList.remove('input-err'); });
+    var submitted = snapshot();
+    var body = new URLSearchParams(submitted);
     body.set('action', 'save_updates');
     fetchJson('/api/settings', { method: 'POST', body: body }).then(function (resp) {
-      saveBtn.disabled = false;
+      saving = false;
+      if (resp.ok) { saved = submitted; }
+      syncSave();
+      if (snapshot() !== submitted) { return; }
       if (resp.ok) {
         showFormMessage(form, 'Сохранено. Новый канал учтётся при следующей проверке или сразу по кнопке «Проверить сейчас».', 'ok');
         return;
@@ -227,7 +243,8 @@ function buildUpdateSettingsCard(values) {
       });
       showFormMessage(form, texts.join(' ') || 'Не удалось сохранить.', 'err');
     })['catch'](function (err) {
-      saveBtn.disabled = false;
+      saving = false;
+      syncSave();
       showFormMessage(form, 'Не удалось сохранить: ' + err.message, 'err');
     });
   });
@@ -248,7 +265,7 @@ function buildConfigSchemaCard(cs) {
     'DNS и локальные настройки сохранятся. Перед применением вы увидите все изменения в редакторе, ' +
     'бэкап создаётся автоматически.'));
   var row = el('div', 'btn-row');
-  var go = el('a', 'submit', 'Обновить конфиг');
+  var go = el('a', 'submit secondary', 'Обновить конфиг');
   go.setAttribute('href', '/config');
   go.setAttribute('data-link', '');
   // Навигацию делает общий обработчик data-link (app.js); флаг ставится
@@ -321,7 +338,7 @@ export function renderUpdates() {
       summary.appendChild(el('p', 'hint', 'Проверок ещё не было.'));
     }
     var row = el('div', 'btn-row');
-    var checkBtn = el('button', 'submit', 'Проверить сейчас');
+    var checkBtn = el('button', available ? 'submit secondary' : 'submit', 'Проверить сейчас');
     checkBtn.type = 'button';
     var updateBtn = el('button', 'submit', 'Обновить');
     updateBtn.type = 'button';

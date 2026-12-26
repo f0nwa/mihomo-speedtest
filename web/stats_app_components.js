@@ -157,7 +157,7 @@ export function buildComponentsCard(onChanged) {
       : 'Проверок ещё не было.'));
     body.appendChild(buildTable(componentRows(comps), apply, false));
     var row = el('div', 'btn-row');
-    var checkBtn = el('button', 'submit', 'Проверить сейчас');
+    var checkBtn = el('button', 'submit secondary', 'Проверить сейчас');
     checkBtn.type = 'button';
     checkBtn.addEventListener('click', function () {
       checkBtn.disabled = true;

@@ -11,7 +11,7 @@
    встроенном <style> в web/stats_cgi.sh и в web/render_stats.awk -
    менять нужно все три места одинаково. */
 
-:root{color-scheme:dark;--bg:#17191b;--card:#1e2124;--surface:#1e2124;--control:#181b1d;--hover:#252a2d;--card-border:#363d41;--line:#363d41;--border:#2b3033;--hairline:#2b3033;--text:#edf0ef;--muted:#a9b2b6;--shadow:none;--accent:#58d4d1;--accent-bg:#213334;--danger:#d1453b;--error:#ff9b93;--ok:#4cbf6b;--warn:#f4c180;--radius:6px;--font-sans:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;--font-mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,monospace}
+:root{color-scheme:dark;--bg:#17191b;--card:#1e2124;--surface:#1e2124;--control:#181b1d;--hover:#252a2d;--card-border:#363d41;--line:#363d41;--border:#2b3033;--hairline:#2b3033;--text:#edf0ef;--muted:#a9b2b6;--shadow:none;--accent:#58d4d1;--accent-bg:#213334;--danger:#d1453b;--error:#ff9b93;--ok:#4cbf6b;--warn:#f4c180;--radius:6px;--control-hover:#667477;--on-accent:#0d2021;--accent-hover:#82e3e0;--font-sans:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;--font-mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,monospace}
 *{box-sizing:border-box}
 [hidden]{display:none!important}
 html{scrollbar-color:#60696d transparent;scroll-padding-bottom:calc(4.5rem + env(safe-area-inset-bottom,0px))}
@@ -40,9 +40,11 @@ h1{font-size:16px;margin:0;letter-spacing:.02em;font-weight:700;text-transform:u
 .meta{color:var(--muted);font-size:12px;margin:2px 0 0}
 /* Вкладки - отдельной строкой; на телефоне листаются вбок. */
 nav{display:flex;gap:4px;overflow-x:auto;white-space:nowrap;scrollbar-width:thin}
-nav a{flex:0 0 auto;display:inline-flex;align-items:center;min-height:42px;color:var(--muted);text-decoration:none;font-size:13.5px;padding:0 13px;border-radius:0;border-bottom:2px solid transparent}
-nav a:hover{color:var(--text);background:var(--hover)}
-nav a.active,nav a[aria-current="page"]{background:transparent;color:var(--accent);border-bottom-color:var(--accent);font-weight:600}
+#mainNav{gap:0}
+#mainNav a{flex:none;display:inline-flex;align-items:center;min-height:42px;color:var(--muted);text-decoration:none;font-size:13.5px;font-weight:500;padding:0 12px;border-bottom:2px solid transparent}
+#mainNav a:hover{color:var(--text);background:var(--hover)}
+#mainNav a[aria-current="page"]{color:var(--text);border-bottom-color:var(--accent)}
+#mainNav a:focus-visible,.cx-nitem:focus-visible,.xk-mode button:focus-visible{outline-offset:-3px}
 .kpi-row{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;margin-bottom:16px}
 .kpi{min-width:0;background:var(--card);border:1px solid var(--card-border);border-top:3px solid var(--accent);border-radius:7px;padding:14px 16px}
 .kpi.kpi-danger{border-top-color:var(--danger)}
@@ -71,8 +73,26 @@ nav a.active,nav a[aria-current="page"]{background:transparent;color:var(--accen
 .table-scroll th,.table-scroll td{white-space:nowrap}
 /* Поля настроек не растягиваются на всю ширину большого монитора. */
 .field{position:relative;min-width:0;max-width:760px}
-.theme-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:36px;border:1px solid var(--card-border);background:var(--card);color:var(--text);border-radius:var(--radius);padding:6px 12px;font-size:13px;font-weight:500;cursor:pointer;text-decoration:none;flex:0 0 auto}
-.theme-btn:hover{background:var(--hover);border-color:#667477}
+/* Одинаковая геометрия для действий, включая ссылки и кнопки выбора файла. */
+.theme-btn,button.submit,a.submit,button.small{
+  display:inline-flex;align-items:center;justify-content:center;gap:6px;max-width:100%;
+  min-height:36px;padding:6px 12px;border:1px solid var(--card-border);border-radius:var(--radius);
+  background:var(--card);color:var(--text);font-size:13px;line-height:1.35;font-weight:500;
+  text-align:center;text-decoration:none;cursor:pointer;
+}
+.theme-btn:hover:not(:disabled),button.small:hover:not(:disabled),
+.submit.secondary:hover:not(:disabled){background:var(--hover);border-color:var(--control-hover)}
+button.submit,a.submit{margin-top:16px}
+.submit:not(.secondary),.theme-btn.fm-primary{
+  border-color:var(--accent);background:var(--accent);color:var(--on-accent);font-weight:600;
+}
+.submit:not(.secondary):hover:not(:disabled),.theme-btn.fm-primary:hover:not(:disabled){
+  background:var(--accent-hover);border-color:var(--accent-hover);
+}
+:is(.submit,.theme-btn,button.small).danger{color:var(--error);background:var(--card);border-color:#80463f}
+:is(.submit,.theme-btn,button.small).danger:hover:not(:disabled){border-color:var(--error);background:#392425}
+button:is(.submit,.theme-btn,.small):disabled{color:var(--muted);background:var(--hover);border-color:var(--line);cursor:default}
+.btn-row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 .card{background:var(--card);border:1px solid var(--card-border);border-radius:8px;padding:18px 20px;margin-bottom:20px;box-shadow:var(--shadow)}
 h2{font-size:18px;line-height:1.25;margin:0 0 10px;font-weight:650;letter-spacing:-.01em}
 label{display:block;font-size:13.5px;font-weight:550;color:var(--text);margin:12px 0 6px}
@@ -106,13 +126,26 @@ details.card[open]>summary{margin-bottom:8px}
 .settings-group{margin:18px 0 4px;font-size:14px;font-weight:600}
 .row-checkbox{display:flex;align-items:center;gap:6px;margin-top:12px}
 .row-checkbox label{margin:0}
-button.submit,a.submit{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:38px;text-decoration:none;margin-top:16px;padding:7px 14px;border:1px solid var(--accent);border-radius:var(--radius);background:var(--accent);color:#0d2021;font-size:14px;font-weight:600;cursor:pointer;box-shadow:var(--shadow)}
-button.submit:hover,a.submit:hover{background:#82e3e0;border-color:#82e3e0}
-button.submit:disabled{color:var(--muted);background:var(--hover);border-color:var(--line);opacity:1;cursor:default}
-.btn-row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
-button.submit.secondary{background:var(--surface);color:var(--text);border:1px solid var(--card-border);box-shadow:none}
-button.submit.secondary:hover{background:var(--hover);border-color:#667477}
-button.submit.secondary:disabled{opacity:.5}
+/* Мгновенные настройки. Для множественного выбора остаются флажки. */
+input[type=checkbox],input[type=radio]{accent-color:var(--accent)}
+.switch-row,.log-auto{display:flex;align-items:center;gap:10px;min-height:36px;width:fit-content;cursor:pointer}
+.switch-row span,.log-auto label{cursor:pointer;font-size:13px;font-weight:500;overflow-wrap:anywhere}
+input[role=switch]{margin:0;flex:none;cursor:pointer}
+@media (forced-colors:none){
+  input[role=switch]{
+    -webkit-appearance:none;appearance:none;display:grid;align-items:center;
+    width:36px;height:20px;padding:2px;border-radius:10px;
+    border:1px solid var(--control-hover);background:var(--control);color:var(--muted);
+  }
+  input[role=switch]::before{content:"";width:14px;height:14px;background:currentColor;border-radius:50%}
+  input[role=switch]:checked{border-color:var(--accent);background:var(--accent);color:var(--on-accent)}
+  input[role=switch]:checked::before{transform:translateX(16px)}
+  input[role=switch]:disabled{opacity:.55;cursor:default}
+}
+@media (prefers-reduced-motion:no-preference){
+  input[role=switch]::before{transition:transform .14s ease-out}
+}
+@media (prefers-reduced-motion:reduce){.run-bar.running .run-led{animation:none}}
 .msg-ok{background:#16a34a22;border:1px solid #16a34a;border-radius:var(--radius);padding:10px 12px;margin:12px 0;font-size:13px}
 .msg-err{background:#d1453b22;border:1px solid var(--danger);border-radius:var(--radius);padding:10px 12px;margin:12px 0;font-size:13px;color:var(--error)}
 pre{background:var(--control);border:1px solid var(--card-border);border-radius:var(--radius);padding:12px;overflow:auto;font-size:12.5px}
@@ -130,7 +163,6 @@ pre{background:var(--control);border:1px solid var(--card-border);border-radius:
 .node-chart-bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:6px}
 .node-chart-bar input[type=text]{width:240px;flex:0 1 240px;font-size:13px}
 .node-chart-bar .theme-btn{font-size:12.5px}
-.node-chart-bar .theme-btn:disabled{opacity:.45;cursor:default}
 .node-chart-count{margin:0 auto 0 4px;font-size:12px}
 .node-chart-readout{min-height:1.5em;margin:0 0 6px;font-size:12.5px}
 .node-chart-readout.active{color:var(--text)}
@@ -182,7 +214,8 @@ body.auth-mode .wrap{padding:0}
 
 /* Раздел "Обновления" (порция 5, /api/updates/*): бейдж на вкладке,
    строки состояния файлов плана, блок структурного diff конфига. */
-.nav-badge{display:inline-block;min-width:8px;height:8px;margin-left:5px;border-radius:0;background:var(--accent);vertical-align:middle;animation:nav-badge-blink 1.4s ease-in-out infinite}
+.nav-badge{display:inline-block;width:7px;height:7px;margin-left:6px;border-radius:50%;background:var(--accent);vertical-align:middle;animation:nav-badge-blink 1.4s ease-in-out infinite}
+@media(prefers-reduced-motion:reduce){.nav-badge{animation:none}}
 @keyframes nav-badge-blink{0%,100%{opacity:1}50%{opacity:.25}}
 /* Компоненты на вкладке «Обновления». */
 .component-table{margin-top:12px;overflow-wrap:anywhere;font-size:13px}
@@ -261,12 +294,6 @@ select{
 }
 select:enabled:hover{border-color:#667477}
 select:disabled{color:var(--muted);cursor:default}
-button.small{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:36px;padding:6px 12px;border:1px solid var(--accent);border-radius:var(--radius);background:var(--surface);color:var(--accent);font:inherit;font-size:13px;font-weight:550;cursor:pointer}
-button.small:hover{background:var(--hover)}
-button.small.muted{border-color:var(--card-border);color:var(--text)}
-button.small.muted:hover{border-color:#667477}
-button.small.danger{border-color:var(--card-border);color:var(--error)}
-button.small.danger:hover{border-color:var(--error)}
 .geo-tools{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:12px 0 4px}
 .geo-flash{margin:8px 0 0}
 input.geo-search{max-width:360px}
@@ -439,8 +466,6 @@ label.config-fs-sec{display:inline-flex;align-items:center;gap:6px;min-width:0;m
 /* Вкладка "XKeen" (stats_app_xkeen.js): кнопки команд и окно-консоль */
 .xk-bar{display:flex;flex-wrap:wrap;gap:8px;align-items:stretch;margin-top:10px}
 .xk-sep{width:1px;background:var(--card-border);margin:0 4px}
-.xk-btn,.xk-foot button{font:inherit}
-.xk-btn.danger{color:#ff8a80;border-color:#5a3330}
 .xk-desc{min-height:1.5em}
 .xk-dialog{width:min(760px,calc(100vw - 32px));padding:0;background:var(--surface);color:var(--text);border:1px solid #546165;border-top:3px solid var(--accent);border-radius:8px;font:inherit}
 .xk-dialog::backdrop{background:rgba(8,10,12,.78)}
@@ -472,9 +497,14 @@ label.config-fs-sec{display:inline-flex;align-items:center;gap:6px;min-width:0;m
 .xk-search-meta{display:block;min-height:1.2em;margin:0 0 8px}
 .xk-search-meta:empty{display:none}
 .xk-gtabs{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0 12px}
-.xk-gtab{font:inherit;font-size:13px;min-height:36px;padding:5px 11px;background:var(--control);color:var(--text);border:1px solid var(--card-border);border-radius:var(--radius);cursor:pointer;text-align:left;overflow-wrap:anywhere}
-.xk-gtab:hover{background:var(--hover);border-color:#667477}
-.xk-gtab.on{border-color:var(--accent);background:var(--accent-bg);color:var(--accent);font-weight:600}
+/* Фильтры можно переносить на следующую строку без разрыва группы. */
+.xk-gtab,.cx-chip,.device-chip{
+  font:inherit;font-size:13px;font-weight:500;min-height:32px;padding:5px 10px;
+  background:transparent;color:var(--muted);border:1px solid var(--card-border);
+  border-radius:var(--radius);cursor:pointer;text-align:left;overflow-wrap:anywhere;
+}
+:is(.xk-gtab,.cx-chip,.device-chip):hover{color:var(--text);background:var(--hover);border-color:var(--control-hover)}
+:is(.xk-gtab,.cx-chip,.device-chip).on{border-color:var(--accent);background:var(--accent-bg);color:var(--text)}
 .xk-intro{margin:0 0 12px}
 .xk-pane .xk-grid{grid-template-columns:repeat(auto-fit,minmax(min(280px,100%),1fr))}
 .xk-pane .xk-grid .wide{grid-column:auto}
@@ -499,11 +529,24 @@ label.config-fs-sec{display:inline-flex;align-items:center;gap:6px;min-width:0;m
 .xk-add input{flex:1 1 180px;width:auto}
 .xk-add .submit{margin-top:0}
 .xk-err{color:#ff8a80;font-size:12px;margin:2px 0 0 4px}
-.xk-row input[type=text],.xk-add input,.xk-add button,.xk-savebar button,.xk-row button{font:inherit}
+.xk-row input[type=text],.xk-add input{font:inherit}
 .xk-json{font-family:inherit;font-size:13px;margin-top:6px}
-.xk-mode{display:inline-flex;border:1px solid var(--card-border)}
-.xk-mode button{font:inherit;font-size:12px;padding:3px 10px;background:transparent;color:var(--muted);border:0;cursor:pointer}
-.xk-mode button[aria-pressed=true]{background:var(--accent);color:#0f1214}
+/* Единая рамка для взаимоисключающих режимов. */
+.xk-mode{display:inline-flex;max-width:100%;border:1px solid var(--card-border);border-radius:var(--radius);background:var(--control)}
+.xk-mode button{
+  flex:1 1 auto;min-width:0;min-height:34px;margin:0;padding:5px 12px;
+  border:0;border-radius:0;background:transparent;color:var(--muted);cursor:pointer;
+  font-size:13px;font-weight:550;line-height:1.35;overflow-wrap:anywhere;
+}
+.xk-mode button+button{border-left:1px solid var(--card-border)}
+.xk-mode button:first-child{border-radius:5px 0 0 5px}
+.xk-mode button:last-child{border-radius:0 5px 5px 0}
+.xk-mode button:hover:not(:disabled){background:var(--hover);color:var(--text)}
+.xk-mode button[aria-pressed=true]{background:var(--card-border);color:var(--text)}
+.xk-mode button[aria-pressed=true]:hover:not(:disabled){background:var(--card-border)}
+@media(forced-colors:active){
+  .xk-mode button[aria-pressed=true],.xk-gtab.on,.cx-chip.on,.device-chip.on,#mainNav a[aria-current=page]{text-decoration:underline}
+}
 .xk-text{margin:10px 0 6px;white-space:pre;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12.5px;line-height:1.5}
 .xk-add .xk-grow{align-self:center}
 .cx-row input.cx-name{flex:1 1 160px;min-width:0}
@@ -539,7 +582,6 @@ label.config-fs-sec{display:inline-flex;align-items:center;gap:6px;min-width:0;m
 /* Вкладка «Конфиг»: переключатель «Конструктор | YAML» (modeBar() в
    stats_app_config.js); сам конструктор - на классах geo-*, xk-*. */
 .config-mode-bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin-bottom:16px}
-.config-mode-bar .xk-mode button{font-size:13px;padding:5px 14px}
 button.geo-chip{font:inherit;font-size:12.5px;color:var(--text);cursor:pointer}
 button.geo-chip:hover{border-color:var(--accent)}
 /* Строки конструктора: на узком экране имя, подпись и кнопки переносятся. */
@@ -558,8 +600,6 @@ button.geo-chip:hover{border-color:var(--accent)}
 .cx-results{max-height:45vh;overflow:auto;display:flex;flex-direction:column;gap:4px}
 .cx-results label.geo-country{flex-wrap:wrap}
 .cx-chips{display:flex;flex-wrap:wrap;gap:6px}
-.cx-chip{font:inherit;font-size:12px;padding:3px 8px;background:transparent;color:var(--text);border:1px solid var(--border);cursor:pointer}
-.cx-chip.on{border-color:var(--accent);color:var(--accent)}
 .cx-cols{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
 .cx-cols input,.cx-cols select{width:100%;box-sizing:border-box}
 .cx-icon-picker{display:flex;flex-direction:column;gap:5px}
@@ -605,14 +645,14 @@ button.geo-chip:hover{border-color:var(--accent)}
 .cx-status{margin:0}
 .cx-layout{display:grid;grid-template-columns:minmax(230px,300px) minmax(0,1fr);gap:12px;align-items:start;margin-top:12px}
 .cx-nav{display:flex;flex-direction:column;gap:6px;position:sticky;top:8px}
-.cx-nitem{display:flex;align-items:center;gap:10px;width:100%;padding:10px 12px;background:var(--card);border:1px solid var(--card-border);color:var(--text);font:inherit;text-align:left;cursor:pointer}
-.cx-nitem:hover{border-color:var(--muted)}
-.cx-nitem.on{border-color:var(--accent);background:#35c7c714}
+.cx-nitem{border-radius:var(--radius);display:flex;align-items:center;gap:10px;width:100%;padding:10px 12px;background:var(--card);border:1px solid var(--card-border);color:var(--text);font:inherit;text-align:left;cursor:pointer}
+.cx-nitem:hover{background:var(--hover);border-color:var(--control-hover)}
+.cx-nitem.on{border-color:var(--accent);background:var(--accent-bg)}
 .cx-ntext{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:2px}
 .cx-btitle{font-weight:600}
 .cx-bsum{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted);font-size:12px}
 .cx-bchg{flex:0 0 auto;color:#e0b060;font-size:12px}
-.cx-pane{min-width:0;background:var(--card);border:1px solid var(--card-border);padding:14px 16px}
+.cx-pane{border-radius:8px;min-width:0;background:var(--card);border:1px solid var(--card-border);padding:14px 16px}
 .cx-panel h2{margin:0 0 8px}
 .cx-panel[hidden]{display:none}
 @media (max-width:760px){.cx-layout{grid-template-columns:1fr}.cx-nav{position:static}}
@@ -648,10 +688,6 @@ button.geo-chip:hover{border-color:var(--accent)}
 .fm-crumb{color:var(--accent);padding:0 2px}
 .fm-bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid var(--hairline)}
 .fm-btn{font-size:13px;min-height:36px;padding:6px 12px}
-.fm-primary{background:var(--accent);color:#0d2021;border-color:var(--accent);font-weight:600}
-.fm-primary:hover{background:#82e3e0;border-color:#82e3e0}
-.fm-btn.danger{color:var(--error);border-color:#5a3330}
-.fm-btn:disabled{opacity:.45;cursor:default}
 .fm-controls{display:flex;flex-direction:column;gap:8px;padding:10px 12px 6px;border-top:1px solid var(--hairline)}
 .fm-view-opts{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px}
 .fm-sort{min-height:36px;padding-block:5px}
@@ -784,9 +820,6 @@ label.node-select{display:inline-flex;min-width:0;max-width:100%;align-items:cen
 .device-group{display:flex;flex-direction:column;gap:10px}
 .device-label{font-size:13px;color:var(--muted)}
 .device-chips{display:flex;flex-wrap:wrap;gap:8px}
-.device-chip{border:1px solid var(--card-border);background:transparent;color:var(--text);border-radius:0;padding:8px 14px;min-height:40px;font:inherit;font-size:13px;cursor:pointer}
-.device-chip:hover{border-color:var(--accent)}
-.device-chip.on{border-color:var(--accent);background:rgba(53,199,199,.14);color:var(--accent)}
 .device-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
 .device-field{display:flex;flex-direction:column;gap:6px}
 @media (max-width:620px){.device-grid{grid-template-columns:minmax(0,1fr)}}
@@ -883,8 +916,12 @@ label.node-select{display:inline-flex;min-width:0;max-width:100%;align-items:cen
   .config-backup-filters .config-backup-date{flex-basis:160px}
   .config-fs-sec{width:100%}
   .config-fs-sec select{flex:1;max-width:none}
-  .cx-topbar{gap:8px}
-  .cx-topbar .submit:last-child{width:100%}
+  .cx-topbar .xk-grow{display:none}
+  .cx-topbar .cx-status{flex-basis:100%}
+  .cx-topbar .submit{flex:1 1 auto}
+  .cx-topbar .submit:last-child{flex-basis:100%}
+  .config-mode-bar .xk-mode{width:100%}
+  .config-mode-bar .xk-mode button{flex:1 1 0}
   .cx-check-row{min-height:44px}
   .cx-svc-row{min-height:52px}
   button.submit,a.submit,button.small,.theme-btn,nav a,input[type=text],input[type=password],input[type=number],input[type=url],input[type=search]{min-height:44px}
@@ -893,6 +930,7 @@ label.node-select{display:inline-flex;min-width:0;max-width:100%;align-items:cen
 }
 @media (max-width:660px),(pointer:coarse){
   .help-q{width:36px;height:36px}
+  #mainNav a,.xk-gtab,.xk-mode button,.device-chip,.cx-chip,.log-auto,.switch-row,.component-table button.submit{min-height:44px}
   select,.fm-sort,.fm-find input,.config-backup-filters input,.config-backup-filters .theme-btn{min-height:44px}
 }
 @media (pointer:coarse){
