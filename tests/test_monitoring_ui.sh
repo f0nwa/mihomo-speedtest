@@ -21,6 +21,9 @@ grep -q '/api/v1/monitoring/control' "$JS" || fail "нет управления 
 grep -q '/api/v1/monitoring/status' "$ROOT/web/stats_app_stats.js" || fail "в Статистике нет полосы состояния мониторинга"
 grep -q '/monitoring?node=' "$ROOT/web/stats_app_stats.js" || fail "в Статистике нет перехода к ноде в мониторинге"
 grep -q "goPath('/stats')" "$JS" || fail "в Мониторинге нет возврата в Статистику"
+grep -q "xk-mode node-tabs" "$JS" || fail "вкладки Мониторинга должны использовать стиль .xk-mode.node-tabs"
+! grep -q "el('button', 'primary'" "$JS" || fail "вместо primary использовать submit"
+! grep -q "el('button', 'secondary'" "$JS" || fail "вместо secondary использовать theme-btn или small"
 
 command -v node >/dev/null 2>&1 || { echo "SKIP test_monitoring_ui (node): нет node"; echo "OK test_monitoring_ui"; exit 0; }
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
