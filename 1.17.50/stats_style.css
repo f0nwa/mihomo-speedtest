@@ -1024,7 +1024,11 @@ button.small.cx-svc-back,.cx-svc-back{display:none;margin-bottom:12px}
 .mon-title-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .mon-title-row h2{margin:0}
 .mon-actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
-.mon-tabs{margin-top:12px}
+.mon-actions button.submit,.mon-switch-dialog button.submit{margin-top:0}
+.mon-tabs{margin-top:14px}
+button.small.mon-btn-active{background:var(--accent);color:var(--accent-ink,#0b1318);border-color:var(--accent);font-weight:600}
+.mon-nodes-table .sort-btn{background:none;border:0;color:inherit;font:inherit;font-weight:inherit;padding:0;cursor:pointer;display:inline-flex;align-items:center;gap:4px}
+.mon-nodes-table .sort-btn:hover{color:var(--fg)}
 .mon-pill{display:inline-flex;align-items:center;padding:2px 9px;border-radius:999px;font-size:12px;font-weight:600;border:1px solid var(--line);white-space:nowrap}
 .mon-pill-ok{background:rgba(45,212,191,.14);color:var(--accent,#2dd4bf);border-color:rgba(45,212,191,.35)}
 .mon-pill-warn{background:rgba(251,191,36,.14);color:#fbbf24;border-color:rgba(251,191,36,.35)}
