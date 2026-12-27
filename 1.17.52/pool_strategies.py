@@ -13,12 +13,30 @@
 """
 
 from dataclasses import dataclass
+import os
 from typing import Dict, List, Optional, Sequence
 
 from monitoring.quality import NodeMetrics, RatingWeights, compute_node_rating
 
 
 STRATEGIES = ("speed", "stability_threshold", "balanced", "custom_weights")
+DEFAULT_STRATEGY = "speed"
+
+
+def load_selected_strategy(env_path: str) -> str:
+    """Читает MONITORING_POOL_STRATEGY из monitoring.env (по умолчанию `speed`)."""
+    val = DEFAULT_STRATEGY
+    try:
+        with open(env_path, "r", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                s = line.strip()
+                if s.startswith("MONITORING_POOL_STRATEGY="):
+                    cand = s.split("=", 1)[1].strip().strip("'\"")
+                    if cand in STRATEGIES:
+                        val = cand
+    except OSError:
+        pass
+    return val
 
 
 @dataclass(frozen=True)

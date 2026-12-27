@@ -1477,6 +1477,10 @@ def make_handler(docroot, state_dir=None, runtime_dir=None, app_dir=None):
                 self._send_json(200, monitoring_api.read_subscriptions(data_dir=paths["data_dir"]))
                 return
 
+            if sub == "pool-strategy":
+                self._send_json(200, monitoring_api.read_pool_strategy(env_path=paths["env_path"]))
+                return
+
             if sub == "history":
                 query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
                 sid_raw = (query.get("series_id") or [""])[0]
