@@ -282,36 +282,31 @@ export function renderMonitoring() {
 
     var actions = el('div', 'mon-actions');
     if (!st || !st.running) {
-      var startBtn = el('button', 'primary', busyAction ? 'Запускаю…' : 'Включить мониторинг');
+      var startBtn = el('button', 'submit', busyAction ? 'Запускаю…' : 'Включить мониторинг');
       startBtn.type = 'button';
       startBtn.disabled = busyAction;
       startBtn.addEventListener('click', function () { postControl('start'); });
       actions.appendChild(startBtn);
     } else {
-      var pauseBtn = el('button', 'secondary', st.paused ? 'Продолжить' : 'Пауза');
+      var pauseBtn = el('button', 'theme-btn', st.paused ? 'Продолжить' : 'Пауза');
       pauseBtn.type = 'button';
       pauseBtn.disabled = busyAction;
       pauseBtn.addEventListener('click', function () { postControl(st.paused ? 'resume' : 'pause'); });
       actions.appendChild(pauseBtn);
 
-      var restartBtn = el('button', 'secondary', 'Перезапустить');
+      var restartBtn = el('button', 'theme-btn', 'Перезапустить');
       restartBtn.type = 'button';
       restartBtn.disabled = busyAction;
       restartBtn.addEventListener('click', function () { postControl('restart'); });
       actions.appendChild(restartBtn);
 
-      var stopBtn = el('button', 'danger', 'Остановить');
+      var stopBtn = el('button', 'theme-btn danger', 'Остановить');
       stopBtn.type = 'button';
       stopBtn.disabled = busyAction;
       stopBtn.addEventListener('click', function () { postControl('stop'); });
       actions.appendChild(stopBtn);
     }
-    var statsBtn = el('button', 'secondary', '← Статистика');
-    statsBtn.type = 'button';
-    statsBtn.addEventListener('click', function () { goPath('/stats'); });
-    actions.appendChild(statsBtn);
-
-    var diagBtn = el('button', 'secondary', 'Ручная диагностика');
+    var diagBtn = el('button', 'theme-btn', 'Ручная диагностика');
     diagBtn.type = 'button';
     diagBtn.addEventListener('click', function () { goPath('/diag'); });
     actions.appendChild(diagBtn);
@@ -319,8 +314,8 @@ export function renderMonitoring() {
     top.appendChild(actions);
     head.appendChild(top);
 
-    // Подвкладки раздела
-    var tabs = el('div', 'node-tabs mon-tabs');
+    // Подвкладки раздела (сегментный стиль .xk-mode node-tabs, как в «Статистике»)
+    var tabs = el('div', 'xk-mode node-tabs mon-tabs');
     tabs.setAttribute('role', 'tablist');
     [
       ['overview', 'Обзор'],
@@ -329,7 +324,7 @@ export function renderMonitoring() {
       ['incidents', 'Инциденты (' + incidentsData.length + ')'],
       ['logs', 'Журнал']
     ].forEach(function (item) {
-      var b = el('button', 'node-tab' + (viewState.tab === item[0] ? ' active' : ''), item[1]);
+      var b = el('button', viewState.tab === item[0] ? 'active' : '', item[1]);
       b.type = 'button';
       b.setAttribute('role', 'tab');
       b.setAttribute('aria-selected', viewState.tab === item[0] ? 'true' : 'false');
@@ -392,7 +387,7 @@ export function renderMonitoring() {
         var row = el('div', 'mon-prob-row');
         row.appendChild(el('span', 'node-name', n.node_name));
         row.appendChild(el('small', 'node-provider', n.provider_name + (n.node_type ? ' · ' + n.node_type : '')));
-        var btn = el('button', 'small secondary', 'График');
+        var btn = el('button', 'small', 'График');
         btn.type = 'button';
         btn.addEventListener('click', function () {
           viewState.tab = 'nodes';
@@ -420,7 +415,7 @@ export function renderMonitoring() {
 
     var periods = el('div', 'mon-periods');
     ['1h', '6h', '24h', '7d', '30d', '90d'].forEach(function (per) {
-      var b = el('button', 'small ' + (viewState.selectedPeriod === per ? 'primary' : 'secondary'), per);
+      var b = el('button', 'small' + (viewState.selectedPeriod === per ? ' mon-btn-active' : ''), per);
       b.type = 'button';
       b.addEventListener('click', function () {
         viewState.selectedPeriod = per;
@@ -428,7 +423,7 @@ export function renderMonitoring() {
       });
       periods.appendChild(b);
     });
-    var closeBtn = el('button', 'small secondary', 'Закрыть');
+    var closeBtn = el('button', 'small', 'Закрыть');
     closeBtn.type = 'button';
     closeBtn.addEventListener('click', function () {
       viewState.selectedNodeId = null;
@@ -503,7 +498,7 @@ export function renderMonitoring() {
 
     var statusBtns = el('div', 'mon-status-btns');
     [['all', 'Все'], ['ok', 'Доступны'], ['fail', 'Сбой'], ['unknown', 'Нет данных']].forEach(function (item) {
-      var b = el('button', 'small ' + (viewState.status === item[0] ? 'primary' : 'secondary'), item[1]);
+      var b = el('button', 'small' + (viewState.status === item[0] ? ' mon-btn-active' : ''), item[1]);
       b.type = 'button';
       b.addEventListener('click', function () {
         viewState.status = item[0];
@@ -573,7 +568,7 @@ export function renderMonitoring() {
         tr.appendChild(tdSt);
         tr.appendChild(el('td', 'col-num', (typeof n.last_delay_ms === 'number' && n.last_delay_ms > 0) ? String(n.last_delay_ms) : '-'));
         var tdAct = el('td');
-        var gBtn = el('button', 'small secondary', viewState.selectedNodeId === n.series_id ? 'Открыт' : 'График');
+        var gBtn = el('button', 'small' + (viewState.selectedNodeId === n.series_id ? ' mon-btn-active' : ''), viewState.selectedNodeId === n.series_id ? 'Открыт' : 'График');
         gBtn.type = 'button';
         gBtn.addEventListener('click', function () {
           viewState.selectedNodeId = (viewState.selectedNodeId === n.series_id) ? null : n.series_id;
@@ -619,10 +614,10 @@ export function renderMonitoring() {
     dlg.appendChild(selDur);
 
     var btns = el('div', 'mon-actions');
-    var cancelBtn = el('button', 'secondary', 'Отмена');
+    var cancelBtn = el('button', 'theme-btn', 'Отмена');
     cancelBtn.type = 'button';
     cancelBtn.addEventListener('click', function () { dlg.close(); dlg.remove(); });
-    var okBtn = el('button', 'primary', 'Подтвердить переключение');
+    var okBtn = el('button', 'submit', 'Подтвердить переключение');
     okBtn.type = 'button';
     okBtn.addEventListener('click', function () {
       okBtn.disabled = true;
@@ -663,7 +658,7 @@ export function renderMonitoring() {
         var row = el('div', 'mon-prob-row');
         row.appendChild(el('span', null, 'Временный маршрут ' + sw.group + ': ' + sw.previous_now + ' -> ' + sw.target_node +
           (sw.state === 'conflict' ? (' (конфликт: ' + (sw.conflict_reason || '') + ')') : '')));
-        var revBtn = el('button', 'small secondary', 'Вернуть ' + sw.previous_now);
+        var revBtn = el('button', 'small', 'Вернуть ' + sw.previous_now);
         revBtn.type = 'button';
         revBtn.addEventListener('click', function () {
           fetchJson('/api/v1/monitoring/revert', {
@@ -731,7 +726,7 @@ export function renderMonitoring() {
 
     var stBtns = el('div', 'mon-status-btns');
     [['all', 'Все'], ['active', 'Активные'], ['resolved', 'Закрытые']].forEach(function (item) {
-      var b = el('button', 'small ' + (viewState.incStatus === item[0] ? 'primary' : 'secondary'), item[1]);
+      var b = el('button', 'small' + (viewState.incStatus === item[0] ? ' mon-btn-active' : ''), item[1]);
       b.type = 'button';
       b.addEventListener('click', function () { viewState.incStatus = item[0]; draw(); });
       stBtns.appendChild(b);
@@ -782,7 +777,7 @@ export function renderMonitoring() {
     var c = card();
     var top = el('div', 'mon-head-row');
     top.appendChild(el('h3', null, 'Журнал воркера (' + logsData.length + ')'));
-    var refBtn = el('button', 'small secondary', 'Обновить');
+    var refBtn = el('button', 'small', 'Обновить');
     refBtn.type = 'button';
     refBtn.addEventListener('click', function () { loadAll(); });
     top.appendChild(refBtn);
