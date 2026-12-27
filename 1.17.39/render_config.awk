@@ -89,6 +89,7 @@ BEGIN {
       prov_url[nprov] = f[1]
       prov_ua[nprov] = f[2]
       prov_name[nprov] = f[3]
+      prov_prefix[nprov] = f[5]
       nprov++
     }
     close(providers_file)
@@ -167,6 +168,10 @@ BEGIN {
       printf "      x-device-os:\n        - \"%s\"\n", dev_os
       printf "      x-ver-os:\n        - \"%s\"\n", os_ver
       printf "      x-device-model:\n        - \"%s\"\n", dev_model
+    }
+    if (prov_prefix[i] != "") {
+      print "    override:"
+      printf "      additional-prefix: \"[%s] \"\n", prov_prefix[i]
     }
     print "    health-check: *gstatic-health-check"
   }
