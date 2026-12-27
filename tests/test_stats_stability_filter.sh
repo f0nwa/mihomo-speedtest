@@ -12,7 +12,7 @@ grep -q "function buildStabilityFilter(rows, onChange)" "$FILE" || fail "нет 
 grep -q "var stabilityFilter = { alive: true, down: true, other: true };" "$FILE" || fail "выбор фильтра должен храниться вне DOM и по умолчанию показывать всё"
 grep -q "buildStabilityFilter(rows, function (selection)" "$FILE" || fail "фильтр не подключён к карточке доступности"
 grep -q "Нет нод с выбранными фильтрами." "$FILE" || fail "нет подсказки для пустого результата"
-grep -q "label.stability-filter-item" "$CSS" || fail "нет стилей фильтра"
+grep -q "\.stability-filter-item\[aria-pressed=false\]" "$CSS" || fail "нет стилей фильтра"
 
 # Фильтр не должен ходить на сервер: внутри функции нет fetch.
 awk '/function buildStabilityFilter/{f=1} f&&/fetch/{bad=1} f&&/^}$/{exit} END{exit bad}' "$FILE" || fail "фильтр обращается к серверу"
@@ -55,21 +55,6 @@ fi
 grep -q "var stabilityQuery = '';" "$FILE" || fail "запрос поиска должен храниться вне DOM"
 grep -q "search.setAttribute('aria-label', 'Поиск ноды или провайдера')" "$FILE" || fail "у поля поиска нет aria-label"
 grep -q "\.stability-search" "$CSS" || fail "нет стилей поиска"
-if command -v node >/dev/null 2>&1; then
-  node -e '
-    var src = require("fs").readFileSync(process.argv[1], "utf8");
-    var a = src.indexOf("var STABILITY_GROUPS"), b = src.indexOf("function svgIcon(");
-    if (a < 0 || b < 0) { process.exit(2); }
-    var api = new Function(src.slice(a, b) + "; return { vis: stabilityRowVisible, f: stabilityFilter, set: function (q) { stabilityQuery = q; } };")();
-    var ok = api.vis("alive", "NL Amsterdam 01") === true;
-    api.set("  AMS ");
-    ok = ok && api.vis("alive", "NL Amsterdam 01") === true && api.vis("alive", "DE Frankfurt 03") === false && api.vis("down", null) === false;
-    api.f.alive = false;
-    ok = ok && api.vis("alive", "NL Amsterdam 01") === false;
-    process.exit(ok ? 0 : 1);
-  ' "$FILE" || fail "поиск по имени ноды работает неверно"
-fi
-
 if command -v node >/dev/null 2>&1; then
   node "$ROOT/tests/test_node_statistics.cjs"
 fi

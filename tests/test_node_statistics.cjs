@@ -41,8 +41,9 @@ console.log('test_node_statistics: OK (filters, pair identity, missing samples, 
 
 // Клавиатура, связи вкладок с панелями и восстановление после замера.
 let focused, active;
-c.el = function () {
+c.el = function (tag, className, textContent) {
   return {
+    tag, className, textContent, classList: {toggle() {}},
     attrs: {}, children: [], events: {},
     setAttribute(key, value) { this.attrs[key] = value; },
     appendChild(child) { this.children.push(child); },
@@ -81,3 +82,56 @@ for (const [key, target] of [['End', 'uptime'], ['ArrowRight', 'summary'], ['Arr
 views[2].tab.events.click();
 check(mount(), 'uptime');
 console.log('test_node_statistics: OK (вкладки, клавиатура и повторное открытие)');
+
+// Общая выборка, счётчики выключенных групп и восстановление формы.
+c.document = {createElementNS: (_, tag) => c.el(tag)};
+c.stabilityQuery = '';
+c.stabilityFilter.other = true;
+let selection;
+function filters() {
+  const {element, counter} = c.buildStabilityFilter(rows, result => { selection = result; });
+  const find = name => element.children.find(child => child.className === name);
+  const statuses = find('stability-filter-groups').children;
+  const extra = find('stability-extra');
+  return {
+    counter, extra, more: find('stability-more'),
+    search: find('stability-search').children.find(child => child.tag === 'input'),
+    alive: statuses.find(child => child.attrs['data-group'] === 'alive'),
+    reset: statuses.find(child => child.className === 'stability-reset'),
+    provider: extra.children[0], protocol: extra.children[1]
+  };
+}
+let f = filters();
+assert.equal(f.counter.textContent, '4 из 4');
+assert.ok(f.reset.hidden && f.extra.hidden);
+f.search.value = '  SHARed ';
+f.search.events.input();
+assert.equal(selection.length, 1);
+assert.equal(selection[0].name, 'shared');
+f.alive.events.click();
+assert.equal(selection.length, 0);
+assert.equal(f.alive.attrs['aria-pressed'], 'false');
+assert.equal(f.alive.children[0].textContent, '1');
+f.more.events.click();
+assert.equal(f.more.attrs['aria-expanded'], 'true');
+f.provider.value = 'B';
+f.provider.events.change();
+f.protocol.value = 'Hysteria2';
+f.protocol.events.change();
+f = filters();
+assert.equal(f.extra.hidden, false);
+assert.equal(f.more.children[1].textContent, 'Фильтры · 2');
+assert.equal(f.provider.value, 'B');
+assert.equal(f.alive.attrs['aria-pressed'], 'false');
+f.extra.events.keydown({key: 'Escape'});
+assert.ok(f.extra.hidden && !f.reset.hidden);
+assert.equal(focused, f.more);
+f.reset.events.click();
+assert.equal(focused, f.search);
+assert.equal(f.search.value, '');
+assert.equal(f.provider.value, '');
+assert.equal(f.protocol.value, '');
+assert.equal(f.alive.attrs['aria-pressed'], 'true');
+assert.equal(selection.length, 4);
+assert.ok(f.reset.hidden);
+console.log('test_node_statistics: OK (статусы, счётчики, раскрытие и сброс)');

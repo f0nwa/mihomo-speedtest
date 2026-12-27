@@ -196,19 +196,46 @@ td.col-num{font-family:var(--font-mono);font-size:12px}
 .status-pill.status-alive{background:var(--accent-bg);border-color:var(--accent-line);color:var(--accent)}
 .status-pill.status-down{background:var(--bad-bg);border-color:var(--bad-line);color:var(--error)}
 .status-pill.status-absent{background:var(--chip);border-color:var(--line);color:var(--muted)}
-.stability-filter{display:flex;flex-wrap:wrap;align-items:center;gap:12px;font-size:12.5px}
-.stability-statuses{display:flex;flex:1 1 100%;align-items:center;flex-wrap:wrap;gap:8px}
-.stability-filter-groups{display:flex;flex-wrap:wrap;gap:6px 16px}
-.stability-filter-count{margin:0 0 0 auto;font-size:12px;white-space:nowrap;font-variant-numeric:tabular-nums}
-.stability-filter-item .sw{width:7px;height:7px;border-radius:50%}
-.stability-search{position:relative;flex:0 1 280px;width:280px;max-width:100%}
-.stability-search input[type=text]{height:34px;padding:0 30px;font-size:13px}
-.stability-search input[type=text]:focus{outline:none;border-color:var(--accent)}
-.stability-search-icon{position:absolute;left:9px;top:10px;color:var(--muted);pointer-events:none}
-.stability-search-clear{position:absolute;right:2px;top:2px;width:30px;height:30px;padding:0;border:0;background:transparent;color:var(--muted);cursor:pointer;display:flex;align-items:center;justify-content:center}
+.node-heading{display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px}
+.stability-filter-count{font-size:13px;white-space:nowrap;color:var(--muted);font-variant-numeric:tabular-nums}
+.stability-filter{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:12px}
+.stability-filter-groups{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.stability-filter-item,.stability-more,.stability-reset{
+  display:inline-flex;align-items:center;justify-content:center;gap:8px;
+  min-height:38px;padding:0 11px;border:1px solid var(--line);border-radius:var(--radius);
+  font:500 13px/1.3 var(--font-sans);color:var(--text);background:var(--control);cursor:pointer;
+}
+.stability-filter-item{--indicator:var(--muted)}
+.stability-filter-item[data-group=alive]{--indicator:var(--accent)}
+.stability-filter-item[data-group=down]{--indicator:var(--error)}
+.stability-filter-item::before{content:"";width:8px;height:8px;border-radius:50%;background:var(--indicator)}
+.stability-filter-item b{color:var(--indicator);font-size:13px;font-weight:600;font-variant-numeric:tabular-nums}
+.stability-filter-item[aria-pressed=false]{--indicator:var(--muted);background:transparent;color:var(--muted);border-style:dashed}
+.stability-filter-item[aria-pressed=false]::before{background:transparent;box-shadow:inset 0 0 0 1px currentColor}
+.stability-more{background:var(--hover)}
+.stability-more[aria-expanded=true],.stability-more.changed{border-color:var(--accent-line);background:var(--accent-bg);color:var(--accent)}
+.stability-filter-item:hover,.stability-more:hover{background:var(--hover);border-color:var(--control-hover)}
+.stability-reset{background:none;border-color:transparent;color:var(--accent);margin-left:auto;padding:0 4px}
+.stability-reset:hover{color:var(--accent-hover);text-decoration:underline}
+.stability-extra{grid-column:1/-1;display:grid;grid-template-columns:repeat(2,minmax(0,320px));gap:12px}
+.stability-extra select{width:100%;font-size:14px}
+.stability-search{position:relative;min-width:0}
+.stability-search input[type=text]{padding-inline:36px}
+.stability-search-icon,.stability-search-clear,.stability-search-hint{position:absolute;top:50%;transform:translateY(-50%);color:var(--muted)}
+.stability-search-icon{left:12px;pointer-events:none}
+.stability-search-hint{left:36px;right:8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none}
+.stability-search input:not(:placeholder-shown)+.stability-search-hint{display:none}
+.stability-search input::placeholder{color:transparent}
+.stability-search-clear{right:2px;width:34px;height:34px;padding:0;border:0;background:transparent;cursor:pointer;display:flex;align-items:center;justify-content:center}
 .stability-search-clear:hover{color:var(--text)}
-.stability-search-clear:focus-visible,.stability-search input[type=text]:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
-label.stability-filter-item{display:inline-flex;align-items:center;gap:6px;margin:0;font-size:12.5px;color:var(--text);cursor:pointer}
+.stability-search-clear:focus-visible{outline-offset:-2px}
+@media(max-width:1000px){
+  .stability-filter{grid-template-columns:minmax(0,1fr) auto}
+  .stability-filter-groups{grid-column:1/-1;grid-row:2}
+}
+@media(max-width:660px),(pointer:coarse){
+  .stability-filter button,.stability-search input[type=text]{min-height:44px}
+}
 
 /* Раздел "Настройки" (шаг 4, /api/settings): подсветка поля с ошибкой,
    пришедшей из errors в ответе POST. */
@@ -824,7 +851,6 @@ label.node-select{display:inline-flex;min-width:0;max-width:100%;align-items:cen
 .node-stats>.hint,.node-stats>.stability-filter,.node-panel{grid-column:1/-1;min-width:0}
 .node-panel{border-top:1px solid var(--border);padding-top:16px}
 .node-panel>.hint{margin:0;overflow-wrap:anywhere}
-.stability-search input::placeholder{color:var(--muted)}
 .node-breakdown-bar{display:flex;align-items:center;gap:12px;margin-bottom:10px}
 .node-summary-table td:first-child{font-weight:600}
 @media(max-width:660px){
@@ -833,15 +859,26 @@ label.node-select{display:inline-flex;min-width:0;max-width:100%;align-items:cen
   .node-tabs button{padding-inline:6px}
   .uptime-axis span:nth-child(2){display:none}
   .node-chart-readout{min-height:2.9em}
-  .stability-filter{gap:8px}
-  .stability-search{flex-basis:100%}
-  .stability-search input[type=text]{min-height:44px;font-size:16px}
-  .stability-search-icon{top:15px}
-  .stability-search-clear{top:7px}
-  .stability-statuses{display:contents}
-  .stability-filter-groups{order:1;flex-basis:100%}
+  .node-heading{justify-content:space-between}
+  .stability-filter,.stability-extra{gap:8px}
+  .stability-search input[type=text]{font-size:16px;padding-inline:30px 34px}
+  .stability-search input::placeholder{color:var(--muted)}
+  .stability-search-hint{display:none}
+  .stability-search-icon{left:9px}
+  .stability-filter-groups{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+  .stability-filter-item{display:grid;grid-template-columns:auto auto;padding:5px 2px;gap:3px 5px;font-size:12px;overflow-wrap:anywhere}
+  .stability-filter-item b,.stability-reset{grid-column:1/-1}
+  .stability-extra{grid-template-columns:minmax(0,1fr)}
+  .stability-extra select{font-size:16px}
   label.node-select{flex:1 1 100%;display:grid;grid-template-columns:74px minmax(0,1fr)}
   .node-select select{width:100%;max-width:none}
+}
+
+@media(max-width:420px){
+  .stability-filter-item{display:flex;flex-direction:column;gap:3px;padding-block:7px}
+  .stability-filter-item::before{display:none}
+  .stability-filter-item[aria-pressed=false]{text-decoration:line-through}
+  .stability-more{padding-inline:9px}
 }
 
 /* Constructor «Прокси»: provider of own nodes (labels in statistics). */
