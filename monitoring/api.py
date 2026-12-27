@@ -333,6 +333,17 @@ def read_incidents(*, data_dir: str) -> Dict[str, Any]:
     }
 
 
+def read_services(*, data_dir: str) -> Dict[str, Any]:
+    """Читает историю сервисов по адресам (компоновка B) без обращения к Mihomo."""
+    raw = _read_json_file(os.path.join(data_dir, "services_state.json"))
+    groups = raw if isinstance(raw, list) else []
+    return {
+        "api_version": API_VERSION,
+        "count": len(groups),
+        "groups": groups,
+    }
+
+
 def control_worker(
     action: str,
     *,

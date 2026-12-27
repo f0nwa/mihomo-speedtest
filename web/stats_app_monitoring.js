@@ -210,7 +210,7 @@ function parseUrlIntent() {
     var params = new URLSearchParams(location.search || '');
     var tab = params.get('tab');
     var node = params.get('node');
-    if (tab && (tab === 'overview' || tab === 'nodes' || tab === 'incidents' || tab === 'logs')) {
+    if (tab && (tab === 'overview' || tab === 'nodes' || tab === 'services' || tab === 'incidents' || tab === 'logs')) {
       viewState.tab = tab;
     }
     if (node) {
@@ -238,6 +238,7 @@ export function renderMonitoring() {
 
   var statusData = null;
   var nodesData = [];
+  var servicesData = [];
   var incidentsData = [];
   var logsData = [];
   var busyAction = false;
@@ -323,6 +324,7 @@ export function renderMonitoring() {
     [
       ['overview', 'Обзор'],
       ['nodes', 'Ноды (' + nodesData.length + ')'],
+      ['services', 'Сервисы (' + servicesData.length + ')'],
       ['incidents', 'Инциденты (' + incidentsData.length + ')'],
       ['logs', 'Журнал']
     ].forEach(function (item) {
@@ -588,6 +590,47 @@ export function renderMonitoring() {
     return wrap;
   }
 
+  function renderServices() {
+    var c = card();
+    c.appendChild(el('h3', null, 'Сервисы по адресам (' + servicesData.length + ')'));
+    if (!servicesData.length) {
+      c.appendChild(el('p', 'hint', 'Данных активных проверок сервисов пока нет. Для ручной проверки откройте «Ручную диагностику» (/diag).'));
+      return c;
+    }
+    var stMeta = {
+      ok: ['Доступна', 'mon-pill-ok'],
+      partial: ['Частично доступна', 'mon-pill-warn'],
+      partial_unknown: ['Неполные данные', 'mon-pill-warn'],
+      fail: ['Недоступна', 'mon-pill-err'],
+      unknown: ['Нет данных', 'mon-pill-muted']
+    };
+    var list = el('div', 'mon-prob-list');
+    servicesData.forEach(function (grp) {
+      var details = el('details', 'mon-svc-group');
+      details.open = grp.status !== 'ok';
+      var sum = el('summary', 'mon-prob-row');
+      var m = stMeta[grp.status] || stMeta.unknown;
+      var left = el('div', 'mon-title-row');
+      left.appendChild(el('strong', null, grp.group));
+      left.appendChild(el('span', 'mon-pill ' + m[1], m[0]));
+      left.appendChild(el('small', 'hint', 'режим: ' + (grp.mode || 'inherit')));
+      sum.appendChild(left);
+      details.appendChild(sum);
+
+      (grp.targets || []).forEach(function (t) {
+        var row = el('div', 'mon-svc-target');
+        var tm = stMeta[t.status] || stMeta.unknown;
+        row.appendChild(el('span', 'node-name', t.label || t.url));
+        row.appendChild(el('span', 'mon-pill ' + tm[1], tm[0]));
+        row.appendChild(el('span', 'hint', (typeof t.delay_ms === 'number' && t.delay_ms > 0) ? (t.delay_ms + ' мс') : '-'));
+        details.appendChild(row);
+      });
+      list.appendChild(details);
+    });
+    c.appendChild(list);
+    return c;
+  }
+
   function renderIncidents() {
     var c = card();
     var controls = el('div', 'mon-controls');
@@ -678,6 +721,7 @@ export function renderMonitoring() {
     while (root.firstChild) { root.removeChild(root.firstChild); }
     root.appendChild(renderHeader(statusData));
     if (viewState.tab === 'nodes') { root.appendChild(renderNodes()); }
+    else if (viewState.tab === 'services') { root.appendChild(renderServices()); }
     else if (viewState.tab === 'incidents') { root.appendChild(renderIncidents()); }
     else if (viewState.tab === 'logs') { root.appendChild(renderLogs()); }
     else { root.appendChild(renderOverview(statusData)); }
@@ -699,14 +743,16 @@ export function renderMonitoring() {
     Promise.all([
       fetchJson('/api/v1/monitoring/status'),
       fetchJson('/api/v1/monitoring/nodes')['catch'](function () { return { nodes: [] }; }),
+      fetchJson('/api/v1/monitoring/services')['catch'](function () { return { groups: [] }; }),
       fetchJson('/api/v1/monitoring/incidents')['catch'](function () { return { incidents: [] }; }),
       fetchJson('/api/v1/monitoring/logs')['catch'](function () { return { logs: [] }; })
     ]).then(function (res) {
       if (!alive()) { return; }
       statusData = res[0];
       nodesData = (res[1] && res[1].nodes) || [];
-      incidentsData = (res[2] && res[2].incidents) || [];
-      logsData = (res[3] && res[3].logs) || [];
+      servicesData = (res[2] && res[2].groups) || [];
+      incidentsData = (res[3] && res[3].incidents) || [];
+      logsData = (res[4] && res[4].logs) || [];
       draw();
       schedulePoll();
     })['catch'](function (err) {

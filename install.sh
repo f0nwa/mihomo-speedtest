@@ -1588,7 +1588,7 @@ install_files() {
   fi
   if [ -f "$SELFDIR/worker.py" ] || [ -f "$SELFDIR/monitoring/worker.py" ]; then
     mkdir -p "$DIR/monitoring" 2>/dev/null || return 1
-    for mon_f in __init__.py passive_parser.py intervals.py storage.py retention.py mihomo_client.py worker.py api.py coordinator.py scheduler.py incidents.py; do
+    for mon_f in __init__.py passive_parser.py intervals.py storage.py retention.py mihomo_client.py worker.py api.py coordinator.py scheduler.py incidents.py services.py; do
       if [ -f "$SELFDIR/monitoring/$mon_f" ]; then
         atomic_install "$SELFDIR/monitoring/$mon_f" "$DIR/monitoring/$mon_f" || return 1
       elif [ -f "$SELFDIR/$mon_f" ]; then
