@@ -18,6 +18,9 @@ grep -q 'stats_app_monitoring.js' "$ROOT/uninstall.sh" || fail "stats_app_monito
 grep -q '/api/v1/monitoring/status' "$JS" || fail "нет чтения /api/v1/monitoring/status"
 grep -q '/api/v1/monitoring/history' "$JS" || fail "нет чтения /api/v1/monitoring/history"
 grep -q '/api/v1/monitoring/control' "$JS" || fail "нет управления /api/v1/monitoring/control"
+grep -q '/api/v1/monitoring/status' "$ROOT/web/stats_app_stats.js" || fail "в Статистике нет полосы состояния мониторинга"
+grep -q '/monitoring?node=' "$ROOT/web/stats_app_stats.js" || fail "в Статистике нет перехода к ноде в мониторинге"
+grep -q "goPath('/stats')" "$JS" || fail "в Мониторинге нет возврата в Статистику"
 
 command -v node >/dev/null 2>&1 || { echo "SKIP test_monitoring_ui (node): нет node"; echo "OK test_monitoring_ui"; exit 0; }
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
