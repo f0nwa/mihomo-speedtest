@@ -1018,3 +1018,37 @@ button.small.cx-svc-back,.cx-svc-back{display:none;margin-bottom:12px}
 @media (pointer:coarse){
   button.submit,a.submit,button.small,.theme-btn,nav a,.cx-svc-row,.cx-check-row,.xk-sec,.xk-gtab,.fm-btn{min-height:44px}
 }
+
+/* ----- Раздел «Мониторинг» (/monitoring) и полоса состояния в /stats ----- */
+.mon-head-row{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.mon-title-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.mon-title-row h2{margin:0}
+.mon-actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.mon-tabs{margin-top:12px}
+.mon-pill{display:inline-flex;align-items:center;padding:2px 9px;border-radius:999px;font-size:12px;font-weight:600;border:1px solid var(--line);white-space:nowrap}
+.mon-pill-ok{background:rgba(45,212,191,.14);color:var(--accent,#2dd4bf);border-color:rgba(45,212,191,.35)}
+.mon-pill-warn{background:rgba(251,191,36,.14);color:#fbbf24;border-color:rgba(251,191,36,.35)}
+.mon-pill-err{background:rgba(248,113,113,.14);color:#f87171;border-color:rgba(248,113,113,.35)}
+.mon-pill-info{background:rgba(96,165,250,.14);color:#60a5fa;border-color:rgba(96,165,250,.35)}
+.mon-pill-muted{background:rgba(148,163,184,.12);color:var(--muted,#8e969e);border-color:var(--line)}
+.mon-kpi-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(170px,100%),1fr));gap:10px;margin-bottom:14px}
+.mon-prob-list{display:flex;flex-direction:column;gap:8px;margin:8px 0}
+.mon-prob-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;flex-wrap:wrap}
+.mon-controls{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px}
+.mon-search{flex:1 1 220px;min-width:0}
+.mon-select{flex:0 1 200px}
+.mon-status-btns{display:flex;gap:6px;flex-wrap:wrap}
+.mon-detail-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:10px}
+.mon-detail-head h3{margin:0}
+.mon-periods{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.mon-chart-box{min-height:130px}
+.mon-chart-svg{width:100%;max-width:100%;height:auto;display:block}
+.mon-log-box{margin:10px 0 0;padding:10px 12px;border-radius:8px;border:1px solid var(--line);background:var(--bg,#0e151b);font-family:var(--mono,ui-monospace,monospace);font-size:12px;line-height:1.45;max-height:360px;overflow:auto;white-space:pre-wrap;word-break:break-word}
+.mon-stats-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:12px;padding:10px 14px}
+.mon-stats-bar-left{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.mon-node-link{margin-left:6px;font-size:12px;color:var(--accent,#2dd4bf);text-decoration:none}
+.mon-node-link:hover{text-decoration:underline}
+@media (max-width:660px){
+  .mon-actions button,.mon-periods button,.mon-status-btns button{min-height:44px}
+  .mon-search,.mon-select{flex:1 1 100%}
+}

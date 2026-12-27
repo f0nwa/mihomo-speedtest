@@ -1,0 +1,64 @@
+#!/bin/sh
+# Тесты UI раздела «Мониторинг» (web/stats_app_monitoring.js):
+# подключение маршрута /monitoring, сохранение /diag и чистые функции.
+set -eu
+ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+fail() { echo "FAIL: $*" >&2; exit 1; }
+JS=$ROOT/web/stats_app_monitoring.js
+[ -f "$JS" ] || fail "нет web/stats_app_monitoring.js"
+
+grep -q '<a href="/monitoring" data-link>Мониторинг</a>' "$ROOT/web/stats_index.html" || fail "нет вкладки Мониторинг в меню"
+grep -q '<a href="/diag" data-link>Диагностика</a>' "$ROOT/web/stats_index.html" || fail "вкладка Диагностика должна быть сохранена"
+grep -q "path === '/monitoring'" "$ROOT/web/stats_app.js" || fail "нет ветки /monitoring в render()"
+grep -q "stopMonitoringPolling()" "$ROOT/web/stats_app.js" || fail "render() не останавливает опрос мониторинга"
+grep -q '"app-monitoring.js": "stats_app_monitoring.js"' "$ROOT/web/stats_httpd.py" || fail "app-monitoring.js не раздаётся"
+grep -q 'stats_app_monitoring.js' "$ROOT/install.sh" || fail "stats_app_monitoring.js нет в install.sh"
+grep -q 'stats_app_monitoring.js' "$ROOT/release/components.txt" || fail "stats_app_monitoring.js нет в components.txt"
+grep -q 'stats_app_monitoring.js' "$ROOT/uninstall.sh" || fail "stats_app_monitoring.js нет в uninstall.sh"
+grep -q '/api/v1/monitoring/status' "$JS" || fail "нет чтения /api/v1/monitoring/status"
+grep -q '/api/v1/monitoring/history' "$JS" || fail "нет чтения /api/v1/monitoring/history"
+grep -q '/api/v1/monitoring/control' "$JS" || fail "нет управления /api/v1/monitoring/control"
+
+command -v node >/dev/null 2>&1 || { echo "SKIP test_monitoring_ui (node): нет node"; echo "OK test_monitoring_ui"; exit 0; }
+T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+cp "$JS" "$T/mon.mjs"
+printf '%s\n' "export var app = null; export function el() {} export function card() {} export function clearApp() {}" \
+  "export function fetchJson() {} export function viewGuard() { return function () { return true; }; }" \
+  "export function showError() {}" > "$T/app-core.js"
+node --check "$T/mon.mjs" || fail "синтаксис stats_app_monitoring.js"
+node --input-type=module - "$T/mon.mjs" <<'JS'
+import { pathToFileURL } from 'node:url';
+const M = await import(pathToFileURL(process.argv[2]).href);
+let failed = 0;
+function eq(a, b, what) {
+  const A = JSON.stringify(a), B = JSON.stringify(b);
+  if (A !== B) { console.error('FAIL: ' + what + '\n  ожидалось ' + B + '\n  получено  ' + A); failed = 1; }
+}
+
+// Различение состояний: выключен, ожидание первого снимка, пауза, ошибка, устарело, работает
+eq(M.describeState({ running: false, state: 'stopped' }).code, 'stopped', 'stopped');
+eq(M.describeState({ running: true, state: 'waiting_first_snapshot', last_success_ts: null }).code, 'waiting', 'waiting_first_snapshot');
+eq(M.describeState({ running: true, paused: true, state: 'paused' }).code, 'paused', 'paused');
+eq(M.describeState({ running: true, state: 'error', api_available: false, last_error: 'timeout' }).code, 'error', 'error');
+eq(M.describeState({ running: true, state: 'stale', stale: true, last_success_ts: 100 }).code, 'stale', 'stale');
+eq(M.describeState({ running: true, state: 'ok', stale: false, last_success_ts: 100 }).code, 'ok', 'ok');
+
+const nodes = [
+  { series_id: 1, node_name: 'DE-01', provider_name: 'sub_a', node_type: 'Vless', last_ok: true, last_delay_ms: 80, quality: 'verified' },
+  { series_id: 2, node_name: 'NL-02', provider_name: 'sub_b', node_type: 'Trojan', last_ok: false, last_delay_ms: 0, quality: 'verified' },
+  { series_id: 3, node_name: 'FI-03', provider_name: 'sub_a', node_type: 'Vless', last_ok: true, last_delay_ms: 60, quality: 'unknown' }
+];
+eq(M.filterMonitoringNodes(nodes, { status: 'fail' }).map(n => n.node_name), ['NL-02'], 'filter fail');
+eq(M.filterMonitoringNodes(nodes, { status: 'unknown' }).map(n => n.node_name), ['FI-03'], 'filter unknown quality');
+eq(M.filterMonitoringNodes(nodes, { provider: 'sub_a', query: 'de' }).map(n => n.node_name), ['DE-01'], 'filter provider + query');
+eq(M.sortMonitoringNodes(nodes, 'status', 'asc').map(n => n.node_name), ['NL-02', 'FI-03', 'DE-01'], 'sort status');
+eq(M.sortMonitoringNodes(nodes, 'delay', 'asc').map(n => n.node_name), ['FI-03', 'DE-01', 'NL-02'], 'sort delay');
+
+const svg = M.renderSparklineSvg([{ ts: 1, delay_ms: 50, ok: true }, { ts: 2, delay_ms: 0, ok: false }, { ts: 3, delay_ms: 90, ok: true }], false);
+eq(svg.includes('<svg') && svg.includes('mon-chart-svg'), true, 'svg sparkline');
+const emptySvg = M.renderSparklineSvg([{ ts: 1, delay_ms: 0, ok: false }], false);
+eq(emptySvg.includes('Нет успешных замеров'), true, 'empty sparkline');
+
+if (failed) process.exit(1);
+JS
+echo "OK test_monitoring_ui"
