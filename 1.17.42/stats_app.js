@@ -16,10 +16,12 @@ import { configDirty, leaveConfig, renderConfig } from './app-config.js';
 import { renderXkeen, stopXkeenPolling, xkeenDirty } from './app-xkeen.js';
 import { filesDirty, renderFiles, stopFiles } from './app-files.js';
 import { renderDiag, stopDiagPolling } from './app-diag.js';
+import { renderMonitoring, stopMonitoringPolling } from './app-monitoring.js';
 
 var ROUTE_TITLES = {
   '/': 'Статистика',
   '/stats': 'Статистика',
+  '/monitoring': 'Мониторинг',
   '/diag': 'Диагностика',
   '/settings': 'Настройки',
   '/config': 'Конфиг',
@@ -61,7 +63,8 @@ window.addEventListener('resize', function () {
 });
 
 function navigate(path) {
-  if (path === location.pathname) { return; }
+  var nextUrl = new URL(path, location.origin);
+  if (nextUrl.pathname === location.pathname && nextUrl.search === location.search) { return; }
   // Несохранённые правки на вкладке "Конфиг".
   if (configDirty() &&
       !window.confirm('В редакторе конфига есть несохранённые изменения. Уйти со страницы?')) { return; }
@@ -69,9 +72,9 @@ function navigate(path) {
       !window.confirm('В списках XKeen есть несохранённые изменения. Уйти со страницы?')) { return; }
   if (filesDirty() &&
       !window.confirm('В файловом менеджере есть несохранённые изменения. Уйти со страницы?')) { return; }
-  history.pushState(null, '', path);
-  render(path);
-  updateActiveNav(path);
+  history.pushState(null, '', nextUrl.pathname + nextUrl.search);
+  render(nextUrl.pathname);
+  updateActiveNav(nextUrl.pathname);
 }
 
 document.addEventListener('click', function (e) {
@@ -101,6 +104,7 @@ function stopAllViews() {
   stopXkeenPolling();
   stopFiles();
   stopDiagPolling();
+  stopMonitoringPolling();
 }
 
 function render(path) {
@@ -113,6 +117,7 @@ function render(path) {
   else if (path === '/xkeen') { renderXkeen(); }
   else if (path === '/files') { renderFiles(); }
   else if (path === '/diag') { renderDiag(); }
+  else if (path === '/monitoring') { renderMonitoring(); }
   else { renderStats(); }
   if (path !== '/updates') { refreshUpdatesBadge(); }
 }

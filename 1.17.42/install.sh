@@ -26,7 +26,7 @@ PROJECT_TOOLS="migrate_config.sh migrate_config.awk config_diff.awk install.sh u
 # в main() (было два отдельных списка с двумя разными файлами-часовыми -
 # см. CHANGELOG: install.sh не замечал недостающий migrate_config.sh,
 # т.к. триггер смотрел только на version_check.sh/speedtest2.sh).
-ALL_PROJECT_FILES="$PROJECT_TOOLS speedtest2.sh prep.awk render_stats.awk stats_cgi.sh stats_local_dns.sh stats_run.sh stats_update.sh stats_config.sh stats_xkeen.sh stats_diag.sh diag.awk stats_components.sh stats_constructor.sh stats_httpd.py stats_files.py stats_auth.py stats_auth.sh stats_index.html stats_style.css stats_app.js stats_app_core.js stats_app_stats.js stats_app_settings.js stats_app_updates.js stats_app_log.js stats_app_config.js stats_app_xkeen.js stats_app_files.js stats_app_diag.js stats_app_components.js stats_app_constructor.js stats_app_constructor_model.js stats_app_constructor_modules.js stats_app_constructor_modules_model.js stats_codemirror.js stats_codemirror.css node_stats_update.awk sub_convert.awk render_progress.awk stats_service.sh stats_init.sh"
+ALL_PROJECT_FILES="$PROJECT_TOOLS speedtest2.sh prep.awk render_stats.awk stats_cgi.sh stats_local_dns.sh stats_run.sh stats_update.sh stats_config.sh stats_xkeen.sh stats_diag.sh diag.awk stats_components.sh stats_constructor.sh stats_httpd.py stats_files.py stats_auth.py stats_auth.sh stats_index.html stats_style.css stats_app.js stats_app_core.js stats_app_stats.js stats_app_settings.js stats_app_updates.js stats_app_log.js stats_app_config.js stats_app_xkeen.js stats_app_files.js stats_app_diag.js stats_app_monitoring.js stats_app_components.js stats_app_constructor.js stats_app_constructor_model.js stats_app_constructor_modules.js stats_app_constructor_modules_model.js stats_codemirror.js stats_codemirror.css node_stats_update.awk sub_convert.awk render_progress.awk stats_service.sh stats_init.sh"
 INSTALLED_SCRIPT=${INSTALLED_SCRIPT:-$DIR/speedtest2.sh}
 STATS_SERVICE_DEST=${STATS_SERVICE_DEST:-$DIR/stats_service.sh}
 INITD_DIR=${INITD_DIR:-/opt/etc/init.d}
@@ -1545,7 +1545,7 @@ install_files() {
   atomic_install "$SELFDIR/stats_index.html" "$DIR/stats_index.html" || return 1
   atomic_install "$SELFDIR/stats_style.css" "$DIR/stats_style.css" || return 1
   atomic_install "$SELFDIR/stats_app.js" "$DIR/stats_app.js" || return 1
-  for m in core stats settings updates log config xkeen diag components constructor constructor_model constructor_modules constructor_modules_model; do
+  for m in core stats settings updates log config xkeen diag monitoring components constructor constructor_model constructor_modules constructor_modules_model; do
     atomic_install "$SELFDIR/stats_app_$m.js" "$DIR/stats_app_$m.js" || return 1
   done
   # stats_codemirror.js/.css - вендоренный CodeMirror 5 для вкладки "Конфиг".
@@ -1579,6 +1579,23 @@ install_files() {
   mkdir -p "$INITD_DIR" 2>/dev/null || true
   atomic_install "$SELFDIR/stats_init.sh" "$INITD_SCRIPT" || return 1
   chmod +x "$INITD_SCRIPT"
+  # Служба мониторинга (по умолчанию выключена, включается только из панели).
+  if [ -f "$SELFDIR/monitoring_init.sh" ]; then
+    atomic_install "$SELFDIR/monitoring_init.sh" "$DIR/monitoring_init.sh" || return 1
+    chmod +x "$DIR/monitoring_init.sh"
+    atomic_install "$SELFDIR/monitoring_init.sh" "$INITD_DIR/S81speedtest-monitoring" || return 1
+    chmod +x "$INITD_DIR/S81speedtest-monitoring"
+  fi
+  if [ -f "$SELFDIR/worker.py" ] || [ -f "$SELFDIR/monitoring/worker.py" ]; then
+    mkdir -p "$DIR/monitoring" 2>/dev/null || return 1
+    for mon_f in __init__.py passive_parser.py intervals.py storage.py retention.py mihomo_client.py worker.py api.py coordinator.py scheduler.py; do
+      if [ -f "$SELFDIR/monitoring/$mon_f" ]; then
+        atomic_install "$SELFDIR/monitoring/$mon_f" "$DIR/monitoring/$mon_f" || return 1
+      elif [ -f "$SELFDIR/$mon_f" ]; then
+        atomic_install "$SELFDIR/$mon_f" "$DIR/monitoring/$mon_f" || return 1
+      fi
+    done
+  fi
   # Символическая ссылка mihomo-speedtest ставится отдельным подшагом в
   # main() (ensure_mihomo_speedtest_symlink) - после галочки файлов.
 }
