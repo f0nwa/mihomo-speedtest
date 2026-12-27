@@ -190,3 +190,160 @@ class NotificationQueue:
             "dropped_count": self._dropped_count,
             "link_online": self._link_online,
         }
+
+
+@dataclass(frozen=True)
+class ChannelRules:
+    severities: Tuple[str, ...] = ("crit", "warn")
+    scopes: Tuple[str, ...] = ("infra", "service", "node", "subscription", "system")
+    transitions: Tuple[str, ...] = ("opened", "resolved", "daily_summary")
+    muted_objects: Tuple[str, ...] = ()
+
+    def matches(self, event: NotificationEvent) -> bool:
+        if event.transition == "test":
+            return True
+        if event.object_id in self.muted_objects:
+            return False
+        if self.severities and event.severity not in self.severities:
+            return False
+        if self.scopes and event.scope not in self.scopes:
+            return False
+        if self.transitions and event.transition not in self.transitions:
+            return False
+        return True
+
+
+@dataclass(frozen=True)
+class TelegramConfig:
+    enabled: bool = False
+    bot_token: str = ""
+    chat_id: str = ""
+    api_base: str = "https://api.telegram.org"
+    rules: ChannelRules = field(default_factory=ChannelRules)
+
+    def __repr__(self) -> str:
+        return (
+            f"TelegramConfig(enabled={self.enabled!r}, "
+            f"bot_token={'***' if self.bot_token else ''!r}, "
+            f"chat_id={self.chat_id!r})"
+        )
+
+    def public_dict(self) -> Dict[str, object]:
+        return {
+            "enabled": self.enabled,
+            "token_configured": bool(self.bot_token),
+            "chat_id": self.chat_id,
+        }
+
+
+@dataclass(frozen=True)
+class WebhookConfig:
+    enabled: bool = False
+    url: str = ""
+    secret_header: str = ""
+    rules: ChannelRules = field(default_factory=ChannelRules)
+
+    def __repr__(self) -> str:
+        return (
+            f"WebhookConfig(enabled={self.enabled!r}, "
+            f"url={'***' if self.url else ''!r}, "
+            f"secret_header={'***' if self.secret_header else ''!r})"
+        )
+
+    def public_dict(self) -> Dict[str, object]:
+        return {
+            "enabled": self.enabled,
+            "url_configured": bool(self.url),
+            "secret_configured": bool(self.secret_header),
+        }
+
+
+@dataclass(frozen=True)
+class DeliveryResult:
+    channel: str
+    sent: bool
+    ok: bool
+    reason: str = ""
+
+
+class ExternalNotifier:
+    """Отправка уведомлений в Telegram и Webhook (оба выключены по умолчанию)."""
+
+    def __init__(
+        self,
+        *,
+        telegram: Optional[TelegramConfig] = None,
+        webhook: Optional[WebhookConfig] = None,
+        timeout_s: float = 5.0,
+    ) -> None:
+        self.telegram = telegram or TelegramConfig(enabled=False)
+        self.webhook = webhook or WebhookConfig(enabled=False)
+        self.timeout_s = max(0.5, float(timeout_s))
+
+    def _mask(self, text: str) -> str:
+        out = str(text)
+        for sec in (self.telegram.bot_token, self.webhook.url, self.webhook.secret_header):
+            if sec:
+                out = out.replace(sec, "***")
+        return out
+
+    def _post_json(self, url: str, payload: Dict[str, object], extra_headers: Optional[Dict[str, str]] = None) -> Tuple[bool, str]:
+        raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        headers = {"Content-Type": "application/json", "User-Agent": "Mihomo-Speedtest-Monitor/1"}
+        if extra_headers:
+            headers.update(extra_headers)
+        req = urllib.request.Request(url, data=raw, headers=headers, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout_s) as resp:
+                code = getattr(resp, "status", resp.getcode())
+                resp.read(4096)
+                if 200 <= code < 300:
+                    return True, f"HTTP {code}"
+                return False, f"HTTP {code}"
+        except Exception as exc:
+            return False, self._mask(str(exc))
+
+    def dispatch(self, event: NotificationEvent) -> List[DeliveryResult]:
+        results: List[DeliveryResult] = []
+
+        if self.telegram.enabled:
+            if not self.telegram.bot_token or not self.telegram.chat_id:
+                results.append(DeliveryResult("telegram", False, False, "not_configured"))
+            elif not self.telegram.rules.matches(event):
+                results.append(DeliveryResult("telegram", False, True, "filtered_by_rules"))
+            else:
+                url = f"{self.telegram.api_base.rstrip('/')}/bot{self.telegram.bot_token}/sendMessage"
+                text = f"[{event.severity.upper()}] {event.title}" + (f"\n{event.body}" if event.body else "")
+                ok, reason = self._post_json(url, {"chat_id": self.telegram.chat_id, "text": text})
+                results.append(DeliveryResult("telegram", True, ok, reason))
+
+        if self.webhook.enabled:
+            if not self.webhook.url:
+                results.append(DeliveryResult("webhook", False, False, "not_configured"))
+            elif not self.webhook.rules.matches(event):
+                results.append(DeliveryResult("webhook", False, True, "filtered_by_rules"))
+            else:
+                hdrs = {"X-Webhook-Secret": self.webhook.secret_header} if self.webhook.secret_header else None
+                ok, reason = self._post_json(self.webhook.url, event.to_dict(), extra_headers=hdrs)
+                results.append(DeliveryResult("webhook", True, ok, reason))
+
+        return results
+
+    def send_test(self, channel: str, *, explicit_action: bool = False) -> DeliveryResult:
+        """Отправляет тестовое сообщение ТОЛЬКО при явном `explicit_action=True`."""
+        if not explicit_action:
+            return DeliveryResult(channel, False, False, "explicit_action_required")
+        ev = NotificationEvent(
+            event_id=f"test-{int(time.time())}",
+            transition="test",
+            object_id="system",
+            scope="system",
+            severity="info",
+            ts_s=int(time.time()),
+            title="Тестовое уведомление Mihomo-Speedtest",
+            body="Проверка доставки по явному запросу пользователя.",
+        )
+        for res in self.dispatch(ev):
+            if res.channel == channel:
+                return res
+        return DeliveryResult(channel, False, False, "channel_disabled")
