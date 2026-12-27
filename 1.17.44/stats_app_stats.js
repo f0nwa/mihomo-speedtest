@@ -3,6 +3,7 @@
 
 import { app, bytesToMbit, card, clearApp, el, fetchJson, fmtMbit, setLoading, showError, showNotYetMoved, statusLabel, viewGuard } from './app-core.js';
 import { refreshUpdatesBadge } from './app-updates.js';
+import { describeState } from './app-monitoring.js';
 
 // ----- строка состояния прогона с кнопкой "Запустить сейчас" -----
 //
@@ -21,10 +22,18 @@ function providerLabel(name) {
   return Array.isArray(sources) && sources.length ? sources.join(' / ') : 'Провайдер неизвестен';
 }
 function nodeLabel(name) { return String(name || '') + ' · ' + providerLabel(name); }
+var lastStatsScrollY = 0;
 function nodeCell(name) {
   var cell = el('td', 'node-cell');
   cell.appendChild(el('div', 'node-name', name));
-  cell.appendChild(el('small', 'node-provider', providerLabel(name)));
+  var sub = el('div', 'node-sub-row');
+  sub.appendChild(el('small', 'node-provider', providerLabel(name)));
+  var link = el('a', 'mon-node-link', 'Мониторинг');
+  link.href = '/monitoring?node=' + encodeURIComponent(String(name || ''));
+  link.setAttribute('data-link', '');
+  link.addEventListener('click', function () { lastStatsScrollY = window.scrollY || 0; });
+  sub.appendChild(link);
+  cell.appendChild(sub);
   return cell;
 }
 
@@ -938,18 +947,40 @@ function buildKpiRow(runsCount, lastRun) {
   return row;
 }
 
+function buildMonitoringStatusBar(monStatus) {
+  var info = describeState(monStatus);
+  var bar = card();
+  bar.classList.add('mon-stats-bar');
+  var left = el('div', 'mon-stats-bar-left');
+  left.appendChild(el('strong', null, 'Мониторинг'));
+  left.appendChild(el('span', 'mon-pill ' + info.cls, info.label));
+  var countText = (monStatus && typeof monStatus.series_count === 'number' && monStatus.series_count > 0)
+    ? ('нод в истории: ' + monStatus.series_count)
+    : info.detail;
+  left.appendChild(el('span', 'hint', countText));
+  bar.appendChild(left);
+  var openLink = el('a', 'mon-node-link', 'Открыть мониторинг →');
+  openLink.href = '/monitoring';
+  openLink.setAttribute('data-link', '');
+  openLink.addEventListener('click', function () { lastStatsScrollY = window.scrollY || 0; });
+  bar.appendChild(openLink);
+  return bar;
+}
+
 export function renderStats() {
   stopProgressPolling();
   setLoading();
   var alive = viewGuard();
   Promise.all([
     fetchJson('/api/stats'),
-    fetchJson('/api/node-providers')['catch'](function () { return {}; })
+    fetchJson('/api/node-providers')['catch'](function () { return {}; }),
+    fetchJson('/api/v1/monitoring/status')['catch'](function () { return null; })
   ]).then(function (responses) {
     if (!alive()) { return; }
     var data = responses[0];
     nodeProviders = responses[1].providers || {};
     nodeSources = responses[1].sources || {};
+    var monStatus = responses[2];
     clearApp();
 
     // {} - stats.json ещё нет - трактуем как "прогонов ещё не было", а не
@@ -960,9 +991,15 @@ export function renderStats() {
     nodeCard.classList.add('node-stats');
     renderRunBar(app, function () { startProgressPolling(app, nodeCard); }, data.last_run || null, runsCount);
     app.appendChild(buildKpiRow(runsCount, data.last_run));
+    if (monStatus) { app.appendChild(buildMonitoringStatusBar(monStatus)); }
     refreshUpdatesBadge();
     app.appendChild(nodeCard);
     renderNodeStats(nodeCard, data);
+    if (lastStatsScrollY > 0) {
+      var targetY = lastStatsScrollY;
+      lastStatsScrollY = 0;
+      window.scrollTo(0, targetY);
+    }
   })['catch'](function (err) {
     if (!alive()) { return; }
     if (err.message === 'not_implemented') {

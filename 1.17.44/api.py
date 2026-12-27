@@ -322,6 +322,115 @@ def read_logs(*, runtime_dir: str) -> Dict[str, Any]:
     }
 
 
+def read_incidents(*, data_dir: str) -> Dict[str, Any]:
+    """Читает сохранённые инциденты из локального каталога без обращения к Mihomo."""
+    raw = _read_json_file(os.path.join(data_dir, "incidents", "incidents.json"))
+    entries = raw if isinstance(raw, list) else []
+    return {
+        "api_version": API_VERSION,
+        "count": len(entries),
+        "incidents": entries,
+    }
+
+
+def read_services(*, data_dir: str) -> Dict[str, Any]:
+    """Читает историю сервисов по адресам (компоновка B) без обращения к Mihomo."""
+    raw = _read_json_file(os.path.join(data_dir, "services_state.json"))
+    groups = raw if isinstance(raw, list) else []
+    return {
+        "api_version": API_VERSION,
+        "count": len(groups),
+        "groups": groups,
+    }
+
+
+def read_switches(*, data_dir: str) -> Dict[str, Any]:
+    """Читает журнал намерений ручного переключения селекторов."""
+    raw = _read_json_file(os.path.join(data_dir, "switch_intents.json"))
+    items = raw if isinstance(raw, list) else []
+    return {
+        "api_version": API_VERSION,
+        "count": len(items),
+        "intents": items,
+    }
+
+
+def execute_manual_switch(
+    body: Dict[str, Any],
+    *,
+    data_dir: str,
+    config_yaml: Optional[str] = None,
+) -> Tuple[int, Dict[str, Any]]:
+    """Выполняет явное ручное переключение собственного Selector через локальный API Mihomo."""
+    from monitoring.mihomo_client import ControllerConfig, load_controller_config
+    from monitoring.switcher import SafeSelectorSwitcher, make_mihomo_selector_transport
+
+    group = body.get("group")
+    target_node = body.get("target_node")
+    duration_mode = str(body.get("duration_mode") or "1h")
+    explicit_confirm = body.get("explicit_confirm") is True
+    can_verify_prev = body.get("can_verify_previous") is True
+
+    if not isinstance(group, str) or not group or not isinstance(target_node, str) or not target_node:
+        return 400, {"api_version": API_VERSION, "error": "invalid_request"}
+
+    cfg_path = config_yaml or os.path.join(os.environ.get("MIHOMO_DIR", "/opt/etc/mihomo"), "config.yaml")
+    ctrl_cfg = load_controller_config(cfg_path) if os.path.isfile(cfg_path) else ControllerConfig()
+    get_px, put_sel = make_mihomo_selector_transport(ctrl_cfg)
+    switcher = SafeSelectorSwitcher(data_dir, get_proxies_fn=get_px, put_selector_fn=put_sel)
+    try:
+        out = switcher.switch(
+            group_name=group,
+            target_node=target_node,
+            duration_mode=duration_mode,
+            explicit_confirm=explicit_confirm,
+            can_verify_previous=can_verify_prev,
+        )
+    except OSError as exc:
+        return 503, {"api_version": API_VERSION, "ok": False, "error": str(exc)}
+
+    code = 200 if out.ok else 409
+    return code, {
+        "api_version": API_VERSION,
+        "ok": out.ok,
+        "reason": out.reason,
+        "intent": out.intent.to_dict() if out.intent else None,
+    }
+
+
+def execute_manual_revert(
+    body: Dict[str, Any],
+    *,
+    data_dir: str,
+    config_yaml: Optional[str] = None,
+) -> Tuple[int, Dict[str, Any]]:
+    """Выполняет безопасный возврат прежнего выбора Selector по intent_id."""
+    from monitoring.mihomo_client import ControllerConfig, load_controller_config
+    from monitoring.switcher import SafeSelectorSwitcher, make_mihomo_selector_transport
+
+    intent_id = body.get("intent_id")
+    force = body.get("force") is True
+    if not isinstance(intent_id, str) or not intent_id:
+        return 400, {"api_version": API_VERSION, "error": "invalid_request"}
+
+    cfg_path = config_yaml or os.path.join(os.environ.get("MIHOMO_DIR", "/opt/etc/mihomo"), "config.yaml")
+    ctrl_cfg = load_controller_config(cfg_path) if os.path.isfile(cfg_path) else ControllerConfig()
+    get_px, put_sel = make_mihomo_selector_transport(ctrl_cfg)
+    switcher = SafeSelectorSwitcher(data_dir, get_proxies_fn=get_px, put_selector_fn=put_sel)
+    try:
+        out = switcher.revert(intent_id, force=force)
+    except OSError as exc:
+        return 503, {"api_version": API_VERSION, "ok": False, "error": str(exc)}
+
+    code = 200 if out.ok else 409
+    return code, {
+        "api_version": API_VERSION,
+        "ok": out.ok,
+        "reason": out.reason,
+        "intent": out.intent.to_dict() if out.intent else None,
+    }
+
+
 def control_worker(
     action: str,
     *,
