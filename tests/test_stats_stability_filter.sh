@@ -8,10 +8,9 @@ FILE=$ROOT/web/stats_app_stats.js
 CSS=$ROOT/web/stats_style.css
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
-grep -q "function buildStabilityFilter(rows, table, emptyHint," "$FILE" || fail "нет buildStabilityFilter()"
-grep -q "var group = stabilityGroup(r.status);" "$FILE" && grep -q "tr.setAttribute('data-group', group)" "$FILE" || fail "строки таблицы не помечены группой статуса"
+grep -q "function buildStabilityFilter(rows, onChange)" "$FILE" || fail "нет buildStabilityFilter()"
 grep -q "var stabilityFilter = { alive: true, down: true, other: true };" "$FILE" || fail "выбор фильтра должен храниться вне DOM и по умолчанию показывать всё"
-grep -q "buildStabilityFilter(rows, stabilityTable, stabilityEmpty," "$FILE" || fail "фильтр не подключён к карточке доступности"
+grep -q "buildStabilityFilter(rows, function (selection)" "$FILE" || fail "фильтр не подключён к карточке доступности"
 grep -q "Нет нод с выбранными фильтрами." "$FILE" || fail "нет подсказки для пустого результата"
 grep -q "label.stability-filter-item" "$CSS" || fail "нет стилей фильтра"
 
@@ -54,7 +53,7 @@ fi
 # Поиск по имени ноды: подстрока без учёта регистра, совмещается с фильтром
 # по статусу; пустой запрос показывает всё.
 grep -q "var stabilityQuery = '';" "$FILE" || fail "запрос поиска должен храниться вне DOM"
-grep -q "Поиск ноды в статистике доступности" "$FILE" || fail "у поля поиска нет aria-label"
+grep -q "search.setAttribute('aria-label', 'Поиск ноды или провайдера')" "$FILE" || fail "у поля поиска нет aria-label"
 grep -q "\.stability-search" "$CSS" || fail "нет стилей поиска"
 if command -v node >/dev/null 2>&1; then
   node -e '
@@ -69,6 +68,10 @@ if command -v node >/dev/null 2>&1; then
     ok = ok && api.vis("alive", "NL Amsterdam 01") === false;
     process.exit(ok ? 0 : 1);
   ' "$FILE" || fail "поиск по имени ноды работает неверно"
+fi
+
+if command -v node >/dev/null 2>&1; then
+  node "$ROOT/tests/test_node_statistics.cjs"
 fi
 
 echo "test_stats_stability_filter.sh: OK"

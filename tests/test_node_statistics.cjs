@@ -38,3 +38,46 @@ c.nodeSelection.provider = ''; c.nodeSelection.protocol = '';
 const noData = c.summarizeNodes([{name: 'b', status: 'down', last_speed_bytes: null, avg_delay_ms: null}], 'provider')[0];
 assert.equal(noData.avgSpeed, null); assert.equal(noData.avgPing, null);
 console.log('test_node_statistics: OK (filters, pair identity, missing samples, zero speeds, deduplication)');
+
+// Клавиатура, связи вкладок с панелями и восстановление после замера.
+let focused, active;
+c.el = function () {
+  return {
+    attrs: {}, children: [], events: {},
+    setAttribute(key, value) { this.attrs[key] = value; },
+    appendChild(child) { this.children.push(child); },
+    addEventListener(key, handler) { this.events[key] = handler; },
+    focus() { focused = this; }
+  };
+};
+function mount() {
+  const views = ['summary', 'nodes', 'uptime'].map(key => ({key, panel: c.el()}));
+  const tabs = c.buildNodeTabs(views, view => { active = view; });
+  assert.equal(tabs.attrs.role, 'tablist');
+  assert.equal(tabs.children.length, 3);
+  return views;
+}
+function check(views, key) {
+  assert.equal(active.key, key);
+  for (const {tab, panel, key: name} of views) {
+    assert.equal(tab.attrs['aria-controls'], panel.id);
+    assert.equal(panel.attrs['aria-labelledby'], tab.id);
+    assert.equal(tab.attrs['aria-selected'], String(name === key));
+    assert.equal(tab.tabIndex, name === key ? 0 : -1);
+    assert.equal(panel.hidden, name !== key);
+  }
+}
+let views = mount();
+check(views, 'summary');
+views[1].tab.events.click();
+check(views, 'nodes');
+for (const [key, target] of [['End', 'uptime'], ['ArrowRight', 'summary'], ['ArrowLeft', 'uptime'], ['Home', 'summary']]) {
+  let handled = false;
+  active.tab.events.keydown({key, preventDefault() { handled = true; }});
+  assert.ok(handled);
+  check(views, target);
+  assert.equal(focused, active.tab);
+}
+views[2].tab.events.click();
+check(mount(), 'uptime');
+console.log('test_node_statistics: OK (вкладки, клавиатура и повторное открытие)');
