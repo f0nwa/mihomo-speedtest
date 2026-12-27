@@ -1442,6 +1442,17 @@ def make_handler(docroot, state_dir=None, runtime_dir=None, app_dir=None):
                 )
                 return
 
+            if sub == "summary":
+                self._send_json(
+                    200,
+                    monitoring_api.read_summary(
+                        data_dir=paths["data_dir"],
+                        runtime_dir=paths["runtime_dir"],
+                        env_path=paths["env_path"],
+                    ),
+                )
+                return
+
             if sub == "status":
                 self._send_json(
                     200,

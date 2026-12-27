@@ -380,6 +380,28 @@ def read_pool_strategy(*, env_path: str) -> Dict[str, Any]:
     }
 
 
+def read_summary(
+    *,
+    data_dir: str,
+    runtime_dir: str,
+    env_path: str,
+) -> Dict[str, Any]:
+    """Возвращает сводку для раздела /monitoring за один HTTP-запрос."""
+    return {
+        "api_version": API_VERSION,
+        "status": read_worker_status(
+            data_dir=data_dir,
+            runtime_dir=runtime_dir,
+            env_path=env_path,
+        ),
+        "nodes": read_nodes(data_dir=data_dir)["nodes"],
+        "services": read_services(data_dir=data_dir)["groups"],
+        "switches": read_switches(data_dir=data_dir)["intents"],
+        "incidents": read_incidents(data_dir=data_dir)["incidents"],
+        "logs": read_logs(runtime_dir=runtime_dir)["logs"],
+    }
+
+
 def execute_manual_switch(
     body: Dict[str, Any],
     *,
