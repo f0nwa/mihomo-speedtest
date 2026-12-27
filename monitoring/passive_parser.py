@@ -404,6 +404,17 @@ class PassiveCollector:
     def seen_count(self) -> int:
         return len(self._seen)
 
+    def prune_seen(self, max_keys: int) -> int:
+        """Ограничивает множество виденных ключей, оставляя самые свежие по ts_utc_ns."""
+        limit = max(1, int(max_keys))
+        if len(self._seen) <= limit:
+            return 0
+        # Ключ имеет вид (source, provider_name, node_key, target, ts_utc_ns)
+        ordered = sorted(self._seen, key=lambda k: k[4])
+        drop_n = len(ordered) - limit
+        self._seen = set(ordered[drop_n:])
+        return drop_n
+
     def ingest_provider(
         self,
         payload: Dict[str, Any],

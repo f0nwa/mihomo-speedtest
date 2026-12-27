@@ -1,0 +1,532 @@
+#!/usr/bin/env python3
+"""Фоновый воркер пассивного сбора мониторинга Mihomo-Speedtest.
+
+Обеспечивает:
+- блокировку одного экземпляра (`SingleInstanceLock` через `flock` в `/tmp`);
+- периодический пассивный опрос контроллера без накопления очереди;
+- таймер свежести данных и отдельный `heartbeat` в `/tmp`;
+- защиту по памяти (RSS-лимит, ограничение буфера и множества `seen`);
+- паузу, возобновление и корректную остановку с финальным сохранением буфера.
+"""
+
+from collections import deque
+from dataclasses import dataclass
+import fcntl
+import json
+import os
+import resource
+import signal
+import sys
+import tempfile
+import threading
+import time
+from typing import Callable, Deque, Dict, List, Optional, Sequence, Tuple
+
+from monitoring.mihomo_client import (
+    ControllerError,
+    ControllerUnavailableError,
+    MihomoClient,
+)
+from monitoring.passive_parser import (
+    PassiveCollector,
+    detect_generation_change,
+)
+from monitoring.retention import (
+    IncidentStore,
+    RetentionPolicy,
+    RollupStore,
+    run_retention_cycle,
+)
+from monitoring.storage import BlockStore, RawPoint
+
+
+NS_PER_SEC = 1_000_000_000
+
+
+class AlreadyRunningError(RuntimeError):
+    """Другой экземпляр воркера уже держит блокировку."""
+
+
+def read_current_rss_kib() -> int:
+    """Читает текущий (Linux /proc) или пиковый (macOS) RSS процесса в КиБ."""
+    if sys.platform.startswith("linux"):
+        try:
+            with open("/proc/self/status", "r", encoding="utf-8") as fh:
+                for line in fh:
+                    if line.startswith("VmRSS:"):
+                        parts = line.split()
+                        if len(parts) >= 2:
+                            return int(parts[1])
+        except OSError:
+            pass
+    rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    if sys.platform == "darwin":
+        return int(rss // 1024)
+    return int(rss)
+
+
+class SingleInstanceLock:
+    """Межпроцессная неблокирующая блокировка экземпляра через `fcntl.flock`."""
+
+    def __init__(self, lock_path: str) -> None:
+        self.lock_path = lock_path
+        self._fd: Optional[int] = None
+
+    def acquire(self) -> None:
+        os.makedirs(os.path.dirname(os.path.abspath(self.lock_path)), exist_ok=True)
+        fd = os.open(self.lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            os.close(fd)
+            raise AlreadyRunningError(
+                f"Экземпляр воркера уже запущен ({self.lock_path})"
+            ) from exc
+        except OSError as exc:
+            os.close(fd)
+            raise AlreadyRunningError(
+                f"Не удалось получить блокировку {self.lock_path}: {exc}"
+            ) from exc
+        os.ftruncate(fd, 0)
+        os.write(fd, f"{os.getpid()}\n".encode("ascii"))
+        self._fd = fd
+
+    def release(self) -> None:
+        if self._fd is not None:
+            try:
+                fcntl.flock(self._fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+            try:
+                os.close(self._fd)
+            except OSError:
+                pass
+            self._fd = None
+
+    def __enter__(self) -> "SingleInstanceLock":
+        self.acquire()
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self.release()
+
+
+def _atomic_write_json(path: str, data: Dict[str, object]) -> None:
+    parent = os.path.dirname(os.path.abspath(path))
+    os.makedirs(parent, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(prefix=".mst-json-", suffix=".tmp", dir=parent)
+    try:
+        payload = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(payload)
+            fh.flush()
+        os.replace(tmp_path, path)
+    finally:
+        if os.path.exists(tmp_path):
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+
+
+@dataclass(frozen=True)
+class WorkerConfig:
+    data_dir: str
+    tmp_dir: str
+    provider_names: Tuple[str, ...] = ()
+    poll_interval_s: float = 60.0
+    flush_interval_s: float = 1800.0
+    retention_interval_s: float = 3600.0
+    freshness_s: float = 450.0
+    max_rss_kib: int = 48 * 1024
+    max_seen_keys: int = 50000
+    max_buffer_points: int = 50000
+    max_queue_size: int = 16
+    min_free_bytes: int = 1024 * 1024
+    log_maxlen: int = 200
+
+
+class MonitoringWorker:
+    """Фоновый цикл пассивного сбора мониторинга."""
+
+    def __init__(
+        self,
+        client: MihomoClient,
+        config: WorkerConfig,
+        *,
+        policy: Optional[RetentionPolicy] = None,
+        rss_fn: Callable[[], int] = read_current_rss_kib,
+        now_fn: Callable[[], float] = time.time,
+        mono_fn: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.client = client
+        self.config = config
+        self.policy = policy or RetentionPolicy.profile_full()
+        self._rss_fn = rss_fn
+        self._now = now_fn
+        self._mono = mono_fn
+
+        os.makedirs(config.data_dir, exist_ok=True)
+        os.makedirs(config.tmp_dir, exist_ok=True)
+
+        self.lock = SingleInstanceLock(os.path.join(config.tmp_dir, "worker.lock"))
+        self.heartbeat_path = os.path.join(config.tmp_dir, "heartbeat.json")
+        self.registry_path = os.path.join(config.data_dir, "series_registry.json")
+
+        self.raw_store = BlockStore(
+            os.path.join(config.data_dir, "raw"),
+            tmp_dir=config.tmp_dir,
+            max_buffer_points=config.max_buffer_points,
+            min_free_bytes=config.min_free_bytes,
+            now_fn=now_fn,
+        )
+        self.rollup_store = RollupStore(
+            os.path.join(config.data_dir, "rollup"),
+            tmp_dir=config.tmp_dir,
+        )
+        self.incident_store = IncidentStore(
+            os.path.join(config.data_dir, "incidents"),
+            tmp_dir=config.tmp_dir,
+        )
+        self.collector = PassiveCollector()
+
+        self._series_by_key: Dict[str, Dict[str, object]] = {}
+        self._next_series_id: int = 1
+        self._provider_ids: Dict[str, List[str]] = {}
+        self._provider_gen: Dict[str, int] = {}
+        self._load_registry()
+
+        self._stop_event = threading.Event()
+        self._paused = False
+        self._pause_reason: Optional[str] = None
+        self._started_mono = self._mono()
+        self._last_flush_mono = self._started_mono
+        self._last_retention_mono = self._started_mono
+        self._last_poll_ts: Optional[float] = None
+        self._last_success_ts: Optional[float] = None
+        self._api_available: Optional[bool] = None
+        self._api_error_count: int = 0
+        self._last_error: Optional[str] = None
+        self._polls_total: int = 0
+        self._points_collected: int = 0
+        self._skipped_ticks: int = 0
+        self._pending_queue_size: int = 0
+        self._memory_guard_active: bool = False
+        self._memory_throttled_count: int = 0
+        self._logs: Deque[Dict[str, object]] = deque(maxlen=config.log_maxlen)
+
+    def _log(self, level: str, message: str) -> None:
+        self._logs.append(
+            {
+                "ts": round(self._now(), 3),
+                "level": level,
+                "message": message,
+            }
+        )
+
+    def _load_registry(self) -> None:
+        if not os.path.exists(self.registry_path):
+            return
+        try:
+            with open(self.registry_path, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+            if isinstance(data, dict):
+                items = data.get("series") or {}
+                if isinstance(items, dict):
+                    self._series_by_key = items
+                self._next_series_id = max(1, int(data.get("next_series_id", 1)))
+        except (OSError, ValueError, TypeError):
+            self._log("warn", "Не удалось прочитать series_registry.json, начат заново")
+
+    def _save_registry(self) -> None:
+        try:
+            _atomic_write_json(
+                self.registry_path,
+                {
+                    "version": 1,
+                    "next_series_id": self._next_series_id,
+                    "series": self._series_by_key,
+                },
+            )
+        except OSError as exc:
+            self._log("error", f"Ошибка сохранения series_registry.json: {exc}")
+
+    def _get_or_create_series(
+        self,
+        provider_name: str,
+        provider_kind: str,
+        node_name: str,
+        node_id: str,
+        node_type: str,
+        generation: int,
+    ) -> int:
+        key = f"{provider_name}\x00{node_name}"
+        entry = self._series_by_key.get(key)
+        if entry is None:
+            sid = self._next_series_id
+            self._next_series_id += 1
+            entry = {
+                "series_id": sid,
+                "provider_name": provider_name,
+                "provider_kind": provider_kind,
+                "node_name": node_name,
+                "node_type": node_type,
+                "last_node_id": node_id,
+                "generation": generation,
+                "last_seen_ts": None,
+                "last_ok": None,
+                "last_delay_ms": None,
+                "quality": "unknown",
+            }
+            self._series_by_key[key] = entry
+        else:
+            entry["provider_kind"] = provider_kind
+            entry["node_type"] = node_type
+            entry["last_node_id"] = node_id
+            entry["generation"] = generation
+        return int(entry["series_id"])
+
+    def pause(self, reason: str = "manual") -> None:
+        self._paused = True
+        self._pause_reason = reason
+        self._log("info", f"Воркер поставлен на паузу ({reason})")
+        self._write_heartbeat()
+
+    def resume(self) -> None:
+        self._paused = False
+        self._pause_reason = None
+        self._log("info", "Воркер возобновил работу")
+        self._write_heartbeat()
+
+    def stop(self) -> None:
+        self._stop_event.set()
+
+    def is_stale(self, now_s: Optional[float] = None) -> bool:
+        if self._last_success_ts is None:
+            return True
+        now_val = self._now() if now_s is None else float(now_s)
+        return (now_val - self._last_success_ts) > self.config.freshness_s
+
+    def _enforce_memory_guard(self) -> bool:
+        rss_kib = self._rss_fn()
+        if rss_kib > self.config.max_rss_kib:
+            self._memory_guard_active = True
+            self._memory_throttled_count += 1
+            self.collector.prune_seen(max(1000, self.config.max_seen_keys // 2))
+            self.raw_store.flush()
+            self._log(
+                "warn",
+                f"Превышен лимит памяти RSS ({rss_kib} > {self.config.max_rss_kib} КиБ), "
+                "буфер сброшен, цикл пропущен",
+            )
+            return True
+        self._memory_guard_active = False
+        if self.collector.seen_count > self.config.max_seen_keys:
+            self.collector.prune_seen(self.config.max_seen_keys)
+        return False
+
+    def run_once(self) -> Dict[str, object]:
+        """Выполняет один шаг пассивного опроса без накопления очереди."""
+        now_s = self._now()
+        mono_s = self._mono()
+        self._last_poll_ts = now_s
+        self._polls_total += 1
+
+        if self._paused:
+            self._write_heartbeat()
+            return self.status()
+
+        if self._enforce_memory_guard():
+            self._skipped_ticks += 1
+            self._write_heartbeat()
+            return self.status()
+
+        # Проверяем доступность контроллера
+        try:
+            self.client.get_version()
+            self._api_available = True
+            self._last_error = None
+        except ControllerError as exc:
+            self._api_available = False
+            self._api_error_count += 1
+            self._last_error = str(exc)
+            self._log("warn", f"API контроллера недоступен: {exc}")
+            self._write_heartbeat()
+            return self.status()
+
+        # Определяем список провайдеров (точечный опрос предпочтителен)
+        names: Sequence[str] = self.config.provider_names
+        new_points_in_tick = 0
+        had_provider_ok = False
+
+        for prov_name in names:
+            if self._stop_event.is_set():
+                break
+            try:
+                payload = self.client.get_provider(prov_name)
+            except ControllerUnavailableError as exc:
+                self._api_error_count += 1
+                self._last_error = str(exc)
+                self._log("warn", f"Ошибка чтения провайдера {prov_name}: {exc}")
+                continue
+            except ControllerError as exc:
+                self._last_error = str(exc)
+                self._log("warn", f"Провайдер {prov_name} пропущен политикой: {exc}")
+                continue
+
+            had_provider_ok = True
+            proxies = payload.get("proxies") or []
+            curr_ids = [
+                str(n.get("id") or "")
+                for n in proxies
+                if isinstance(n, dict) and n.get("id")
+            ]
+            prev_ids = self._provider_ids.get(prov_name, [])
+            changed, _reason = detect_generation_change(prev_ids, curr_ids)
+            gen = self._provider_gen.get(prov_name, 1)
+            if changed:
+                gen += 1
+                self._log("info", f"Смена поколения провайдера {prov_name} -> gen {gen}")
+            self._provider_gen[prov_name] = gen
+            if curr_ids:
+                self._provider_ids[prov_name] = curr_ids
+
+            parsed = self.collector.ingest_provider(payload, generation=str(gen))
+            if parsed.skipped:
+                continue
+
+            for ev in parsed.events:
+                sid = self._get_or_create_series(
+                    ev.provider_name,
+                    ev.provider_kind,
+                    ev.node_name,
+                    ev.node_id,
+                    ev.node_type,
+                    gen,
+                )
+                ts_s = int(ev.ts_utc_ns // NS_PER_SEC)
+                self.raw_store.append(
+                    RawPoint(
+                        series_id=sid,
+                        ts_s=ts_s,
+                        delay_ms=ev.delay_ms,
+                        ok=ev.ok,
+                        verified=(ev.quality == "verified"),
+                    )
+                )
+                entry = self._series_by_key[f"{ev.provider_name}\x00{ev.node_name}"]
+                if entry["last_seen_ts"] is None or ts_s >= int(entry["last_seen_ts"]):
+                    entry["last_seen_ts"] = ts_s
+                    entry["last_ok"] = ev.ok
+                    entry["last_delay_ms"] = ev.delay_ms
+                    entry["quality"] = ev.quality
+                new_points_in_tick += 1
+
+        if had_provider_ok or not names:
+            self._last_success_ts = now_s
+        self._points_collected += new_points_in_tick
+
+        # Ограничение памяти кэша дедупликации
+        if self.collector.seen_count > self.config.max_seen_keys:
+            self.collector.prune_seen(self.config.max_seen_keys)
+
+        # Периодический сброс буфера
+        if (mono_s - self._last_flush_mono) >= self.config.flush_interval_s:
+            self.raw_store.flush()
+            self._save_registry()
+            self._last_flush_mono = mono_s
+
+        # Периодическая агрегация и очистка
+        if (mono_s - self._last_retention_mono) >= self.config.retention_interval_s:
+            run_retention_cycle(
+                self.raw_store,
+                self.rollup_store,
+                self.incident_store,
+                now_s=int(now_s),
+                policy=self.policy,
+            )
+            self._last_retention_mono = mono_s
+
+        self._write_heartbeat()
+        return self.status()
+
+    def run_loop(self, *, max_ticks: Optional[int] = None) -> None:
+        """Запускает основной цикл воркера под блокировкой одного экземпляра."""
+        self.lock.acquire()
+        self._log("info", "Воркер мониторинга запущен")
+        ticks = 0
+        next_tick_mono = self._mono()
+        try:
+            while not self._stop_event.is_set():
+                now_mono = self._mono()
+                if now_mono > next_tick_mono + self.config.poll_interval_s:
+                    # Пропущенные тики не догоняем пачкой - помечаем пропуском
+                    missed = int((now_mono - next_tick_mono) // self.config.poll_interval_s)
+                    self._skipped_ticks += missed
+                    next_tick_mono = now_mono
+
+                self._pending_queue_size = 1
+                try:
+                    self.run_once()
+                finally:
+                    self._pending_queue_size = 0
+
+                ticks += 1
+                if max_ticks is not None and ticks >= max_ticks:
+                    break
+
+                next_tick_mono += self.config.poll_interval_s
+                sleep_s = max(0.0, next_tick_mono - self._mono())
+                if sleep_s > 0:
+                    self._stop_event.wait(timeout=sleep_s)
+        finally:
+            self.raw_store.flush()
+            self._save_registry()
+            self._log("info", "Воркер мониторинга остановлен")
+            self._write_heartbeat(running=False)
+            self.lock.release()
+
+    def status(self, *, running: bool = True) -> Dict[str, object]:
+        now_s = self._now()
+        age_s = None if self._last_success_ts is None else round(now_s - self._last_success_ts, 3)
+        return {
+            "pid": os.getpid(),
+            "running": running and not self._stop_event.is_set(),
+            "paused": self._paused,
+            "pause_reason": self._pause_reason,
+            "api_available": self._api_available,
+            "api_error_count": self._api_error_count,
+            "last_error": self._last_error,
+            "last_poll_ts": self._last_poll_ts,
+            "last_success_ts": self._last_success_ts,
+            "data_age_s": age_s,
+            "stale": self.is_stale(now_s),
+            "polls_total": self._polls_total,
+            "points_collected": self._points_collected,
+            "skipped_ticks": self._skipped_ticks,
+            "queue_size": self._pending_queue_size,
+            "seen_keys": self.collector.seen_count,
+            "series_count": len(self._series_by_key),
+            "rss_kib": self._rss_fn(),
+            "max_rss_kib": self.config.max_rss_kib,
+            "memory_guard_active": self._memory_guard_active,
+            "memory_throttled_count": self._memory_throttled_count,
+            "storage": self.raw_store.status(),
+        }
+
+    def recent_logs(self) -> List[Dict[str, object]]:
+        return list(self._logs)
+
+    def _write_heartbeat(self, *, running: bool = True) -> None:
+        try:
+            _atomic_write_json(self.heartbeat_path, self.status(running=running))
+        except OSError:
+            pass
+
+
+def install_signal_handlers(worker: MonitoringWorker) -> None:
+    def _handle(_signum, _frame):
+        worker.stop()
+
+    signal.signal(signal.SIGTERM, _handle)
+    signal.signal(signal.SIGINT, _handle)
