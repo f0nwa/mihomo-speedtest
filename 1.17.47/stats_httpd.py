@@ -1397,6 +1397,22 @@ def make_handler(docroot, state_dir=None, runtime_dir=None, app_dir=None):
             paths = monitoring_api.default_paths()
             sub = rel[len("api/v1/monitoring/"):]
 
+            if sub in ("switch", "revert"):
+                if self.command != "POST":
+                    self._send_json_with_headers(
+                        405, {"error": "method_not_allowed"}, (("Allow", "POST"),)
+                    )
+                    return
+                body = self._read_json()
+                if body is None:
+                    return
+                if sub == "switch":
+                    sc, pl = monitoring_api.execute_manual_switch(body, data_dir=paths["data_dir"])
+                else:
+                    sc, pl = monitoring_api.execute_manual_revert(body, data_dir=paths["data_dir"])
+                self._send_json(sc, pl)
+                return
+
             if sub == "control":
                 if self.command != "POST":
                     self._send_json_with_headers(
@@ -1451,6 +1467,14 @@ def make_handler(docroot, state_dir=None, runtime_dir=None, app_dir=None):
 
             if sub == "services":
                 self._send_json(200, monitoring_api.read_services(data_dir=paths["data_dir"]))
+                return
+
+            if sub == "switches":
+                self._send_json(200, monitoring_api.read_switches(data_dir=paths["data_dir"]))
+                return
+
+            if sub == "subscriptions":
+                self._send_json(200, monitoring_api.read_subscriptions(data_dir=paths["data_dir"]))
                 return
 
             if sub == "history":
