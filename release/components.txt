@@ -89,6 +89,9 @@ FILE|web|monitoring/custom_monitors.py|/opt/etc/mihomo-speedtest/monitoring/cust
 FILE|web|monitoring/manual_checks.py|/opt/etc/mihomo-speedtest/monitoring/manual_checks.py|0644|py
 FILE|web|monitoring/tools_report.py|/opt/etc/mihomo-speedtest/monitoring/tools_report.py|0644|py
 FILE|web|monitoring/notifications.py|/opt/etc/mihomo-speedtest/monitoring/notifications.py|0644|py
+FILE|web|monitoring/quality.py|/opt/etc/mihomo-speedtest/monitoring/quality.py|0644|py
+FILE|web|monitoring/node_prefs.py|/opt/etc/mihomo-speedtest/monitoring/node_prefs.py|0644|py
+FILE|web|monitoring/pool_strategies.py|/opt/etc/mihomo-speedtest/monitoring/pool_strategies.py|0644|py
 FILE|web|monitoring/monitoring_init.sh|/opt/etc/mihomo-speedtest/monitoring_init.sh|0755|sh
 
 FILE|installer|uninstall.sh|/opt/etc/mihomo-speedtest/uninstall.sh|0755|sh
