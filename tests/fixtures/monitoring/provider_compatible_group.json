@@ -1,0 +1,20 @@
+{
+  "name": "group_auto_synthetic",
+  "type": "Proxy",
+  "vehicleType": "Compatible",
+  "testUrl": "https://www.gstatic.com/generate_204",
+  "updatedAt": "2026-12-27T08:45:00.000000000+03:00",
+  "proxies": [
+    {
+      "id": "synth-compat-de-01",
+      "name": "DE-Frankfurt-01",
+      "provider-name": "sub_alpha",
+      "type": "Vless",
+      "alive": true,
+      "history": [
+        {"time": "2026-12-27T08:45:00.170000000+03:00", "delay": 84}
+      ],
+      "extra": {}
+    }
+  ]
+}

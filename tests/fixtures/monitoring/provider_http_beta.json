@@ -1,0 +1,49 @@
+{
+  "name": "sub_beta",
+  "type": "Proxy",
+  "vehicleType": "HTTP",
+  "testUrl": "https://www.gstatic.com/generate_204",
+  "updatedAt": "2026-12-27T05:45:00.000000000Z",
+  "proxies": [
+    {
+      "id": "synth-beta-de-01",
+      "name": "DE-Frankfurt-01",
+      "provider-name": "sub_beta",
+      "type": "Vless",
+      "alive": true,
+      "udp": true,
+      "history": [
+        {"time": "2026-12-27T05:40:00.180000000Z", "delay": 104},
+        {"time": "2026-12-27T05:45:00.170000000+00:00", "delay": 109}
+      ],
+      "extra": {
+        "https://www.gstatic.com/generate_204": {
+          "alive": true,
+          "history": [
+            {"time": "2026-12-27T05:40:00.180000000Z", "delay": 104},
+            {"time": "2026-12-27T05:45:00.170000000+00:00", "delay": 109}
+          ]
+        }
+      }
+    },
+    {
+      "id": "synth-beta-us-02",
+      "name": "US-NewYork-02",
+      "provider-name": "sub_beta",
+      "type": "Hysteria2",
+      "alive": false,
+      "udp": true,
+      "history": [
+        {"time": "2026-12-27T05:45:00.250000000Z", "delay": 0}
+      ],
+      "extra": {
+        "https://example.invalid/manual-probe": {
+          "alive": true,
+          "history": [
+            {"time": "2026-12-27T05:46:12.000000000Z", "delay": 215}
+          ]
+        }
+      }
+    }
+  ]
+}

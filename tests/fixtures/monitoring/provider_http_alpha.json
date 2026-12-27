@@ -1,0 +1,86 @@
+{
+  "name": "sub_alpha",
+  "type": "Proxy",
+  "vehicleType": "HTTP",
+  "testUrl": "https://www.gstatic.com/generate_204",
+  "updatedAt": "2026-12-27T08:45:00.000000000+03:00",
+  "subscriptionInfo": {
+    "Upload": 1073741824,
+    "Download": 21474836480,
+    "Total": 107374182400,
+    "Expire": 1800000000
+  },
+  "proxies": [
+    {
+      "id": "synth-alpha-de-01",
+      "name": "DE-Frankfurt-01",
+      "provider-name": "sub_alpha",
+      "type": "Vless",
+      "alive": true,
+      "udp": true,
+      "xudp": true,
+      "tfo": false,
+      "mptcp": false,
+      "smux": false,
+      "history": [
+        {"time": "2026-12-27T08:00:00.100000000+03:00", "delay": 82},
+        {"time": "2026-12-27T08:05:00.120000000+03:00", "delay": 85},
+        {"time": "2026-12-27T08:10:00.150000000+03:00", "delay": 79},
+        {"time": "2026-12-27T08:15:00.110000000+03:00", "delay": 88},
+        {"time": "2026-12-27T08:20:00.140000000+03:00", "delay": 91},
+        {"time": "2026-12-27T08:25:00.130000000+03:00", "delay": 0},
+        {"time": "2026-12-27T08:30:00.160000000+03:00", "delay": 86},
+        {"time": "2026-12-27T08:35:00.190000000+03:00", "delay": 83},
+        {"time": "2026-12-27T08:40:00.180000000+03:00", "delay": 80},
+        {"time": "2026-12-27T08:45:00.170000000+03:00", "delay": 84}
+      ],
+      "extra": {
+        "https://www.gstatic.com/generate_204": {
+          "alive": true,
+          "history": [
+            {"time": "2026-12-27T08:00:00.100000000+03:00", "delay": 82},
+            {"time": "2026-12-27T08:05:00.120000000+03:00", "delay": 85},
+            {"time": "2026-12-27T08:10:00.150000000+03:00", "delay": 79},
+            {"time": "2026-12-27T08:15:00.110000000+03:00", "delay": 88},
+            {"time": "2026-12-27T08:20:00.140000000+03:00", "delay": 91},
+            {"time": "2026-12-27T08:25:00.130000000+03:00", "delay": 0},
+            {"time": "2026-12-27T08:30:00.160000000+03:00", "delay": 86},
+            {"time": "2026-12-27T08:35:00.190000000+03:00", "delay": 83},
+            {"time": "2026-12-27T08:40:00.180000000+03:00", "delay": 80},
+            {"time": "2026-12-27T08:45:00.170000000+03:00", "delay": 84}
+          ]
+        },
+        "https://cp.cloudflare.com/generate_204": {
+          "alive": true,
+          "history": [
+            {"time": "2026-12-27T08:42:10.500000000+03:00", "delay": 112}
+          ]
+        }
+      }
+    },
+    {
+      "id": "synth-alpha-nl-02",
+      "name": "NL-Amsterdam-02",
+      "provider-name": "sub_alpha",
+      "type": "Trojan",
+      "alive": true,
+      "udp": true,
+      "history": [
+        {"time": "2026-12-27T08:35:00.050000000+03:00", "delay": 64},
+        {"time": "2026-12-27T08:40:00.060000000+03:00", "delay": 67},
+        {"time": "2026-12-27T08:45:00.070000000+03:00", "delay": 65}
+      ],
+      "extra": {}
+    },
+    {
+      "id": "synth-alpha-fi-03",
+      "name": "FI-Helsinki-03",
+      "provider-name": "sub_alpha",
+      "type": "Shadowsocks",
+      "alive": false,
+      "udp": false,
+      "history": [],
+      "extra": {}
+    }
+  ]
+}

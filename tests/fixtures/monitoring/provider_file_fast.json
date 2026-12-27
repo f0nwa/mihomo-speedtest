@@ -1,0 +1,23 @@
+{
+  "name": "fast",
+  "type": "Proxy",
+  "vehicleType": "File",
+  "testUrl": "https://www.gstatic.com/generate_204",
+  "updatedAt": "2026-12-27T08:45:00.000000000+03:00",
+  "proxies": [
+    {
+      "id": "synth-fast-de-01",
+      "name": "DE-Frankfurt-01",
+      "provider-name": "fast",
+      "type": "Vless",
+      "alive": true,
+      "udp": true,
+      "history": [
+        {"time": "2026-12-27T08:43:00.000000000+03:00", "delay": 81},
+        {"time": "2026-12-27T08:44:00.000000000+03:00", "delay": 83},
+        {"time": "2026-12-27T08:45:00.000000000+03:00", "delay": 80}
+      ],
+      "extra": {}
+    }
+  ]
+}
