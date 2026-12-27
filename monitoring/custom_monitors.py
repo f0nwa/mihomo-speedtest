@@ -499,3 +499,206 @@ def run_ping_probe(
             status="fail",
             detail=str(exc),
         )
+
+
+def run_dns_probe(
+    monitor: CustomMonitor,
+    *,
+    resolver_fn: Optional[Callable[[str], List[str]]] = None,
+) -> MonitorProbeResult:
+    """Локальная проверка DNS; запрос через прокси не подменяется прямым."""
+    if monitor.route.lower().startswith("proxy:"):
+        return MonitorProbeResult(
+            monitor_id=monitor.monitor_id,
+            kind="dns",
+            target=monitor.target,
+            route=monitor.route,
+            probe_location="proxy_unavailable",
+            status="unsupported",
+            detail="Системный DNS не подменяет запрос через прокси",
+        )
+    t0 = time.monotonic()
+    try:
+        if resolver_fn is not None:
+            addrs = resolver_fn(monitor.target)
+        else:
+            infos = socket.getaddrinfo(monitor.target, 443, type=socket.SOCK_STREAM)
+            addrs = sorted({info[4][0] for info in infos if info and info[4]})
+        ms = int((time.monotonic() - t0) * 1000)
+        if not addrs:
+            return MonitorProbeResult(
+                monitor_id=monitor.monitor_id,
+                kind="dns",
+                target=monitor.target,
+                route=monitor.route,
+                probe_location="router_local",
+                status="fail",
+                delay_ms=ms,
+                detail="DNS не вернул адресов",
+            )
+        return MonitorProbeResult(
+            monitor_id=monitor.monitor_id,
+            kind="dns",
+            target=monitor.target,
+            route=monitor.route,
+            probe_location="router_local",
+            status="ok",
+            delay_ms=ms,
+            detail=f"DNS OK ({addrs[0]})",
+        )
+    except OSError as exc:
+        return MonitorProbeResult(
+            monitor_id=monitor.monitor_id,
+            kind="dns",
+            target=monitor.target,
+            route=monitor.route,
+            probe_location="router_local",
+            status="fail",
+            detail=str(exc),
+        )
+
+
+def run_tls_probe(
+    monitor: CustomMonitor,
+    *,
+    ssl_module=None,
+    cert_fetcher: Optional[Callable[[str, int, float], int]] = None,
+) -> MonitorProbeResult:
+    """Проверяет срок действия TLS-сертификата; без подмены прокси прямым."""
+    if monitor.route.lower().startswith("proxy:"):
+        return MonitorProbeResult(
+            monitor_id=monitor.monitor_id,
+            kind="tls",
+            target=monitor.target,
+            route=monitor.route,
+            probe_location="proxy_unavailable",
+            status="unsupported",
+            detail="Прямой TLS-handshake не подменяет запрос через прокси",
+        )
+    host, _, port_s = monitor.target.rpartition(":")
+    host_clean = host.strip("[]")
+    port = int(port_s) if port_s.isdigit() else 443
+
+    t0 = time.monotonic()
+    if cert_fetcher is not None:
+        try:
+            days_left = int(cert_fetcher(host_clean, port, monitor.timeout_s))
+            ms = int((time.monotonic() - t0) * 1000)
+            ok = days_left > 0
+            return MonitorProbeResult(
+                monitor_id=monitor.monitor_id,
+                kind="tls",
+                target=monitor.target,
+                route=monitor.route,
+                probe_location="router_local",
+                status="ok" if ok else "fail",
+                delay_ms=ms,
+                detail=f"TLS сертификат: осталось {days_left} дн." if ok else "TLS сертификат просрочен",
+                tls_days_left=days_left,
+            )
+        except OSError as exc:
+            return MonitorProbeResult(
+                monitor_id=monitor.monitor_id,
+                kind="tls",
+                target=monitor.target,
+                route=monitor.route,
+                probe_location="router_local",
+                status="fail",
+                detail=str(exc),
+            )
+
+    mod = ssl_module
+    if mod is None:
+        try:
+            import ssl as _ssl
+            mod = _ssl
+        except ImportError:
+            return MonitorProbeResult(
+                monitor_id=monitor.monitor_id,
+                kind="tls",
+                target=monitor.target,
+                route=monitor.route,
+                probe_location="router_local",
+                status="unsupported",
+                detail="Модуль ssl недоступен в текущем Python",
+            )
+    if mod is False:
+        return MonitorProbeResult(
+            monitor_id=monitor.monitor_id,
+            kind="tls",
+            target=monitor.target,
+            route=monitor.route,
+            probe_location="router_local",
+            status="unsupported",
+            detail="Модуль ssl недоступен",
+        )
+
+    try:
+        ctx = mod.create_default_context()
+        with socket.create_connection((host_clean, port), timeout=monitor.timeout_s) as sock:
+            with ctx.wrap_socket(sock, server_hostname=host_clean) as ssock:
+                cert = ssock.getpeercert()
+        ms = int((time.monotonic() - t0) * 1000)
+        not_after = cert.get("notAfter") if isinstance(cert, dict) else None
+        if not not_after:
+            return MonitorProbeResult(
+                monitor_id=monitor.monitor_id,
+                kind="tls",
+                target=monitor.target,
+                route=monitor.route,
+                probe_location="router_local",
+                status="fail",
+                delay_ms=ms,
+                detail="Не удалось прочитать срок сертификата",
+            )
+        exp_ts = mod.cert_time_to_seconds(not_after)
+        days_left = int((exp_ts - time.time()) // 86400)
+        ok = days_left > 0
+        return MonitorProbeResult(
+            monitor_id=monitor.monitor_id,
+            kind="tls",
+            target=monitor.target,
+            route=monitor.route,
+            probe_location="router_local",
+            status="ok" if ok else "fail",
+            delay_ms=ms,
+            detail=f"TLS OK ({days_left} дн.)" if ok else "TLS сертификат просрочен",
+            tls_days_left=days_left,
+        )
+    except OSError as exc:
+        return MonitorProbeResult(
+            monitor_id=monitor.monitor_id,
+            kind="tls",
+            target=monitor.target,
+            route=monitor.route,
+            probe_location="router_local",
+            status="fail",
+            detail=str(exc),
+        )
+
+
+def run_monitor_probe(
+    monitor: CustomMonitor,
+    *,
+    proxy_url: Optional[str] = None,
+    max_bytes: int = MAX_HTTP_RESPONSE_BYTES,
+) -> MonitorProbeResult:
+    if monitor.kind in ("http", "keyword"):
+        return run_http_probe(monitor, proxy_url=proxy_url, max_bytes=max_bytes)
+    if monitor.kind == "tcp":
+        return run_tcp_probe(monitor)
+    if monitor.kind == "ping":
+        return run_ping_probe(monitor)
+    if monitor.kind == "dns":
+        return run_dns_probe(monitor)
+    if monitor.kind == "tls":
+        return run_tls_probe(monitor)
+    return MonitorProbeResult(
+        monitor_id=monitor.monitor_id,
+        kind=monitor.kind,
+        target=monitor.target,
+        route=monitor.route,
+        probe_location="unknown",
+        status="unsupported",
+        detail=f"Неподдерживаемый тип монитора: {monitor.kind}",
+    )

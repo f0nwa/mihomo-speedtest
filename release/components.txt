@@ -85,6 +85,7 @@ FILE|web|monitoring/services.py|/opt/etc/mihomo-speedtest/monitoring/services.py
 FILE|web|monitoring/matrix.py|/opt/etc/mihomo-speedtest/monitoring/matrix.py|0644|py
 FILE|web|monitoring/switcher.py|/opt/etc/mihomo-speedtest/monitoring/switcher.py|0644|py
 FILE|web|monitoring/subscriptions.py|/opt/etc/mihomo-speedtest/monitoring/subscriptions.py|0644|py
+FILE|web|monitoring/custom_monitors.py|/opt/etc/mihomo-speedtest/monitoring/custom_monitors.py|0644|py
 FILE|web|monitoring/monitoring_init.sh|/opt/etc/mihomo-speedtest/monitoring_init.sh|0755|sh
 
 FILE|installer|uninstall.sh|/opt/etc/mihomo-speedtest/uninstall.sh|0755|sh

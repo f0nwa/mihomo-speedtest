@@ -21,9 +21,11 @@ sys.path.insert(0, ROOT)
 from monitoring.custom_monitors import (
     CustomMonitor,
     CustomMonitorStore,
+    run_dns_probe,
     run_http_probe,
     run_ping_probe,
     run_tcp_probe,
+    run_tls_probe,
     validate_monitor_spec,
 )
 
@@ -95,6 +97,65 @@ class CustomMonitorsTests(unittest.TestCase):
         self.assertIsNotNone(validate_monitor_spec("http", "https://example.com", route="DIRECT", allow_direct=False))
         self.assertIsNone(validate_monitor_spec("http", "https://example.com", route="DIRECT", allow_direct=True))
         self.assertIsNotNone(validate_monitor_spec("ping", "1.1.1.1", route="proxy:DE-01"))
+
+    def test_keyword_size_limit_timeout_dns_and_tls_no_proxy_substitution(self):
+        import time
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path == "/slow":
+                    time.sleep(0.4)
+                    body = b"slow-ok"
+                elif self.path == "/big":
+                    body = b"A" * 5000
+                else:
+                    body = b"status: OPERATIONAL"
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                try:
+                    self.wfile.write(body)
+                except BrokenPipeError:
+                    pass
+            def log_message(self, fmt, *args):
+                pass
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        port = srv.server_address[1]
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            # Keyword найден / не найден
+            m_ok = CustomMonitor("k1", "KW", "keyword", f"http://127.0.0.1:{port}/", keyword="OPERATIONAL")
+            self.assertEqual(run_http_probe(m_ok).status, "ok")
+            m_miss = CustomMonitor("k2", "KW", "keyword", f"http://127.0.0.1:{port}/", keyword="MISSING")
+            self.assertEqual(run_http_probe(m_miss).status, "fail")
+
+            # Превышение лимита размера ответа
+            m_big = CustomMonitor("k3", "Big", "keyword", f"http://127.0.0.1:{port}/big", keyword="A")
+            self.assertEqual(run_http_probe(m_big, max_bytes=1024).status, "fail")
+
+            # Таймаут
+            m_slow = CustomMonitor("k4", "Slow", "keyword", f"http://127.0.0.1:{port}/slow", keyword="slow", timeout_s=0.1)
+            self.assertEqual(run_http_probe(m_slow).status, "fail")
+
+            # DNS: успех, отказ и запрет подмены прокси
+            m_dns = CustomMonitor("d1", "DNS", "dns", "example.com")
+            self.assertEqual(run_dns_probe(m_dns, resolver_fn=lambda h: ["93.184.216.34"]).status, "ok")
+            m_dns_px = CustomMonitor("d2", "DNS-px", "dns", "example.com", route="proxy:DE-01")
+            self.assertEqual(run_dns_probe(m_dns_px).status, "unsupported")
+
+            # TLS: срок сертификата, отсутствие ssl, запрет подмены прокси
+            m_tls = CustomMonitor("t1", "TLS", "tls", "example.com:443")
+            r_tls = run_tls_probe(m_tls, cert_fetcher=lambda h, p, t: 45)
+            self.assertEqual(r_tls.status, "ok")
+            self.assertEqual(r_tls.tls_days_left, 45)
+            r_tls_nossl = run_tls_probe(m_tls, ssl_module=False)
+            self.assertEqual(r_tls_nossl.status, "unsupported")
+            m_tls_px = CustomMonitor("t2", "TLS-px", "tls", "example.com:443", route="proxy:DE-01")
+            self.assertEqual(run_tls_probe(m_tls_px).status, "unsupported")
+        finally:
+            srv.shutdown()
+            srv.server_close()
 
 
 suite = unittest.defaultTestLoader.loadTestsFromTestCase(CustomMonitorsTests)
