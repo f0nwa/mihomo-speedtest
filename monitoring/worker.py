@@ -529,6 +529,8 @@ class MonitoringWorker:
             "series_count": len(self._series_by_key),
             "rss_kib": self._rss_fn(),
             "max_rss_kib": self.config.max_rss_kib,
+            "poll_interval_s": int(self.config.poll_interval_s),
+            "flush_interval_s": int(self.config.flush_interval_s),
             "memory_guard_active": self._memory_guard_active,
             "memory_throttled_count": self._memory_throttled_count,
             "storage": self.raw_store.status(),

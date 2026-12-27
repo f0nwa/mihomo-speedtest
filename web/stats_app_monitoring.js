@@ -314,6 +314,18 @@ export function renderMonitoring() {
     top.appendChild(actions);
     head.appendChild(top);
 
+    var pollSec = (st && st.poll_interval_s) ? Math.round(st.poll_interval_s) : 60;
+    var flushMin = (st && st.flush_interval_s) ? Math.max(1, Math.round(st.flush_interval_s / 60)) : 30;
+    var schedBar = el('div', 'mon-schedule-bar');
+    schedBar.appendChild(el('span', 'mon-pill mon-pill-info', 'Постоянный фон'));
+    schedBar.appendChild(el(
+      'span',
+      'hint',
+      'Опрос API Mihomo каждые ' + pollSec + ' с (штатные проверки, без лишнего трафика) · запись на USB раз в ' +
+      flushMin + ' мин · работает независимо от расписания Speedtest.'
+    ));
+    head.appendChild(schedBar);
+
     // Подвкладки раздела (сегментный стиль .xk-mode node-tabs, как в «Статистике»)
     var tabs = el('div', 'xk-mode node-tabs mon-tabs');
     tabs.setAttribute('role', 'tablist');

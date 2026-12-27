@@ -214,6 +214,8 @@ def read_worker_status(
         "skipped_ticks": hb.get("skipped_ticks", 0) if hb else 0,
         "rss_kib": hb.get("rss_kib") if hb else None,
         "max_rss_kib": hb.get("max_rss_kib") if hb else None,
+        "poll_interval_s": hb.get("poll_interval_s", 60) if hb else int(os.environ.get("MONITORING_POLL_INTERVAL", "60")),
+        "flush_interval_s": hb.get("flush_interval_s", 1800) if hb else int(os.environ.get("MONITORING_FLUSH_INTERVAL", "1800")),
         "storage": hb.get("storage") if hb else None,
     }
 

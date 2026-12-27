@@ -1026,6 +1026,8 @@ button.small.cx-svc-back,.cx-svc-back{display:none;margin-bottom:12px}
 .mon-actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 .mon-actions button.submit,.mon-switch-dialog button.submit{margin-top:0}
 .mon-tabs{margin-top:14px}
+.mon-schedule-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:10px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg,#0e151b)}
+.mon-schedule-bar .hint{margin:0}
 button.small.mon-btn-active{background:var(--accent);color:var(--accent-ink,#0b1318);border-color:var(--accent);font-weight:600}
 .mon-nodes-table .sort-btn{background:none;border:0;color:inherit;font:inherit;font-weight:inherit;padding:0;cursor:pointer;display:inline-flex;align-items:center;gap:4px}
 .mon-nodes-table .sort-btn:hover{color:var(--fg)}
