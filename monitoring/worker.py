@@ -171,6 +171,8 @@ class MonitoringWorker:
 
         self.lock = SingleInstanceLock(os.path.join(config.tmp_dir, "worker.lock"))
         self.heartbeat_path = os.path.join(config.tmp_dir, "heartbeat.json")
+        self.logs_path = os.path.join(config.tmp_dir, "logs.json")
+        self.control_path = os.path.join(config.tmp_dir, "control.json")
         self.registry_path = os.path.join(config.data_dir, "series_registry.json")
 
         self.raw_store = BlockStore(
@@ -325,8 +327,26 @@ class MonitoringWorker:
             self.collector.prune_seen(self.config.max_seen_keys)
         return False
 
+    def _poll_control_file(self) -> None:
+        if not os.path.exists(self.control_path):
+            return
+        try:
+            with open(self.control_path, "r", encoding="utf-8") as fh:
+                cmd = json.load(fh)
+            os.unlink(self.control_path)
+        except (OSError, ValueError):
+            return
+        if not isinstance(cmd, dict):
+            return
+        action = cmd.get("action")
+        if action == "pause" and not self._paused:
+            self.pause("api_request")
+        elif action == "resume" and self._paused:
+            self.resume()
+
     def run_once(self) -> Dict[str, object]:
         """Выполняет один шаг пассивного опроса без накопления очереди."""
+        self._poll_control_file()
         now_s = self._now()
         mono_s = self._mono()
         self._last_poll_ts = now_s
@@ -522,6 +542,24 @@ class MonitoringWorker:
             _atomic_write_json(self.heartbeat_path, self.status(running=running))
         except OSError:
             pass
+        try:
+            parent = os.path.dirname(os.path.abspath(self.logs_path))
+            os.makedirs(parent, exist_ok=True)
+            fd, tmp_path = tempfile.mkstemp(prefix=".mst-log-", suffix=".tmp", dir=parent)
+            try:
+                payload = json.dumps(list(self._logs), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+                with os.fdopen(fd, "wb") as fh:
+                    fh.write(payload)
+                    fh.flush()
+                os.replace(tmp_path, self.logs_path)
+            finally:
+                if os.path.exists(tmp_path):
+                    try:
+                        os.unlink(tmp_path)
+                    except OSError:
+                        pass
+        except OSError:
+            pass
 
 
 def install_signal_handlers(worker: MonitoringWorker) -> None:
@@ -530,3 +568,45 @@ def install_signal_handlers(worker: MonitoringWorker) -> None:
 
     signal.signal(signal.SIGTERM, _handle)
     signal.signal(signal.SIGINT, _handle)
+
+
+def main() -> int:
+    """Точка входа фоновой службы мониторинга."""
+    from monitoring.mihomo_client import load_controller_config
+
+    base_dir = os.environ.get("DIR", "/opt/etc/mihomo-speedtest")
+    mihomo_dir = os.environ.get("MIHOMO_DIR", "/opt/etc/mihomo")
+    config_yaml = os.environ.get("CONFIG", os.path.join(mihomo_dir, "config.yaml"))
+    data_dir = os.environ.get("MONITORING_DATA_DIR", os.path.join(base_dir, "monitoring-data"))
+    tmp_dir = os.environ.get("MONITORING_RUNTIME_DIR", "/tmp/mihomo-speedtest-monitoring")
+    poll_s = float(os.environ.get("MONITORING_POLL_INTERVAL", "60"))
+    flush_s = float(os.environ.get("MONITORING_FLUSH_INTERVAL", "1800"))
+    max_rss_kib = int(os.environ.get("MONITORING_MAX_RSS_KIB", str(48 * 1024)))
+
+    if os.path.isfile(config_yaml):
+        ctrl_cfg = load_controller_config(config_yaml)
+    else:
+        from monitoring.mihomo_client import ControllerConfig
+        ctrl_cfg = ControllerConfig()
+
+    client = MihomoClient(ctrl_cfg)
+    wcfg = WorkerConfig(
+        data_dir=data_dir,
+        tmp_dir=tmp_dir,
+        provider_names=ctrl_cfg.provider_names,
+        poll_interval_s=poll_s,
+        flush_interval_s=flush_s,
+        max_rss_kib=max_rss_kib,
+    )
+    worker = MonitoringWorker(client, wcfg)
+    install_signal_handlers(worker)
+    try:
+        worker.run_loop()
+    except AlreadyRunningError as exc:
+        sys.stderr.write(f"{exc}\n")
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

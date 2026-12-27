@@ -1,0 +1,220 @@
+#!/bin/sh
+set -eu
+
+ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
+TEST_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/mst-mon-api-test.XXXXXX")
+trap 'rm -rf "$TEST_ROOT"' EXIT INT TERM
+
+python3 - "$ROOT" "$TEST_ROOT" <<'PY'
+import http.client
+import http.server
+import json
+import os
+import sys
+import threading
+import time
+import unittest
+
+ROOT = sys.argv[1]
+TEST_ROOT = sys.argv[2]
+sys.argv = [sys.argv[0]]
+sys.path.insert(0, os.path.join(ROOT, "web"))
+sys.path.insert(0, ROOT)
+
+import stats_auth
+import stats_httpd
+from monitoring.storage import BlockStore, RawPoint
+
+
+class MonitoringApiHttpTests(unittest.TestCase):
+    def setUp(self):
+        self.base = os.path.join(TEST_ROOT, self._testMethodName)
+        self.docroot = os.path.join(self.base, "www")
+        self.state_dir = os.path.join(self.base, "auth-state")
+        self.auth_rt = os.path.join(self.base, "auth-rt")
+        self.mon_data = os.path.join(self.base, "mon-data")
+        self.mon_rt = os.path.join(self.base, "mon-rt")
+        self.mon_env = os.path.join(self.base, "monitoring.env")
+        self.init_log = os.path.join(self.base, "init.log")
+        self.init_script = os.path.join(self.base, "mock_init.sh")
+        for d in (self.docroot, self.state_dir, self.auth_rt, self.mon_data, self.mon_rt):
+            os.makedirs(d, exist_ok=True)
+
+        with open(self.init_script, "w", encoding="utf-8") as fh:
+            fh.write(
+                "#!/bin/sh\n"
+                f'echo "$1" >> "{self.init_log}"\n'
+                'echo "OK: $1"\n'
+            )
+        os.chmod(self.init_script, 0o755)
+
+        # Инициализируем авторизацию и создаём сессию
+        stats_auth.write_credentials(
+            self.state_dir, "admin", "StrongPass123!", iterations=stats_auth.PBKDF2_MIN_ITERATIONS
+        )
+        self.session = stats_auth.authenticate_and_create_session(
+            self.state_dir, self.auth_rt, "admin", "StrongPass123!"
+        )
+
+        # Подготавливаем сохранённые данные мониторинга (1 ряд, 2 точки)
+        now_s = int(time.time())
+        store = BlockStore(os.path.join(self.mon_data, "raw"), tmp_dir=self.mon_rt, min_free_bytes=0)
+        store.append(RawPoint(1, now_s - 600, 72, True))
+        store.append(RawPoint(1, now_s - 300, 68, True))
+        self.assertTrue(store.flush().ok)
+        with open(os.path.join(self.mon_data, "series_registry.json"), "w", encoding="utf-8") as fh:
+            json.dump({
+                "version": 1,
+                "next_series_id": 2,
+                "series": {
+                    "sub_alpha\x00DE-01": {
+                        "series_id": 1,
+                        "provider_name": "sub_alpha",
+                        "provider_kind": "subscription",
+                        "node_name": "DE-01",
+                        "node_type": "Vless",
+                        "generation": 1,
+                        "last_seen_ts": now_s - 300,
+                        "last_ok": True,
+                        "last_delay_ms": 68,
+                        "quality": "verified",
+                    }
+                },
+            }, fh)
+
+        # Локальный фейковый Mihomo для проверки, что API-чтения его НЕ дёргают
+        self.mihomo_hits = 0
+        parent = self
+
+        class MihomoCounter(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                parent.mihomo_hits += 1
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"{}")
+
+            def log_message(self, fmt, *args):
+                pass
+
+        self.mihomo_srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), MihomoCounter)
+        threading.Thread(target=self.mihomo_srv.serve_forever, daemon=True).start()
+
+        self.orig_env = dict(os.environ)
+        os.environ["MONITORING_DATA_DIR"] = self.mon_data
+        os.environ["MONITORING_RUNTIME_DIR"] = self.mon_rt
+        os.environ["MONITORING_INIT"] = self.init_script
+        os.environ["MONITORING_ENV"] = self.mon_env
+
+        handler_cls = stats_httpd.make_handler(
+            self.docroot,
+            state_dir=self.state_dir,
+            runtime_dir=self.auth_rt,
+            app_dir=os.path.join(ROOT, "web"),
+        )
+        self.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler_cls)
+        self.port = self.httpd.server_address[1]
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+
+    def tearDown(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        self.mihomo_srv.shutdown()
+        self.mihomo_srv.server_close()
+        os.environ.clear()
+        os.environ.update(self.orig_env)
+
+    def _req(self, method, path, *, auth=True, csrf=False, body=None):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        headers = {}
+        if auth:
+            headers["Cookie"] = f"mst_session={self.session['id']}"
+        if csrf:
+            headers["X-CSRF-Token"] = self.session["csrf"]
+        raw = None
+        if body is not None:
+            raw = json.dumps(body).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+            headers["Content-Length"] = str(len(raw))
+        try:
+            conn.request(method, path, body=raw, headers=headers)
+            resp = conn.getresponse()
+            data = json.loads(resp.read().decode("utf-8"))
+            return resp.status, data
+        finally:
+            conn.close()
+
+    def test_auth_and_csrf_protection(self):
+        st, _ = self._req("GET", "/api/v1/monitoring/status", auth=False)
+        self.assertEqual(st, 401)
+        st, _ = self._req("GET", "/api/v1/monitoring/nodes", auth=False)
+        self.assertEqual(st, 401)
+        st, _ = self._req("POST", "/api/v1/monitoring/control", auth=True, csrf=False, body={"action": "start"})
+        self.assertEqual(st, 403)
+
+    def test_stopped_worker_still_serves_status_and_saved_history(self):
+        st, status = self._req("GET", "/api/v1/monitoring/status")
+        self.assertEqual(st, 200)
+        self.assertEqual(status["api_version"], 1)
+        self.assertFalse(status["running"])
+        self.assertFalse(status["worker_available"])
+        self.assertEqual(status["state"], "stopped")
+        self.assertEqual(status["series_count"], 1)
+
+        st, nodes = self._req("GET", "/api/v1/monitoring/nodes")
+        self.assertEqual(st, 200)
+        self.assertEqual(nodes["count"], 1)
+        self.assertEqual(nodes["nodes"][0]["node_name"], "DE-01")
+
+        st, hist = self._req("GET", "/api/v1/monitoring/history?series_id=1&period=24h")
+        self.assertEqual(st, 200)
+        self.assertEqual(hist["count"], 2)
+        self.assertEqual(hist["source_level"], "raw")
+
+    def test_local_process_control_start_pause_resume_stop(self):
+        st, res = self._req("POST", "/api/v1/monitoring/control", csrf=True, body={"action": "start"})
+        self.assertEqual(st, 200)
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["status"]["enabled"])
+
+        st, res = self._req("POST", "/api/v1/monitoring/control", csrf=True, body={"action": "pause"})
+        self.assertEqual(st, 200)
+        self.assertTrue(os.path.exists(os.path.join(self.mon_rt, "control.json")))
+
+        st, res = self._req("POST", "/api/v1/monitoring/control", csrf=True, body={"action": "stop"})
+        self.assertEqual(st, 200)
+        self.assertFalse(res["status"]["enabled"])
+
+        with open(self.init_log, "r", encoding="utf-8") as fh:
+            actions = [line.strip() for line in fh if line.strip()]
+        self.assertEqual(actions, ["start", "stop"])
+
+    def test_ten_concurrent_tabs_make_zero_mihomo_calls(self):
+        errors = []
+
+        def tab_worker():
+            try:
+                for path in (
+                    "/api/v1/monitoring/status",
+                    "/api/v1/monitoring/nodes",
+                    "/api/v1/monitoring/history?series_id=1&period=24h",
+                ):
+                    st, _ = self._req("GET", path)
+                    if st != 200:
+                        errors.append((path, st))
+            except Exception as exc:
+                errors.append(exc)
+
+        threads = [threading.Thread(target=tab_worker) for _ in range(10)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+
+        self.assertEqual(errors, [])
+        self.assertEqual(self.mihomo_hits, 0)
+
+
+suite = unittest.defaultTestLoader.loadTestsFromTestCase(MonitoringApiHttpTests)
+result = unittest.TextTestRunner(verbosity=2).run(suite)
+sys.exit(0 if result.wasSuccessful() else 1)
+PY

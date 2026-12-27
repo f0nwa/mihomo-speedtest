@@ -70,6 +70,19 @@ from http.cookies import SimpleCookie
 import stats_auth
 import stats_files
 
+# Пакет monitoring может лежать либо рядом с stats_httpd.py (на роутере в
+# /opt/etc/mihomo-speedtest/monitoring), либо на уровень выше (в репозитории).
+for _mon_root in (
+    os.path.dirname(os.path.abspath(__file__)),
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+):
+    if _mon_root not in sys.path and os.path.isdir(os.path.join(_mon_root, "monitoring")):
+        sys.path.insert(0, _mon_root)
+try:
+    from monitoring import api as monitoring_api
+except ImportError:
+    monitoring_api = None
+
 
 AUTH_COOKIE = "mst_session"
 AUTH_BODY_LIMIT = 16 * 1024
@@ -1376,6 +1389,85 @@ def make_handler(docroot, state_dir=None, runtime_dir=None, app_dir=None):
                 return
             self._send_json_with_headers(200, result)
 
+        def _handle_monitoring(self, rel):
+            if monitoring_api is None:
+                self._send_json(503, {"error": "monitoring_unavailable"})
+                return
+            paths = monitoring_api.default_paths()
+            sub = rel[len("api/v1/monitoring/"):]
+
+            if sub == "control":
+                if self.command != "POST":
+                    self._send_json_with_headers(
+                        405, {"error": "method_not_allowed"}, (("Allow", "POST"),)
+                    )
+                    return
+                body = self._read_json()
+                if body is None:
+                    return
+                action = body.get("action")
+                if not isinstance(action, str):
+                    self._send_json(400, {"error": "invalid_request"})
+                    return
+                status_code, payload = monitoring_api.control_worker(
+                    action,
+                    data_dir=paths["data_dir"],
+                    runtime_dir=paths["runtime_dir"],
+                    init_script=paths["init_script"],
+                    env_path=paths["env_path"],
+                )
+                self._send_json(status_code, payload)
+                return
+
+            if self.command not in ("GET", "HEAD"):
+                self._send_json_with_headers(
+                    405, {"error": "method_not_allowed"}, (("Allow", "GET, HEAD"),)
+                )
+                return
+
+            if sub == "status":
+                self._send_json(
+                    200,
+                    monitoring_api.read_worker_status(
+                        data_dir=paths["data_dir"],
+                        runtime_dir=paths["runtime_dir"],
+                        env_path=paths["env_path"],
+                    ),
+                )
+                return
+
+            if sub == "nodes":
+                self._send_json(200, monitoring_api.read_nodes(data_dir=paths["data_dir"]))
+                return
+
+            if sub == "logs":
+                self._send_json(200, monitoring_api.read_logs(runtime_dir=paths["runtime_dir"]))
+                return
+
+            if sub == "history":
+                query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+                sid_raw = (query.get("series_id") or [""])[0]
+                period = (query.get("period") or ["24h"])[0]
+                try:
+                    sid = int(sid_raw)
+                except ValueError:
+                    self._send_json(400, {"error": "invalid_series_id"})
+                    return
+                try:
+                    payload = monitoring_api.read_history(
+                        data_dir=paths["data_dir"],
+                        runtime_dir=paths["runtime_dir"],
+                        series_id=sid,
+                        period=period,
+                    )
+                except ValueError:
+                    self._send_json(400, {"error": "invalid_period"})
+                    return
+                self._send_json(200, payload)
+                return
+
+            self._send_json(404, {"error": "not_found"})
+
         def _handle(self):
             self._body_consumed = False
             rel, ok = self._normalize_rel(self.path)
@@ -1437,6 +1529,10 @@ def make_handler(docroot, state_dir=None, runtime_dir=None, app_dir=None):
 
             if rel is not None and rel.startswith("api/fm/"):
                 self._handle_files(rel)
+                return
+
+            if rel is not None and rel.startswith("api/v1/monitoring/"):
+                self._handle_monitoring(rel)
                 return
 
             if rel in API_ROUTES:
