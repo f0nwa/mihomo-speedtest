@@ -1579,6 +1579,23 @@ install_files() {
   mkdir -p "$INITD_DIR" 2>/dev/null || true
   atomic_install "$SELFDIR/stats_init.sh" "$INITD_SCRIPT" || return 1
   chmod +x "$INITD_SCRIPT"
+  # Служба мониторинга (по умолчанию выключена, включается только из панели).
+  if [ -f "$SELFDIR/monitoring_init.sh" ]; then
+    atomic_install "$SELFDIR/monitoring_init.sh" "$DIR/monitoring_init.sh" || return 1
+    chmod +x "$DIR/monitoring_init.sh"
+    atomic_install "$SELFDIR/monitoring_init.sh" "$INITD_DIR/S81speedtest-monitoring" || return 1
+    chmod +x "$INITD_DIR/S81speedtest-monitoring"
+  fi
+  if [ -f "$SELFDIR/worker.py" ] || [ -f "$SELFDIR/monitoring/worker.py" ]; then
+    mkdir -p "$DIR/monitoring" 2>/dev/null || return 1
+    for mon_f in __init__.py passive_parser.py intervals.py storage.py retention.py mihomo_client.py worker.py api.py; do
+      if [ -f "$SELFDIR/monitoring/$mon_f" ]; then
+        atomic_install "$SELFDIR/monitoring/$mon_f" "$DIR/monitoring/$mon_f" || return 1
+      elif [ -f "$SELFDIR/$mon_f" ]; then
+        atomic_install "$SELFDIR/$mon_f" "$DIR/monitoring/$mon_f" || return 1
+      fi
+    done
+  fi
   # Символическая ссылка mihomo-speedtest ставится отдельным подшагом в
   # main() (ensure_mihomo_speedtest_symlink) - после галочки файлов.
 }

@@ -69,6 +69,15 @@ FILE|web|web/stats_codemirror.css|/opt/etc/mihomo-speedtest/stats_codemirror.css
 FILE|web|web/render_progress.awk|/opt/etc/mihomo-speedtest/render_progress.awk|0644|awk
 FILE|web|web/stats_service.sh|/opt/etc/mihomo-speedtest/stats_service.sh|0755|sh
 FILE|web|web/stats_init.sh|/opt/etc/init.d/S80speedtest-stats|0755|sh
+FILE|web|monitoring/__init__.py|/opt/etc/mihomo-speedtest/monitoring/__init__.py|0644|py
+FILE|web|monitoring/passive_parser.py|/opt/etc/mihomo-speedtest/monitoring/passive_parser.py|0644|py
+FILE|web|monitoring/intervals.py|/opt/etc/mihomo-speedtest/monitoring/intervals.py|0644|py
+FILE|web|monitoring/storage.py|/opt/etc/mihomo-speedtest/monitoring/storage.py|0644|py
+FILE|web|monitoring/retention.py|/opt/etc/mihomo-speedtest/monitoring/retention.py|0644|py
+FILE|web|monitoring/mihomo_client.py|/opt/etc/mihomo-speedtest/monitoring/mihomo_client.py|0644|py
+FILE|web|monitoring/worker.py|/opt/etc/mihomo-speedtest/monitoring/worker.py|0644|py
+FILE|web|monitoring/api.py|/opt/etc/mihomo-speedtest/monitoring/api.py|0644|py
+FILE|web|monitoring/monitoring_init.sh|/opt/etc/mihomo-speedtest/monitoring_init.sh|0755|sh
 
 FILE|installer|uninstall.sh|/opt/etc/mihomo-speedtest/uninstall.sh|0755|sh
 FILE|installer|install.sh|/opt/etc/mihomo-speedtest/install.sh|0755|sh

@@ -35,10 +35,15 @@ VALID_CONTROL_ACTIONS = ("start", "stop", "restart", "pause", "resume")
 
 def default_paths() -> Dict[str, str]:
     base_dir = os.environ.get("DIR", "/opt/etc/mihomo-speedtest")
+    init_default = "/opt/etc/init.d/S81speedtest-monitoring"
+    if not os.path.isfile(init_default):
+        fallback_init = os.path.join(base_dir, "monitoring_init.sh")
+        if os.path.isfile(fallback_init):
+            init_default = fallback_init
     return {
         "data_dir": os.environ.get("MONITORING_DATA_DIR", os.path.join(base_dir, "monitoring-data")),
         "runtime_dir": os.environ.get("MONITORING_RUNTIME_DIR", "/tmp/mihomo-speedtest-monitoring"),
-        "init_script": os.environ.get("MONITORING_INIT", "/opt/etc/init.d/S81speedtest-monitoring"),
+        "init_script": os.environ.get("MONITORING_INIT", init_default),
         "env_path": os.environ.get("MONITORING_ENV", os.path.join(base_dir, "monitoring.env")),
     }
 
