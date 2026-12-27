@@ -16,6 +16,9 @@ var viewState = {
   sortDir: 'asc',
   selectedNodeId: null,
   selectedPeriod: '24h',
+  incStatus: 'all',
+  incSeverity: 'all',
+  incQuery: '',
   scrollY: 0
 };
 
@@ -185,12 +188,29 @@ function fmtAge(sec) {
   return Math.floor(m / 60) + ' ч ' + (m % 60) + ' мин назад';
 }
 
+export function filterIncidents(items, opts) {
+  var st = (opts && opts.incStatus) || 'all';
+  var sev = (opts && opts.incSeverity) || 'all';
+  var q = String((opts && opts.incQuery) || '').trim().toLowerCase();
+  return (items || []).filter(function (it) {
+    var isActive = it.resolved_at_s === null || it.resolved_at_s === undefined;
+    if (st === 'active' && !isActive) { return false; }
+    if (st === 'resolved' && isActive) { return false; }
+    if (sev !== 'all' && it.severity !== sev) { return false; }
+    if (q) {
+      var hay = (String(it.summary || '') + ' ' + String(it.object_id || '') + ' ' + String(it.root_cause || '') + ' ' + String(it.scope || '')).toLowerCase();
+      if (hay.indexOf(q) < 0) { return false; }
+    }
+    return true;
+  });
+}
+
 function parseUrlIntent() {
   try {
     var params = new URLSearchParams(location.search || '');
     var tab = params.get('tab');
     var node = params.get('node');
-    if (tab && (tab === 'overview' || tab === 'nodes' || tab === 'logs')) {
+    if (tab && (tab === 'overview' || tab === 'nodes' || tab === 'incidents' || tab === 'logs')) {
       viewState.tab = tab;
     }
     if (node) {
@@ -218,6 +238,7 @@ export function renderMonitoring() {
 
   var statusData = null;
   var nodesData = [];
+  var incidentsData = [];
   var logsData = [];
   var busyAction = false;
 
@@ -302,6 +323,7 @@ export function renderMonitoring() {
     [
       ['overview', 'Обзор'],
       ['nodes', 'Ноды (' + nodesData.length + ')'],
+      ['incidents', 'Инциденты (' + incidentsData.length + ')'],
       ['logs', 'Журнал']
     ].forEach(function (item) {
       var b = el('button', 'node-tab' + (viewState.tab === item[0] ? ' active' : ''), item[1]);
@@ -566,6 +588,68 @@ export function renderMonitoring() {
     return wrap;
   }
 
+  function renderIncidents() {
+    var c = card();
+    var controls = el('div', 'mon-controls');
+    var search = el('input', 'mon-search');
+    search.type = 'search';
+    search.placeholder = 'Поиск по объекту, причине или описанию';
+    search.value = viewState.incQuery;
+    search.addEventListener('input', function () {
+      viewState.incQuery = search.value;
+      draw();
+    });
+    controls.appendChild(search);
+
+    var stBtns = el('div', 'mon-status-btns');
+    [['all', 'Все'], ['active', 'Активные'], ['resolved', 'Закрытые']].forEach(function (item) {
+      var b = el('button', 'small ' + (viewState.incStatus === item[0] ? 'primary' : 'secondary'), item[1]);
+      b.type = 'button';
+      b.addEventListener('click', function () { viewState.incStatus = item[0]; draw(); });
+      stBtns.appendChild(b);
+    });
+    controls.appendChild(stBtns);
+
+    var sevSel = el('select', 'mon-select');
+    sevSel.setAttribute('aria-label', 'Важность инцидента');
+    [['all', 'Любая важность'], ['crit', 'Критичные'], ['warn', 'Предупреждения']].forEach(function (item) {
+      var o = el('option', null, item[1]);
+      o.value = item[0];
+      sevSel.appendChild(o);
+    });
+    sevSel.value = viewState.incSeverity;
+    sevSel.addEventListener('change', function () { viewState.incSeverity = sevSel.value; draw(); });
+    controls.appendChild(sevSel);
+    c.appendChild(controls);
+
+    var filtered = filterIncidents(incidentsData, viewState);
+    if (!filtered.length) {
+      c.appendChild(el('p', 'hint', incidentsData.length ? 'По выбранным фильтрам инцидентов нет.' : 'Подтверждённых инцидентов пока нет.'));
+      return c;
+    }
+
+    var list = el('div', 'mon-prob-list');
+    filtered.forEach(function (it) {
+      var active = it.resolved_at_s === null || it.resolved_at_s === undefined;
+      var row = el('div', 'mon-prob-row');
+      var info = el('div');
+      var headLine = el('div', 'mon-title-row');
+      headLine.appendChild(el('span', 'mon-pill ' + (active ? 'mon-pill-err' : 'mon-pill-ok'), active ? 'Активен' : 'Восстановлен'));
+      headLine.appendChild(el('span', 'mon-pill ' + (it.severity === 'crit' ? 'mon-pill-err' : 'mon-pill-warn'), it.severity === 'crit' ? 'Критично' : 'Внимание'));
+      headLine.appendChild(el('strong', null, it.summary || it.object_id || it.id));
+      info.appendChild(headLine);
+      var meta = 'Первая ошибка: ' + fmtTs(it.started_at_s) +
+        ' · Подтверждён: ' + fmtTs(it.confirmed_at_s) +
+        (active ? '' : (' · Восстановлен: ' + fmtTs(it.resolved_at_s))) +
+        (it.suppressed_count ? (' · Подавлено дочерних: ' + it.suppressed_count) : '');
+      info.appendChild(el('div', 'hint', meta));
+      row.appendChild(info);
+      list.appendChild(row);
+    });
+    c.appendChild(list);
+    return c;
+  }
+
   function renderLogs() {
     var c = card();
     var top = el('div', 'mon-head-row');
@@ -594,6 +678,7 @@ export function renderMonitoring() {
     while (root.firstChild) { root.removeChild(root.firstChild); }
     root.appendChild(renderHeader(statusData));
     if (viewState.tab === 'nodes') { root.appendChild(renderNodes()); }
+    else if (viewState.tab === 'incidents') { root.appendChild(renderIncidents()); }
     else if (viewState.tab === 'logs') { root.appendChild(renderLogs()); }
     else { root.appendChild(renderOverview(statusData)); }
     if (activeFocus) {
@@ -614,12 +699,14 @@ export function renderMonitoring() {
     Promise.all([
       fetchJson('/api/v1/monitoring/status'),
       fetchJson('/api/v1/monitoring/nodes')['catch'](function () { return { nodes: [] }; }),
+      fetchJson('/api/v1/monitoring/incidents')['catch'](function () { return { incidents: [] }; }),
       fetchJson('/api/v1/monitoring/logs')['catch'](function () { return { logs: [] }; })
     ]).then(function (res) {
       if (!alive()) { return; }
       statusData = res[0];
       nodesData = (res[1] && res[1].nodes) || [];
-      logsData = (res[2] && res[2].logs) || [];
+      incidentsData = (res[2] && res[2].incidents) || [];
+      logsData = (res[3] && res[3].logs) || [];
       draw();
       schedulePoll();
     })['catch'](function (err) {

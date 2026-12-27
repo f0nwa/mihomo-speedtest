@@ -322,6 +322,17 @@ def read_logs(*, runtime_dir: str) -> Dict[str, Any]:
     }
 
 
+def read_incidents(*, data_dir: str) -> Dict[str, Any]:
+    """Читает сохранённые инциденты из локального каталога без обращения к Mihomo."""
+    raw = _read_json_file(os.path.join(data_dir, "incidents", "incidents.json"))
+    entries = raw if isinstance(raw, list) else []
+    return {
+        "api_version": API_VERSION,
+        "count": len(entries),
+        "incidents": entries,
+    }
+
+
 def control_worker(
     action: str,
     *,

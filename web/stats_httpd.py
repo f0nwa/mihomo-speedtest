@@ -1445,6 +1445,10 @@ def make_handler(docroot, state_dir=None, runtime_dir=None, app_dir=None):
                 self._send_json(200, monitoring_api.read_logs(runtime_dir=paths["runtime_dir"]))
                 return
 
+            if sub == "incidents":
+                self._send_json(200, monitoring_api.read_incidents(data_dir=paths["data_dir"]))
+                return
+
             if sub == "history":
                 query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
                 sid_raw = (query.get("series_id") or [""])[0]
