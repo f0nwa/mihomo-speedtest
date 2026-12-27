@@ -239,6 +239,7 @@ export function renderMonitoring() {
   var statusData = null;
   var nodesData = [];
   var servicesData = [];
+  var switchesData = [];
   var incidentsData = [];
   var logsData = [];
   var busyAction = false;
@@ -590,9 +591,93 @@ export function renderMonitoring() {
     return wrap;
   }
 
+  function openSwitchDialog(groupName, currentNow, candidates, canVerifyPrev) {
+    var dlg = el('dialog', 'xk-dialog mon-switch-dialog');
+    dlg.appendChild(el('h3', null, 'Переключение группы «' + groupName + '»'));
+    dlg.appendChild(el('p', 'hint', 'Меняется только собственный Selector группы. config.yaml и общие группы не изменяются.'));
+    dlg.appendChild(el('p', null, 'Текущий выбор: ' + (currentNow || '-')));
+
+    var selNode = el('select', 'mon-select');
+    (candidates || []).forEach(function (c) {
+      var o = el('option', null, c);
+      o.value = c;
+      selNode.appendChild(o);
+    });
+    dlg.appendChild(el('label', null, 'Новая нода'));
+    dlg.appendChild(selNode);
+
+    var selDur = el('select', 'mon-select');
+    var durs = [['30m', 'На 30 минут'], ['1h', 'На 1 час'], ['3h', 'На 3 часа']];
+    if (canVerifyPrev) { durs.push(['until_recovery', 'До восстановления прежнего маршрута']); }
+    durs.push(['manual', 'До ручного возврата']);
+    durs.forEach(function (d) {
+      var o = el('option', null, d[1]);
+      o.value = d[0];
+      selDur.appendChild(o);
+    });
+    dlg.appendChild(el('label', null, 'Срок переключения'));
+    dlg.appendChild(selDur);
+
+    var btns = el('div', 'mon-actions');
+    var cancelBtn = el('button', 'secondary', 'Отмена');
+    cancelBtn.type = 'button';
+    cancelBtn.addEventListener('click', function () { dlg.close(); dlg.remove(); });
+    var okBtn = el('button', 'primary', 'Подтвердить переключение');
+    okBtn.type = 'button';
+    okBtn.addEventListener('click', function () {
+      okBtn.disabled = true;
+      fetchJson('/api/v1/monitoring/switch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          group: groupName,
+          target_node: selNode.value,
+          duration_mode: selDur.value,
+          can_verify_previous: !!canVerifyPrev,
+          explicit_confirm: true
+        })
+      }).then(function () {
+        dlg.close();
+        dlg.remove();
+        if (alive()) { loadAll(); }
+      })['catch'](function (err) {
+        okBtn.disabled = false;
+        showError('Не удалось переключить селектор: ' + (err && err.message ? err.message : err));
+      });
+    });
+    btns.appendChild(cancelBtn);
+    btns.appendChild(okBtn);
+    dlg.appendChild(btns);
+    document.body.appendChild(dlg);
+    if (typeof dlg.showModal === 'function') { dlg.showModal(); }
+  }
+
   function renderServices() {
     var c = card();
     c.appendChild(el('h3', null, 'Сервисы по адресам (' + servicesData.length + ')'));
+
+    var activeSwitches = (switchesData || []).filter(function (sw) { return sw.state === 'active' || sw.state === 'conflict'; });
+    if (activeSwitches.length) {
+      var swBox = el('div', 'mon-prob-list');
+      activeSwitches.forEach(function (sw) {
+        var row = el('div', 'mon-prob-row');
+        row.appendChild(el('span', null, 'Временный маршрут ' + sw.group + ': ' + sw.previous_now + ' -> ' + sw.target_node +
+          (sw.state === 'conflict' ? (' (конфликт: ' + (sw.conflict_reason || '') + ')') : '')));
+        var revBtn = el('button', 'small secondary', 'Вернуть ' + sw.previous_now);
+        revBtn.type = 'button';
+        revBtn.addEventListener('click', function () {
+          fetchJson('/api/v1/monitoring/revert', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ intent_id: sw.intent_id, force: sw.state === 'conflict' })
+          }).then(function () { if (alive()) { loadAll(); } })
+            ['catch'](function (err) { showError('Не удалось вернуть маршрут: ' + (err && err.message ? err.message : err)); });
+        });
+        row.appendChild(revBtn);
+        swBox.appendChild(row);
+      });
+      c.appendChild(swBox);
+    }
     if (!servicesData.length) {
       c.appendChild(el('p', 'hint', 'Данных активных проверок сервисов пока нет. Для ручной проверки откройте «Ручную диагностику» (/diag).'));
       return c;
@@ -744,6 +829,7 @@ export function renderMonitoring() {
       fetchJson('/api/v1/monitoring/status'),
       fetchJson('/api/v1/monitoring/nodes')['catch'](function () { return { nodes: [] }; }),
       fetchJson('/api/v1/monitoring/services')['catch'](function () { return { groups: [] }; }),
+      fetchJson('/api/v1/monitoring/switches')['catch'](function () { return { intents: [] }; }),
       fetchJson('/api/v1/monitoring/incidents')['catch'](function () { return { incidents: [] }; }),
       fetchJson('/api/v1/monitoring/logs')['catch'](function () { return { logs: [] }; })
     ]).then(function (res) {
@@ -751,8 +837,9 @@ export function renderMonitoring() {
       statusData = res[0];
       nodesData = (res[1] && res[1].nodes) || [];
       servicesData = (res[2] && res[2].groups) || [];
-      incidentsData = (res[3] && res[3].incidents) || [];
-      logsData = (res[4] && res[4].logs) || [];
+      switchesData = (res[3] && res[3].intents) || [];
+      incidentsData = (res[4] && res[4].incidents) || [];
+      logsData = (res[5] && res[5].logs) || [];
       draw();
       schedulePoll();
     })['catch'](function (err) {
