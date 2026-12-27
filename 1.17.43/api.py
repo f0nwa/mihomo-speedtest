@@ -1,0 +1,419 @@
+#!/usr/bin/env python3
+"""Версионированный локальный API чтения состояния/истории и управления мониторингом.
+
+Используется `web/stats_httpd.py` для маршрутов `/api/v1/monitoring/*`.
+Ни одна функция этого модуля не обращается к API Mihomo: все чтения идут
+из локальных файлов (`heartbeat.json`, `series_registry.json`, `MSTB` v1
+блоки и агрегаты), поэтому N открытых вкладок браузера не создают нагрузку
+на ядро Mihomo.
+"""
+
+import json
+import os
+import subprocess
+import tempfile
+import time
+from typing import Any, Dict, List, Optional, Tuple
+
+from monitoring.retention import RollupStore, SEC_PER_DAY
+from monitoring.storage import BlockStore
+
+
+API_VERSION = 1
+
+PERIOD_SPEC: Dict[str, Tuple[int, str]] = {
+    "1h": (3600, "raw"),
+    "6h": (6 * 3600, "raw"),
+    "24h": (24 * 3600, "raw"),
+    "7d": (7 * SEC_PER_DAY, "5m"),
+    "30d": (30 * SEC_PER_DAY, "1h"),
+    "90d": (90 * SEC_PER_DAY, "1d"),
+}
+
+VALID_CONTROL_ACTIONS = ("start", "stop", "restart", "pause", "resume")
+
+
+def default_paths() -> Dict[str, str]:
+    base_dir = os.environ.get("DIR", "/opt/etc/mihomo-speedtest")
+    init_default = "/opt/etc/init.d/S81speedtest-monitoring"
+    if not os.path.isfile(init_default):
+        fallback_init = os.path.join(base_dir, "monitoring_init.sh")
+        if os.path.isfile(fallback_init):
+            init_default = fallback_init
+    return {
+        "data_dir": os.environ.get("MONITORING_DATA_DIR", os.path.join(base_dir, "monitoring-data")),
+        "runtime_dir": os.environ.get("MONITORING_RUNTIME_DIR", "/tmp/mihomo-speedtest-monitoring"),
+        "init_script": os.environ.get("MONITORING_INIT", init_default),
+        "env_path": os.environ.get("MONITORING_ENV", os.path.join(base_dir, "monitoring.env")),
+    }
+
+
+def _read_json_file(path: str) -> Optional[Any]:
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return None
+
+
+def _atomic_write_text(path: str, content: str) -> None:
+    parent = os.path.dirname(os.path.abspath(path))
+    os.makedirs(parent, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(prefix=".mst-mon-", suffix=".tmp", dir=parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(content)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, path)
+    finally:
+        if os.path.exists(tmp_path):
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+
+
+def is_monitoring_enabled(env_path: str) -> bool:
+    """Читает MONITORING_ENABLE из monitoring.env (по умолчанию 0 - выключено)."""
+    val = "0"
+    try:
+        with open(env_path, "r", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                s = line.strip()
+                if s.startswith("MONITORING_ENABLE="):
+                    v = s.split("=", 1)[1].strip().strip("'\"")
+                    if v in ("0", "1"):
+                        val = v
+    except OSError:
+        pass
+    return val == "1"
+
+
+def set_monitoring_enabled(env_path: str, enabled: bool) -> None:
+    """Атомарно обновляет MONITORING_ENABLE=1|0 в monitoring.env, сохраняя прочие строки."""
+    lines: List[str] = []
+    found = False
+    target = "MONITORING_ENABLE=" + ("1" if enabled else "0")
+    try:
+        with open(env_path, "r", encoding="utf-8", errors="replace") as fh:
+            for raw in fh:
+                line = raw.rstrip("\r\n")
+                if line.strip().startswith("MONITORING_ENABLE="):
+                    if not found:
+                        lines.append(target)
+                        found = True
+                else:
+                    lines.append(line)
+    except OSError:
+        pass
+    if not found:
+        lines.append(target)
+    _atomic_write_text(env_path, "\n".join(lines) + "\n")
+
+
+def _pid_alive(pid: int) -> bool:
+    if pid <= 1:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def _read_pid_file(path: str) -> Optional[int]:
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            raw = fh.read().strip()
+        return int(raw) if raw.isdigit() else None
+    except OSError:
+        return None
+
+
+def read_worker_status(
+    *,
+    data_dir: str,
+    runtime_dir: str,
+    env_path: str,
+    now_s: Optional[float] = None,
+    heartbeat_timeout_s: float = 180.0,
+) -> Dict[str, Any]:
+    """Читает состояние воркера независимо от самого процесса воркера."""
+    now_val = time.time() if now_s is None else float(now_s)
+    enabled = is_monitoring_enabled(env_path)
+
+    pid = _read_pid_file(os.path.join(runtime_dir, "worker.pid"))
+    if pid is None:
+        pid = _read_pid_file(os.path.join(runtime_dir, "worker.lock"))
+    pid_running = pid is not None and _pid_alive(pid)
+
+    hb = _read_json_file(os.path.join(runtime_dir, "heartbeat.json"))
+    if not isinstance(hb, dict):
+        hb = None
+
+    hb_ts: Optional[float] = None
+    if hb is not None:
+        hb_ts_raw = hb.get("last_poll_ts") or hb.get("last_success_ts")
+        if isinstance(hb_ts_raw, (int, float)):
+            hb_ts = float(hb_ts_raw)
+        try:
+            mtime = os.path.getmtime(os.path.join(runtime_dir, "heartbeat.json"))
+            if hb_ts is None or mtime > hb_ts:
+                hb_ts = mtime
+        except OSError:
+            pass
+
+    hb_age_s = None if hb_ts is None else max(0.0, round(now_val - hb_ts, 2))
+    worker_available = bool(pid_running and hb is not None and bool(hb.get("running", False)))
+
+    paused = bool(hb.get("paused", False)) if hb else False
+    last_success_ts = hb.get("last_success_ts") if hb else None
+    last_error = hb.get("last_error") if hb else None
+    api_available = hb.get("api_available") if hb else None
+    stale = bool(hb.get("stale", True)) if hb else True
+    if hb_age_s is not None and hb_age_s > heartbeat_timeout_s:
+        stale = True
+
+    if not worker_available:
+        state = "stopped"
+    elif paused:
+        state = "paused"
+    elif api_available is False or (last_error and last_success_ts is None):
+        state = "error"
+    elif last_success_ts is None:
+        state = "waiting_first_snapshot"
+    elif stale:
+        state = "stale"
+    else:
+        state = "ok"
+
+    reg = _read_json_file(os.path.join(data_dir, "series_registry.json"))
+    series_count = len(reg.get("series", {})) if isinstance(reg, dict) and isinstance(reg.get("series"), dict) else 0
+
+    return {
+        "api_version": API_VERSION,
+        "enabled": enabled,
+        "running": worker_available,
+        "worker_available": worker_available,
+        "pid": pid if pid_running else None,
+        "state": state,
+        "paused": paused,
+        "pause_reason": hb.get("pause_reason") if hb else None,
+        "api_available": api_available,
+        "last_error": last_error,
+        "last_poll_ts": hb.get("last_poll_ts") if hb else None,
+        "last_success_ts": last_success_ts,
+        "heartbeat_age_s": hb_age_s,
+        "stale": stale,
+        "series_count": series_count,
+        "polls_total": hb.get("polls_total", 0) if hb else 0,
+        "points_collected": hb.get("points_collected", 0) if hb else 0,
+        "skipped_ticks": hb.get("skipped_ticks", 0) if hb else 0,
+        "rss_kib": hb.get("rss_kib") if hb else None,
+        "max_rss_kib": hb.get("max_rss_kib") if hb else None,
+        "storage": hb.get("storage") if hb else None,
+    }
+
+
+def read_nodes(*, data_dir: str) -> Dict[str, Any]:
+    """Возвращает список наблюдаемых нод из локального реестра без обхода Mihomo."""
+    reg = _read_json_file(os.path.join(data_dir, "series_registry.json"))
+    items: List[Dict[str, Any]] = []
+    if isinstance(reg, dict) and isinstance(reg.get("series"), dict):
+        for entry in reg["series"].values():
+            if not isinstance(entry, dict):
+                continue
+            items.append({
+                "series_id": entry.get("series_id"),
+                "provider_name": entry.get("provider_name", ""),
+                "provider_kind": entry.get("provider_kind", ""),
+                "node_name": entry.get("node_name", ""),
+                "node_type": entry.get("node_type", ""),
+                "generation": entry.get("generation", 1),
+                "last_seen_ts": entry.get("last_seen_ts"),
+                "last_ok": entry.get("last_ok"),
+                "last_delay_ms": entry.get("last_delay_ms"),
+                "quality": entry.get("quality", "unknown"),
+            })
+    items.sort(key=lambda x: (str(x.get("provider_name", "")), str(x.get("node_name", ""))))
+    return {
+        "api_version": API_VERSION,
+        "count": len(items),
+        "nodes": items,
+    }
+
+
+def read_history(
+    *,
+    data_dir: str,
+    runtime_dir: str,
+    series_id: int,
+    period: str = "24h",
+    now_s: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Читает историю ряда за выбранный период из локальных блоков/агрегатов."""
+    if period not in PERIOD_SPEC:
+        raise ValueError(f"Неподдерживаемый период: {period!r}")
+    span_s, level = PERIOD_SPEC[period]
+    end_ts = int(time.time()) if now_s is None else int(now_s)
+    start_ts = max(0, end_ts - span_s)
+
+    if level == "raw":
+        raw_dir = os.path.join(data_dir, "raw")
+        if os.path.isdir(raw_dir):
+            store = BlockStore(raw_dir, tmp_dir=runtime_dir, min_free_bytes=0)
+            pts = store.read_range(start_ts, end_ts, series_id=series_id, include_buffer=False)
+        else:
+            pts = []
+        points = [
+            {
+                "ts": pt.ts_s,
+                "delay_ms": pt.delay_ms,
+                "ok": pt.ok,
+                "verified": pt.verified,
+            }
+            for pt in pts
+        ]
+    else:
+        rollup_dir = os.path.join(data_dir, "rollup")
+        if os.path.isdir(rollup_dir):
+            rstore = RollupStore(rollup_dir, tmp_dir=runtime_dir)
+            buckets = rstore.read_buckets(level, start_ts, end_ts, series_id=series_id)
+        else:
+            buckets = []
+        points = [
+            {
+                "ts": b.bucket_start_s,
+                "step_s": b.step_s,
+                "ok_count": b.ok_count,
+                "fail_count": b.fail_count,
+                "unknown_count": b.unknown_count,
+                "min_ms": b.min_ms,
+                "max_ms": b.max_ms,
+                "mean_ms": round(b.mean_ms, 1) if b.mean_ms is not None else None,
+                "p95_ms": round(b.p95_ms, 1) if b.p95_ms is not None else None,
+                "p95_approx": True,
+            }
+            for b in buckets
+        ]
+
+    return {
+        "api_version": API_VERSION,
+        "series_id": series_id,
+        "period": period,
+        "source_level": level,
+        "start_ts": start_ts,
+        "end_ts": end_ts,
+        "count": len(points),
+        "points": points,
+    }
+
+
+def read_logs(*, runtime_dir: str) -> Dict[str, Any]:
+    raw = _read_json_file(os.path.join(runtime_dir, "logs.json"))
+    entries = raw if isinstance(raw, list) else []
+    return {
+        "api_version": API_VERSION,
+        "count": len(entries),
+        "logs": entries[-200:],
+    }
+
+
+def read_incidents(*, data_dir: str) -> Dict[str, Any]:
+    """Читает сохранённые инциденты из локального каталога без обращения к Mihomo."""
+    raw = _read_json_file(os.path.join(data_dir, "incidents", "incidents.json"))
+    entries = raw if isinstance(raw, list) else []
+    return {
+        "api_version": API_VERSION,
+        "count": len(entries),
+        "incidents": entries,
+    }
+
+
+def read_services(*, data_dir: str) -> Dict[str, Any]:
+    """Читает историю сервисов по адресам (компоновка B) без обращения к Mihomo."""
+    raw = _read_json_file(os.path.join(data_dir, "services_state.json"))
+    groups = raw if isinstance(raw, list) else []
+    return {
+        "api_version": API_VERSION,
+        "count": len(groups),
+        "groups": groups,
+    }
+
+
+def control_worker(
+    action: str,
+    *,
+    data_dir: str,
+    runtime_dir: str,
+    init_script: str,
+    env_path: str,
+) -> Tuple[int, Dict[str, Any]]:
+    """Локальное управление службой мониторинга (start/stop/restart/pause/resume)."""
+    if action not in VALID_CONTROL_ACTIONS:
+        return 400, {"api_version": API_VERSION, "error": "invalid_action"}
+
+    if action in ("pause", "resume"):
+        ctrl_path = os.path.join(runtime_dir, "control.json")
+        os.makedirs(runtime_dir, exist_ok=True)
+        payload = json.dumps(
+            {"action": action, "ts": time.time()}, separators=(",", ":")
+        )
+        _atomic_write_text(ctrl_path, payload)
+        return 200, {
+            "api_version": API_VERSION,
+            "ok": True,
+            "action": action,
+            "status": read_worker_status(
+                data_dir=data_dir, runtime_dir=runtime_dir, env_path=env_path
+            ),
+        }
+
+    if not os.path.isfile(init_script):
+        return 503, {
+            "api_version": API_VERSION,
+            "error": "init_script_missing",
+            "status": read_worker_status(
+                data_dir=data_dir, runtime_dir=runtime_dir, env_path=env_path
+            ),
+        }
+
+    if action == "start":
+        set_monitoring_enabled(env_path, True)
+    elif action == "stop":
+        set_monitoring_enabled(env_path, False)
+
+    env = os.environ.copy()
+    env["MONITORING_DATA_DIR"] = data_dir
+    env["MONITORING_RUNTIME_DIR"] = runtime_dir
+    env["MONITORING_ENV"] = env_path
+    try:
+        proc = subprocess.run(
+            ["sh", init_script, action],
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=15,
+            text=True,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return 500, {
+            "api_version": API_VERSION,
+            "error": "control_failed",
+            "detail": str(exc),
+        }
+
+    ok = proc.returncode == 0
+    return (200 if ok else 500), {
+        "api_version": API_VERSION,
+        "ok": ok,
+        "action": action,
+        "returncode": proc.returncode,
+        "output": (proc.stdout or proc.stderr or "").strip()[:500],
+        "status": read_worker_status(
+            data_dir=data_dir, runtime_dir=runtime_dir, env_path=env_path
+        ),
+    }
