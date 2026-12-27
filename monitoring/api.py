@@ -355,6 +355,17 @@ def read_switches(*, data_dir: str) -> Dict[str, Any]:
     }
 
 
+def read_subscriptions(*, data_dir: str) -> Dict[str, Any]:
+    """Читает сравнение подписок, квоты и архив без обращения к Mihomo."""
+    raw = _read_json_file(os.path.join(data_dir, "subscriptions_state.json"))
+    items = raw if isinstance(raw, list) else []
+    return {
+        "api_version": API_VERSION,
+        "count": len(items),
+        "subscriptions": items,
+    }
+
+
 def execute_manual_switch(
     body: Dict[str, Any],
     *,
