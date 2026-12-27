@@ -16,6 +16,9 @@ var viewState = {
   sortDir: 'asc',
   selectedNodeId: null,
   selectedPeriod: '24h',
+  incStatus: 'all',
+  incSeverity: 'all',
+  incQuery: '',
   scrollY: 0
 };
 
@@ -185,12 +188,29 @@ function fmtAge(sec) {
   return Math.floor(m / 60) + ' ч ' + (m % 60) + ' мин назад';
 }
 
+export function filterIncidents(items, opts) {
+  var st = (opts && opts.incStatus) || 'all';
+  var sev = (opts && opts.incSeverity) || 'all';
+  var q = String((opts && opts.incQuery) || '').trim().toLowerCase();
+  return (items || []).filter(function (it) {
+    var isActive = it.resolved_at_s === null || it.resolved_at_s === undefined;
+    if (st === 'active' && !isActive) { return false; }
+    if (st === 'resolved' && isActive) { return false; }
+    if (sev !== 'all' && it.severity !== sev) { return false; }
+    if (q) {
+      var hay = (String(it.summary || '') + ' ' + String(it.object_id || '') + ' ' + String(it.root_cause || '') + ' ' + String(it.scope || '')).toLowerCase();
+      if (hay.indexOf(q) < 0) { return false; }
+    }
+    return true;
+  });
+}
+
 function parseUrlIntent() {
   try {
     var params = new URLSearchParams(location.search || '');
     var tab = params.get('tab');
     var node = params.get('node');
-    if (tab && (tab === 'overview' || tab === 'nodes' || tab === 'logs')) {
+    if (tab && (tab === 'overview' || tab === 'nodes' || tab === 'services' || tab === 'incidents' || tab === 'logs')) {
       viewState.tab = tab;
     }
     if (node) {
@@ -218,6 +238,9 @@ export function renderMonitoring() {
 
   var statusData = null;
   var nodesData = [];
+  var servicesData = [];
+  var switchesData = [];
+  var incidentsData = [];
   var logsData = [];
   var busyAction = false;
 
@@ -302,6 +325,8 @@ export function renderMonitoring() {
     [
       ['overview', 'Обзор'],
       ['nodes', 'Ноды (' + nodesData.length + ')'],
+      ['services', 'Сервисы (' + servicesData.length + ')'],
+      ['incidents', 'Инциденты (' + incidentsData.length + ')'],
       ['logs', 'Журнал']
     ].forEach(function (item) {
       var b = el('button', 'node-tab' + (viewState.tab === item[0] ? ' active' : ''), item[1]);
@@ -566,6 +591,193 @@ export function renderMonitoring() {
     return wrap;
   }
 
+  function openSwitchDialog(groupName, currentNow, candidates, canVerifyPrev) {
+    var dlg = el('dialog', 'xk-dialog mon-switch-dialog');
+    dlg.appendChild(el('h3', null, 'Переключение группы «' + groupName + '»'));
+    dlg.appendChild(el('p', 'hint', 'Меняется только собственный Selector группы. config.yaml и общие группы не изменяются.'));
+    dlg.appendChild(el('p', null, 'Текущий выбор: ' + (currentNow || '-')));
+
+    var selNode = el('select', 'mon-select');
+    (candidates || []).forEach(function (c) {
+      var o = el('option', null, c);
+      o.value = c;
+      selNode.appendChild(o);
+    });
+    dlg.appendChild(el('label', null, 'Новая нода'));
+    dlg.appendChild(selNode);
+
+    var selDur = el('select', 'mon-select');
+    var durs = [['30m', 'На 30 минут'], ['1h', 'На 1 час'], ['3h', 'На 3 часа']];
+    if (canVerifyPrev) { durs.push(['until_recovery', 'До восстановления прежнего маршрута']); }
+    durs.push(['manual', 'До ручного возврата']);
+    durs.forEach(function (d) {
+      var o = el('option', null, d[1]);
+      o.value = d[0];
+      selDur.appendChild(o);
+    });
+    dlg.appendChild(el('label', null, 'Срок переключения'));
+    dlg.appendChild(selDur);
+
+    var btns = el('div', 'mon-actions');
+    var cancelBtn = el('button', 'secondary', 'Отмена');
+    cancelBtn.type = 'button';
+    cancelBtn.addEventListener('click', function () { dlg.close(); dlg.remove(); });
+    var okBtn = el('button', 'primary', 'Подтвердить переключение');
+    okBtn.type = 'button';
+    okBtn.addEventListener('click', function () {
+      okBtn.disabled = true;
+      fetchJson('/api/v1/monitoring/switch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          group: groupName,
+          target_node: selNode.value,
+          duration_mode: selDur.value,
+          can_verify_previous: !!canVerifyPrev,
+          explicit_confirm: true
+        })
+      }).then(function () {
+        dlg.close();
+        dlg.remove();
+        if (alive()) { loadAll(); }
+      })['catch'](function (err) {
+        okBtn.disabled = false;
+        showError('Не удалось переключить селектор: ' + (err && err.message ? err.message : err));
+      });
+    });
+    btns.appendChild(cancelBtn);
+    btns.appendChild(okBtn);
+    dlg.appendChild(btns);
+    document.body.appendChild(dlg);
+    if (typeof dlg.showModal === 'function') { dlg.showModal(); }
+  }
+
+  function renderServices() {
+    var c = card();
+    c.appendChild(el('h3', null, 'Сервисы по адресам (' + servicesData.length + ')'));
+
+    var activeSwitches = (switchesData || []).filter(function (sw) { return sw.state === 'active' || sw.state === 'conflict'; });
+    if (activeSwitches.length) {
+      var swBox = el('div', 'mon-prob-list');
+      activeSwitches.forEach(function (sw) {
+        var row = el('div', 'mon-prob-row');
+        row.appendChild(el('span', null, 'Временный маршрут ' + sw.group + ': ' + sw.previous_now + ' -> ' + sw.target_node +
+          (sw.state === 'conflict' ? (' (конфликт: ' + (sw.conflict_reason || '') + ')') : '')));
+        var revBtn = el('button', 'small secondary', 'Вернуть ' + sw.previous_now);
+        revBtn.type = 'button';
+        revBtn.addEventListener('click', function () {
+          fetchJson('/api/v1/monitoring/revert', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ intent_id: sw.intent_id, force: sw.state === 'conflict' })
+          }).then(function () { if (alive()) { loadAll(); } })
+            ['catch'](function (err) { showError('Не удалось вернуть маршрут: ' + (err && err.message ? err.message : err)); });
+        });
+        row.appendChild(revBtn);
+        swBox.appendChild(row);
+      });
+      c.appendChild(swBox);
+    }
+    if (!servicesData.length) {
+      c.appendChild(el('p', 'hint', 'Данных активных проверок сервисов пока нет. Для ручной проверки откройте «Ручную диагностику» (/diag).'));
+      return c;
+    }
+    var stMeta = {
+      ok: ['Доступна', 'mon-pill-ok'],
+      partial: ['Частично доступна', 'mon-pill-warn'],
+      partial_unknown: ['Неполные данные', 'mon-pill-warn'],
+      fail: ['Недоступна', 'mon-pill-err'],
+      unknown: ['Нет данных', 'mon-pill-muted']
+    };
+    var list = el('div', 'mon-prob-list');
+    servicesData.forEach(function (grp) {
+      var details = el('details', 'mon-svc-group');
+      details.open = grp.status !== 'ok';
+      var sum = el('summary', 'mon-prob-row');
+      var m = stMeta[grp.status] || stMeta.unknown;
+      var left = el('div', 'mon-title-row');
+      left.appendChild(el('strong', null, grp.group));
+      left.appendChild(el('span', 'mon-pill ' + m[1], m[0]));
+      left.appendChild(el('small', 'hint', 'режим: ' + (grp.mode || 'inherit')));
+      sum.appendChild(left);
+      details.appendChild(sum);
+
+      (grp.targets || []).forEach(function (t) {
+        var row = el('div', 'mon-svc-target');
+        var tm = stMeta[t.status] || stMeta.unknown;
+        row.appendChild(el('span', 'node-name', t.label || t.url));
+        row.appendChild(el('span', 'mon-pill ' + tm[1], tm[0]));
+        row.appendChild(el('span', 'hint', (typeof t.delay_ms === 'number' && t.delay_ms > 0) ? (t.delay_ms + ' мс') : '-'));
+        details.appendChild(row);
+      });
+      list.appendChild(details);
+    });
+    c.appendChild(list);
+    return c;
+  }
+
+  function renderIncidents() {
+    var c = card();
+    var controls = el('div', 'mon-controls');
+    var search = el('input', 'mon-search');
+    search.type = 'search';
+    search.placeholder = 'Поиск по объекту, причине или описанию';
+    search.value = viewState.incQuery;
+    search.addEventListener('input', function () {
+      viewState.incQuery = search.value;
+      draw();
+    });
+    controls.appendChild(search);
+
+    var stBtns = el('div', 'mon-status-btns');
+    [['all', 'Все'], ['active', 'Активные'], ['resolved', 'Закрытые']].forEach(function (item) {
+      var b = el('button', 'small ' + (viewState.incStatus === item[0] ? 'primary' : 'secondary'), item[1]);
+      b.type = 'button';
+      b.addEventListener('click', function () { viewState.incStatus = item[0]; draw(); });
+      stBtns.appendChild(b);
+    });
+    controls.appendChild(stBtns);
+
+    var sevSel = el('select', 'mon-select');
+    sevSel.setAttribute('aria-label', 'Важность инцидента');
+    [['all', 'Любая важность'], ['crit', 'Критичные'], ['warn', 'Предупреждения']].forEach(function (item) {
+      var o = el('option', null, item[1]);
+      o.value = item[0];
+      sevSel.appendChild(o);
+    });
+    sevSel.value = viewState.incSeverity;
+    sevSel.addEventListener('change', function () { viewState.incSeverity = sevSel.value; draw(); });
+    controls.appendChild(sevSel);
+    c.appendChild(controls);
+
+    var filtered = filterIncidents(incidentsData, viewState);
+    if (!filtered.length) {
+      c.appendChild(el('p', 'hint', incidentsData.length ? 'По выбранным фильтрам инцидентов нет.' : 'Подтверждённых инцидентов пока нет.'));
+      return c;
+    }
+
+    var list = el('div', 'mon-prob-list');
+    filtered.forEach(function (it) {
+      var active = it.resolved_at_s === null || it.resolved_at_s === undefined;
+      var row = el('div', 'mon-prob-row');
+      var info = el('div');
+      var headLine = el('div', 'mon-title-row');
+      headLine.appendChild(el('span', 'mon-pill ' + (active ? 'mon-pill-err' : 'mon-pill-ok'), active ? 'Активен' : 'Восстановлен'));
+      headLine.appendChild(el('span', 'mon-pill ' + (it.severity === 'crit' ? 'mon-pill-err' : 'mon-pill-warn'), it.severity === 'crit' ? 'Критично' : 'Внимание'));
+      headLine.appendChild(el('strong', null, it.summary || it.object_id || it.id));
+      info.appendChild(headLine);
+      var meta = 'Первая ошибка: ' + fmtTs(it.started_at_s) +
+        ' · Подтверждён: ' + fmtTs(it.confirmed_at_s) +
+        (active ? '' : (' · Восстановлен: ' + fmtTs(it.resolved_at_s))) +
+        (it.suppressed_count ? (' · Подавлено дочерних: ' + it.suppressed_count) : '');
+      info.appendChild(el('div', 'hint', meta));
+      row.appendChild(info);
+      list.appendChild(row);
+    });
+    c.appendChild(list);
+    return c;
+  }
+
   function renderLogs() {
     var c = card();
     var top = el('div', 'mon-head-row');
@@ -594,6 +806,8 @@ export function renderMonitoring() {
     while (root.firstChild) { root.removeChild(root.firstChild); }
     root.appendChild(renderHeader(statusData));
     if (viewState.tab === 'nodes') { root.appendChild(renderNodes()); }
+    else if (viewState.tab === 'services') { root.appendChild(renderServices()); }
+    else if (viewState.tab === 'incidents') { root.appendChild(renderIncidents()); }
     else if (viewState.tab === 'logs') { root.appendChild(renderLogs()); }
     else { root.appendChild(renderOverview(statusData)); }
     if (activeFocus) {
@@ -614,12 +828,18 @@ export function renderMonitoring() {
     Promise.all([
       fetchJson('/api/v1/monitoring/status'),
       fetchJson('/api/v1/monitoring/nodes')['catch'](function () { return { nodes: [] }; }),
+      fetchJson('/api/v1/monitoring/services')['catch'](function () { return { groups: [] }; }),
+      fetchJson('/api/v1/monitoring/switches')['catch'](function () { return { intents: [] }; }),
+      fetchJson('/api/v1/monitoring/incidents')['catch'](function () { return { incidents: [] }; }),
       fetchJson('/api/v1/monitoring/logs')['catch'](function () { return { logs: [] }; })
     ]).then(function (res) {
       if (!alive()) { return; }
       statusData = res[0];
       nodesData = (res[1] && res[1].nodes) || [];
-      logsData = (res[2] && res[2].logs) || [];
+      servicesData = (res[2] && res[2].groups) || [];
+      switchesData = (res[3] && res[3].intents) || [];
+      incidentsData = (res[4] && res[4].incidents) || [];
+      logsData = (res[5] && res[5].logs) || [];
       draw();
       schedulePoll();
     })['catch'](function (err) {
