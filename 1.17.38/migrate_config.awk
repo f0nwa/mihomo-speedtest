@@ -57,16 +57,26 @@ function provider_header(part, a,n,j,out,inside) {
   }
   return out
 }
+# Блок "    override:" подписки с вложенными строками (6+ пробелов), как есть.
+function provider_override(part, a,n,j,out,inside) {
+  n=split(part,a,"\n");out="";inside=0
+  for (j=2;j<=n;j++) {
+    if (a[j] ~ /^    override:/) {out=a[j] "\n";inside=(a[j] ~ /^    override:[ ]*$/);continue}
+    if (inside && a[j] ~ /^      /) out=out a[j] "\n"
+    else if (a[j] ~ /^    [^ ]/) inside=0
+  }
+  return out
+}
 function save_provider(name,part) {
   if (provider_seen[name]++) bad("proxy-providers: провайдер " name " повторяется")
   if (name=="fast") {if(part !~ /\n    type: file[ ]*\n/ || part ~ /\n    url:/) bad("proxy-providers: провайдер fast зарезервирован под быстрый пул и должен быть type: file без url - переименуйте свою подписку fast"); return}
   if (part ~ /\n    type: file[ ]*\n/) {print "REVIEW|file-provider-replaced|" name > REPORT;return}
   if (part !~ /\n    url:/) bad("proxy-providers: у провайдера " name " нет url: на отступе 4 пробела (поддерживаются http-подписки и type: file)")
-  # Из подписки переносятся только url и header (User-Agent); тип,
-  # интервал, exclude-filter (&geofilter) и health-check - якоря шаблона,
-  # path - по имени. Иначе подписка, расписанная без якорей, теряет
-  # гео-фильтр. Значения не интерпретируем.
-  providers=providers "  " name ":\n    <<: *http-provider\n" provider_url(part) "\n    path: ./proxy-providers/" name ".yaml\n" provider_header(part) "    health-check: *gstatic-health-check\n"
+  # Из подписки переносятся только url, header (User-Agent) и override
+  # (additional-prefix); тип, интервал, exclude-filter (&geofilter) и
+  # health-check - якоря шаблона, path - по имени. Иначе подписка,
+  # расписанная без якорей, теряет гео-фильтр. Значения не интерпретируем.
+  providers=providers "  " name ":\n    <<: *http-provider\n" provider_url(part) "\n    path: ./proxy-providers/" name ".yaml\n" provider_header(part) provider_override(part) "    health-check: *gstatic-health-check\n"
   subnames=subnames sep_next(nprov++) name
   print "PRESERVED|subscription|" name > REPORT
 }
@@ -232,6 +242,10 @@ function override_from_state(  line,f,text,ok) {
       if(f[2]!="" || f[4]=="1") text=text "    header:\n"
       if(f[2]!="") text=text "      User-Agent:\n        - \"" f[2] "\"\n"
       if(f[4]=="1") text=text "      x-hwid:\n        - \"" HWID "\"\n      x-device-os:\n        - \"" DEV_OS "\"\n      x-ver-os:\n        - \"" OS_VER "\"\n      x-device-model:\n        - \"" DEV_MODEL "\"\n"
+      if(f[5]!="") {
+        if(f[5] ~ /[][\\"\047\r\n]/ || length(f[5]) > 24) bad("подписки: тег префикса подписки " f[3] " длиннее 24 символов или содержит запрещённые символы")
+        text=text "    override:\n      additional-prefix: \"[" f[5] "] \"\n"
+      }
     }
     close(SUBS_FILE)
     seen[1,"proxy-providers"]=1;sections[1,"proxy-providers"]=text

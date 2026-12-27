@@ -477,6 +477,48 @@ export function hwidCheck(checked) {
   return lab;
 }
 
+// Переключатель префикса провайдера в Zashboard (override.additional-prefix)
+// с опциональным коротким тегом (если пусто - подставится имя подписки).
+export function prefixField(initialPrefix, getFallbackName) {
+  var wrap = el('div', 'cx-prefix');
+  var lab = el('label', 'cx-hwid');
+  var box = el('input'); box.type = 'checkbox'; box.checked = !!initialPrefix;
+  lab.title = 'Добавлять префикс [тег] перед именем каждой ноды этой подписки в Zashboard.';
+  lab.appendChild(box); lab.appendChild(document.createTextNode(' Префикс в Zashboard'));
+  var tagIn = el('input', 'cx-prefix-input');
+  tagIn.type = 'text'; tagIn.spellcheck = false; tagIn.maxLength = 24;
+  tagIn.setAttribute('aria-label', 'Короткий тег префикса');
+  var preview = el('span', 'cx-prefix-preview');
+  var fallback = typeof getFallbackName === 'function' ? String(getFallbackName() || '').trim() : '';
+  tagIn.value = initialPrefix && initialPrefix !== fallback ? initialPrefix : '';
+  function sync() {
+    var fb = typeof getFallbackName === 'function' ? String(getFallbackName() || '').trim() : '';
+    tagIn.placeholder = fb ? ('тег, по умолч. ' + fb) : 'тег, напр. BL';
+    tagIn.hidden = !box.checked;
+    preview.hidden = !box.checked;
+    if (box.checked) {
+      var shown = tagIn.value.trim() || fb || 'провайдер';
+      preview.textContent = '[' + shown + '] Нода';
+    }
+  }
+  box.addEventListener('change', sync);
+  tagIn.addEventListener('input', sync);
+  wrap.appendChild(lab);
+  wrap.appendChild(tagIn);
+  wrap.appendChild(preview);
+  wrap.box = box;
+  wrap.input = tagIn;
+  wrap.sync = sync;
+  wrap.value = function (resolvedSubName) {
+    if (!box.checked) { return ''; }
+    var custom = tagIn.value.trim();
+    if (custom) { return custom; }
+    return String(resolvedSubName || (typeof getFallbackName === 'function' ? getFallbackName() : '') || '').trim();
+  };
+  sync();
+  return wrap;
+}
+
 // Кнопка «Определить» и строки результата под полем UA. Запросы идут на
 // роутер: сначала перебор User-Agent (до нескольких минут), потом проверка,
 // отвечают ли ноды выбранным UA (подписка качается ещё раз, ноды проверяет
@@ -803,7 +845,7 @@ export function createModuleCards(ctx) {
     });
     save.addEventListener('click', function () { ctx.edit(function () { mods.editSub(s.name, { name: nm.value }); }); });
     r.appendChild(nm); r.appendChild(save);
-    r.appendChild(el('span', 'geo-code', hostOf(s.url) + (s.ua ? ' · ' + s.ua : '') + (s.hwid ? ' · HWID' : '')));
+    r.appendChild(el('span', 'geo-code', hostOf(s.url) + (s.ua ? ' · ' + s.ua : '') + (s.hwid ? ' · HWID' : '') + (s.prefix ? ' · [' + s.prefix + ']' : '')));
     // Убранная подписка остаётся в списке красной до применения, как нода
     // в «Прокси»: её можно вернуть, но не править.
     if (s.removed) {
@@ -824,16 +866,18 @@ export function createModuleCards(ctx) {
     var r = el('div', 'cx-editor');
     var url = el('input'); url.type = 'text'; url.value = s.url; url.setAttribute('aria-label', 'Адрес подписки');
     var hw = hwidCheck(s.hwid);
+    var pref = prefixField(s.prefix, function () { return s.name; });
     var ua = uaField(s.ua, function () { return url.value; }, hw);
     var row = el('div', 'xk-add');
     var ok = button('Сохранить', 'submit'), cancel = button('Отмена', 'submit secondary');
     ok.addEventListener('click', function () {
-      ctx.edit(function () { mods.editSub(s.name, { url: url.value, ua: ua.value(), hwid: hw.box.checked }); editingSub = null; });
+      ctx.edit(function () { mods.editSub(s.name, { url: url.value, ua: ua.value(), hwid: hw.box.checked, prefix: pref.value(s.name) }); editingSub = null; });
     });
     cancel.addEventListener('click', function () { editingSub = null; render(); });
     r.appendChild(el('label', null, 'Адрес')); r.appendChild(url);
     r.appendChild(el('label', null, 'User-Agent')); r.appendChild(ua);
     r.appendChild(hw);
+    r.appendChild(pref);
     row.appendChild(ok); row.appendChild(cancel);
     r.appendChild(row);
     return r;
@@ -854,6 +898,8 @@ export function createModuleCards(ctx) {
     var url = el('input'); url.type = 'text'; url.placeholder = 'https://...'; url.setAttribute('aria-label', 'Адрес новой подписки');
     var name = el('input'); name.type = 'text'; name.placeholder = 'имя (необязательно)'; name.setAttribute('aria-label', 'Имя подписки');
     var hw = hwidCheck(false);
+    var pref = prefixField('', function () { return name.value.trim(); });
+    name.addEventListener('input', pref.sync);
     var main = button('Определить', 'submit');
     var skip = button('Добавить без проверки', 'small muted');
     var notes = el('div', 'cx-sub-add-notes');
@@ -867,7 +913,14 @@ export function createModuleCards(ctx) {
     var ua = uaField(UA_PRESETS[0], function () { return url.value; }, hw, {
       button: main, noteHost: notes, onDone: function () { stage(true); }
     });
-    function doAdd() { ctx.edit(function () { mods.addSub(url.value, ua.value(), name.value, hw.box.checked); }); }
+    function doAdd() {
+      ctx.edit(function () {
+        var addedName = mods.addSub(url.value, ua.value(), name.value, hw.box.checked, '');
+        if (pref.box.checked) {
+          mods.editSub(addedName, { prefix: pref.value(addedName) });
+        }
+      });
+    }
     main.addEventListener('click', function () { if (detected) { doAdd(); } else { ua.detect(); } });
     skip.addEventListener('click', doAdd);
     url.addEventListener('input', function () { if (detected) { stage(false); } });
@@ -877,6 +930,7 @@ export function createModuleCards(ctx) {
     var row = el('div', 'xk-add cx-sub-add-row');
     row.appendChild(name); row.appendChild(ua); row.appendChild(hw);
     add.appendChild(row);
+    add.appendChild(pref);
     add.appendChild(notes);
     var acts = el('div', 'xk-add cx-sub-add-acts');
     acts.appendChild(main); acts.appendChild(skip);

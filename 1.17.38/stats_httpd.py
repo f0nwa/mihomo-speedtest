@@ -253,9 +253,11 @@ def node_provider_labels(config_path=None, details=False, overrides=None):
         "wireguard": "WireGuard", "tuic": "TUIC", "anytls": "AnyTLS",
     }
 
-    def add(node, provider):
+    def add(node, provider, name_prefix=""):
         name = node.get("name")
         if isinstance(name, str) and name:
+            if name_prefix and not name.startswith(name_prefix):
+                name = name_prefix + name
             raw_protocol = str(node.get("type") or "").strip().lower()
             protocol = protocol_names.get(raw_protocol, raw_protocol.upper())
             if raw_protocol == "wireguard" and node.get("amnezia-wg-option"):
@@ -278,9 +280,13 @@ def node_provider_labels(config_path=None, details=False, overrides=None):
             continue
         if not os.path.isabs(path):
             path = os.path.join(os.path.dirname(config_path), path)
+        override = settings.get("override")
+        prefix = override.get("additional-prefix", "") if isinstance(override, dict) else ""
+        if not isinstance(prefix, str):
+            prefix = ""
         for node in read_yaml(path).get("proxies") or []:
             if isinstance(node, dict):
-                add(node, provider)
+                add(node, provider, prefix)
     if overrides is None:
         overrides = load_node_provider_overrides()
     for node in config.get("proxies") or []:

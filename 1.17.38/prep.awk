@@ -6,7 +6,15 @@
 # "idx<TAB>исходное имя" - их проверяют на уже работающем экземпляре в
 # основном ядре (один ключ - один клиент). В MAPFILE и NODEDIR они остаются.
 BEGIN {
-  cnt = 0; inp = 0; ind = -1; in_node = 0; parse_error = 0
+  cnt = 0; inp = 0; ind = -1; in_node = 0; parse_error = 0; cur_file = ""
+  if (PREFIXMAP != "") {
+    while ((getline pline < PREFIXMAP) > 0) {
+      sub(/\r$/, "", pline)
+      tp_pos = index(pline, "\t")
+      if (tp_pos > 1) pfx_map[substr(pline, 1, tp_pos - 1)] = substr(pline, tp_pos + 1)
+    }
+    close(PREFIXMAP)
+  }
   nb = split(BLOCK, bl, "|")
   # "(?i)" в начале куска - след копирования exclude-filter из config.yaml:
   # здесь это не regex, регистр и так не учитывается, поэтому префикс
@@ -29,7 +37,13 @@ function reset_node() {
   prop_ind = -1
 }
 
-function flush(   i, j, sh, line, pfx, idx, f, pad, lname, is_wg) {
+function yaml_dq(s) {
+  gsub(/\\/, "\\\\", s)
+  gsub(/"/, "\\\"", s)
+  return "\"" s "\""
+}
+
+function flush(   i, j, sh, line, pfx, idx, f, pad, lname, is_wg, apfx, out_name, nline) {
   if (!in_node || n == 0) { reset_node(); return }
   if (!gotname || !gottype) {
     print "prep.awk: proxy node is missing name or type" > "/dev/stderr"
@@ -44,6 +58,9 @@ function flush(   i, j, sh, line, pfx, idx, f, pad, lname, is_wg) {
     if (bl[i] != "" && index(lname, bl[i]) > 0) { reset_node(); return }
   }
 
+  apfx = (cur_file in pfx_map) ? pfx_map[cur_file] : ""
+  out_name = (apfx != "" && substr(bname, 1, length(apfx)) != apfx) ? (apfx bname) : bname
+
   cnt++
   idx = sprintf("n%04d", cnt)
   is_wg = (WGFILE != "" && ntype == "wireguard")
@@ -57,7 +74,13 @@ function flush(   i, j, sh, line, pfx, idx, f, pad, lname, is_wg) {
       for (j = 0; j < -sh; j++) pad = pad " "
       line = pad line
     }
-    print line > f
+    if (i == nameline && apfx != "") {
+      nline = line
+      sub(/name:.*/, "name: " yaml_dq(out_name), nline)
+      print nline > f
+    } else {
+      print line > f
+    }
     if (is_wg) continue
     if (i == nameline) {
       pfx = line
@@ -66,9 +89,14 @@ function flush(   i, j, sh, line, pfx, idx, f, pad, lname, is_wg) {
     } else print line
   }
   close(f)
-  print idx "\t" bname > MAPFILE
-  if (is_wg) print idx "\t" bname > WGFILE
+  print idx "\t" out_name > MAPFILE
+  if (is_wg) print idx "\t" out_name > WGFILE
   reset_node()
+}
+
+FNR == 1 {
+  if (inp) { flush(); inp = 0; ind = -1 }
+  cur_file = FILENAME
 }
 
 { sub(/\r$/, "") }

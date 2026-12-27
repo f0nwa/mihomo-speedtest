@@ -33,13 +33,22 @@ export function parseSubs(text) {
     if (!l) { return; }
     var f = l.split(TAB);
     if (f.length < 3) { return; }
-    out.push({ url: f[0], ua: f[1], name: f[2], hwid: f[3] === '1' });
+    out.push({ url: f[0], ua: f[1], name: f[2], hwid: f[3] === '1', prefix: f[4] || '' });
   });
   return out;
 }
 
 export function serializeSubs(list) {
-  return list.map(function (s) { return [s.url, s.ua, s.name].concat(s.hwid ? ['1'] : []).join(TAB); }).join('\n') + (list.length ? '\n' : '');
+  return list.map(function (s) {
+    if (s.prefix) { return [s.url, s.ua, s.name, s.hwid ? '1' : '0', s.prefix].join(TAB); }
+    return [s.url, s.ua, s.name].concat(s.hwid ? ['1'] : []).join(TAB);
+  }).join('\n') + (list.length ? '\n' : '');
+}
+
+export function checkSubPrefix(prefix) {
+  if (!prefix) { return; }
+  if (prefix.length > 24) { throw new Error('Тег префикса: не длиннее 24 символов'); }
+  if (/["'\\\[\]\t\r\n]/.test(prefix)) { throw new Error('Тег префикса: нельзя кавычки, скобки [ ], обратную косую черту и табуляцию'); }
 }
 
 export function checkSubName(name, others) {
@@ -902,14 +911,16 @@ export function createModules(data) {
     // Исходный фильтр взят из BLOCK спидтеста, а не из конструктора/шаблона.
     fromBlock: function () { return fromBlock; },
     // ----- подписки -----
-    subs: function () { return activeSubs().map(function (s) { return { url: s.url, ua: s.ua, name: s.name, hwid: !!s.hwid }; }); },
-    subRows: function () { return subs.map(function (s) { return { url: s.url, ua: s.ua, name: s.name, hwid: !!s.hwid, removed: !!s.removed }; }); },
-    addSub: function (url, ua, name, hwid) {
+    subs: function () { return activeSubs().map(function (s) { return { url: s.url, ua: s.ua, name: s.name, hwid: !!s.hwid, prefix: s.prefix || '' }; }); },
+    subRows: function () { return subs.map(function (s) { return { url: s.url, ua: s.ua, name: s.name, hwid: !!s.hwid, prefix: s.prefix || '', removed: !!s.removed }; }); },
+    addSub: function (url, ua, name, hwid, prefix) {
       url = String(url || '').trim(); ua = String(ua || '').trim();
       checkSubUrl(url); checkUa(ua);
       name = String(name || '').trim() || suggestSubName(url, reservedSubNames());
       checkSubName(name, reservedSubNames());
-      subs.push({ url: url, ua: ua, name: name, hwid: !!hwid });
+      prefix = String(prefix || '').trim();
+      checkSubPrefix(prefix);
+      subs.push({ url: url, ua: ua, name: name, hwid: !!hwid, prefix: prefix });
       return name;
     },
     editSub: function (name, patch) {
@@ -917,9 +928,16 @@ export function createModules(data) {
       if (!s) { throw new Error('Нет подписки ' + name); }
       var n = Object.assign({}, s, patch);
       n.url = String(n.url).trim(); n.ua = String(n.ua || '').trim(); n.name = String(n.name).trim();
-      checkSubUrl(n.url); checkUa(n.ua);
+      if (patch && Object.prototype.hasOwnProperty.call(patch, 'prefix')) {
+        n.prefix = String(patch.prefix || '').trim();
+      } else if (n.name !== name && s.prefix === name) {
+        n.prefix = n.name;
+      } else {
+        n.prefix = s.prefix || '';
+      }
+      checkSubUrl(n.url); checkUa(n.ua); checkSubPrefix(n.prefix);
       if (n.name !== name) { checkSubName(n.name, reservedSubNames()); }
-      s.url = n.url; s.ua = n.ua; s.name = n.name; s.hwid = !!n.hwid;
+      s.url = n.url; s.ua = n.ua; s.name = n.name; s.hwid = !!n.hwid; s.prefix = n.prefix;
     },
     removeSub: function (name) {
       var s = subs.filter(function (x) { return x.name === name; })[0];

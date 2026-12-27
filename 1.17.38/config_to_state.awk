@@ -82,15 +82,24 @@ function unescape(w,  out, i, c) {
   }
   return out
 }
-# Хвост строки subscriptions.tsv: "<TAB>1" - подписке нужен HWID устройства.
-function hwid_tail(on) { return on ? "\t1" : "" }
+# Хвост строки subscriptions.tsv: "<TAB>1" (HWID) и опционально "<TAB>тег"
+# (override.additional-prefix: "[тег] " в Zashboard).
+function sub_tail(hwid, pref) {
+  if (pref != "") return "\t" (hwid ? "1" : "0") "\t" pref
+  return hwid ? "\t1" : ""
+}
+function extract_prefix_tag(v) {
+  sub(/[ \t]+$/, "", v)
+  if (v ~ /^\[[^][\\"\047\t\r\n]+\]$/) return substr(v, 2, length(v) - 2)
+  return ""
+}
 function flush_sub() {
   # type: file подпиской не считается: в состояние не берётся, о нём - в отчёт
   # (printf, а не rep(): busybox awk требует функцию объявлять до вызова)
   if (sub_name != "" && sub_name != "fast" && sub_file) printf "REVIEW|file-provider-dropped|%s\n", sub_name > report
   if (sub_name != "" && sub_name != "fast" && !sub_file && sub_url != "")
-    subs_out = subs_out sub_url "\t" sub_ua "\t" sub_name hwid_tail(sub_hwid) "\n"
-  sub_name = ""; sub_url = ""; sub_ua = ""; sub_file = 0; in_ua = 0; sub_hwid = 0
+    subs_out = subs_out sub_url "\t" sub_ua "\t" sub_name sub_tail(sub_hwid, sub_prefix) "\n"
+  sub_name = ""; sub_url = ""; sub_ua = ""; sub_file = 0; in_ua = 0; in_ov = 0; sub_hwid = 0; sub_prefix = ""
 }
 # Значения списка "proxies: [a, 'b c']" в глобальный PT[1..n] (без кавычек);
 # возвращает n, 0 - списка в строке нет.
@@ -211,11 +220,14 @@ BEGIN {
     if (line ~ /^  [A-Za-z0-9_-]+:[ ]*$/) {
       flush_sub(); sub_name = line; sub(/^  /, "", sub_name); sub(/:.*/, "", sub_name)
     } else if (sub_name != "") {
-      if (line ~ /^    url:/) { v = line; sub(/^    url:[ ]*/, "", v); sub_url = unq(body(v)) }
-      else if (line ~ /^    type:[ ]*file/) sub_file = 1
+      if (line ~ /^    url:/) { v = line; sub(/^    url:[ ]*/, "", v); sub_url = unq(body(v)); in_ov = 0 }
+      else if (line ~ /^    type:[ ]*file/) { sub_file = 1; in_ov = 0 }
+      else if (line ~ /^    override:[ ]*$/) { in_ov = 1; in_ua = 0 }
+      else if (in_ov && line ~ /^      additional-prefix:/) { v = line; sub(/^      additional-prefix:[ ]*/, "", v); sub_prefix = extract_prefix_tag(unq(body(v))) }
       else if (line ~ /^      x-hwid:/) { sub_hwid = 1; in_ua = 0 }
-      else if (line ~ /^      User-Agent:[ ]*$/) in_ua = 1
+      else if (line ~ /^      User-Agent:[ ]*$/) { in_ua = 1; in_ov = 0 }
       else if (in_ua && line ~ /^        - /) { v = line; sub(/^        - /, "", v); if (sub_ua == "") sub_ua = unq(body(v)) }
+      else if (line ~ /^    [^ ]/) { in_ua = 0; in_ov = 0 }
       else if (line !~ /^        /) in_ua = 0
     }
     next

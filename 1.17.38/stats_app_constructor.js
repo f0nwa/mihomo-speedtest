@@ -135,6 +135,8 @@ export function renderConstructor(modeBar, opts) {
     var selectedServiceId = null;
     var svcMobileView = 'list';
     var svcListScroll = 0;
+    var svcSearchQuery = '';
+    var svcApplyFilter = null;
     var svcDrafts = {};
     var svcWorkspaceEl = null;
     var svcListEl = null;
@@ -747,6 +749,11 @@ export function renderConstructor(modeBar, opts) {
       if (isCompactSvc() && svcMobileView === 'list') {
         svcListScroll = window.scrollY || window.pageYOffset || 0;
       }
+      var rec = svcRowMap[id];
+      if (rec && rec.btn && rec.btn.hidden && svcSearchQuery) {
+        svcSearchQuery = '';
+        if (svcApplyFilter) { svcApplyFilter(); }
+      }
       selectedServiceId = id;
       svcMobileView = 'editor';
       if (svcWorkspaceEl) { svcWorkspaceEl.setAttribute('data-view', 'editor'); }
@@ -819,7 +826,7 @@ export function renderConstructor(modeBar, opts) {
           c.addEventListener('click', function () { edit(function () { model.removeSource(s.id, src.name, src.kind); }); });
           chips.appendChild(c);
         });
-        var addSrc = button('+ Подключить набор', 'small muted');
+        var addSrc = button('Подключить набор', 'small muted');
         addSrc.addEventListener('click', function () { openAdd(s.id); });
         rulesRow.appendChild(chips);
         rulesRow.appendChild(addSrc);
@@ -899,17 +906,34 @@ export function renderConstructor(modeBar, opts) {
       var listBar = el('div', 'cx-svc-list-bar');
       var liveCount = services.filter(function (s) { return !s.deleted; }).length;
       svcListCountEl = el('span', 'cx-svc-list-count', plural(liveCount, 'сервис', 'сервиса', 'сервисов'));
-      svcAddBtnEl = button('+ Добавить сервис из базы', 'small');
+      svcAddBtnEl = button('Добавить сервис из базы', 'small');
       svcAddBtnEl.addEventListener('click', function () { openAdd(null); });
       listBar.appendChild(svcListCountEl);
       listBar.appendChild(svcAddBtnEl);
       listPane.appendChild(listBar);
 
+      var searchWrap = el('div', 'cx-svc-search');
+      var searchIn = el('input');
+      searchIn.type = 'search';
+      searchIn.placeholder = 'Поиск сервиса...';
+      searchIn.setAttribute('aria-label', 'Поиск по сервисам');
+      searchIn.value = svcSearchQuery;
+      var searchClear = el('button', 'cx-svc-search-clear', '✕');
+      searchClear.type = 'button';
+      searchClear.setAttribute('aria-label', 'Очистить поиск по сервисам');
+      searchClear.hidden = !svcSearchQuery;
+      searchWrap.appendChild(searchIn);
+      searchWrap.appendChild(searchClear);
+      listPane.appendChild(searchWrap);
+
       svcListEl = el('div', 'cx-svc-list-content');
+      var secNodes = [];
       model.sections().forEach(function (sec) {
         var inSec = services.filter(function (s) { return s.section === sec.id; });
         if (!inSec.length) { return; }
-        svcListEl.appendChild(el('h3', 'cx-svc-group-title', sec.title));
+        var secWrap = el('div', 'cx-svc-sec');
+        secWrap.appendChild(el('h3', 'cx-svc-group-title', sec.title));
+        var items = [];
         inSec.forEach(function (s) {
           var rowBtn = el('button', 'cx-svc-row' + (s.deleted ? ' cx-service-removed' : ''));
           rowBtn.type = 'button';
@@ -935,14 +959,67 @@ export function renderConstructor(modeBar, opts) {
           rowBtn.appendChild(copy);
           rowBtn.appendChild(dot);
           rowBtn.addEventListener('click', function () { openService(s.id, true); });
+          var hayParts = [s.name, sec.title];
+          model.domains(s.id).forEach(function (d) { hayParts.push(d.value); });
+          model.rules(s.id).forEach(function (r) { hayParts.push(r.text); });
+          model.sources(s.id).forEach(function (src) { hayParts.push(src.name); });
+          var haystack = hayParts.join(' ').toLowerCase();
           svcRowMap[s.id] = { btn: rowBtn, icon: icon, summary: sumEl, dot: dot };
-          svcListEl.appendChild(rowBtn);
+          items.push({ btn: rowBtn, hay: haystack });
+          secWrap.appendChild(rowBtn);
         });
+        secNodes.push({ wrap: secWrap, items: items });
+        svcListEl.appendChild(secWrap);
       });
+      var noHitsEl = el('p', 'hint cx-svc-empty cx-svc-nohits', '');
+      noHitsEl.hidden = true;
+      svcListEl.appendChild(noHitsEl);
       if (!services.length) {
         svcListEl.appendChild(el('p', 'hint cx-svc-empty', 'Добавьте сервис из базы или создайте вручную ниже.'));
       }
       listPane.appendChild(svcListEl);
+
+      function applySvcFilter() {
+        var q = svcSearchQuery.trim().toLowerCase();
+        if (searchIn.value !== svcSearchQuery) { searchIn.value = svcSearchQuery; }
+        searchClear.hidden = !svcSearchQuery;
+        var matched = 0;
+        secNodes.forEach(function (sec) {
+          var secMatched = 0;
+          sec.items.forEach(function (item) {
+            var vis = !q || item.hay.indexOf(q) >= 0;
+            item.btn.hidden = !vis;
+            if (vis) { secMatched++; matched++; }
+          });
+          sec.wrap.hidden = secMatched === 0;
+        });
+        if (q) {
+          svcListCountEl.textContent = 'Найдено ' + matched + ' из ' + services.length;
+        } else {
+          svcListCountEl.textContent = plural(liveCount, 'сервис', 'сервиса', 'сервисов');
+        }
+        noHitsEl.hidden = !q || matched > 0 || !services.length;
+        if (!noHitsEl.hidden) {
+          noHitsEl.textContent = 'Нет сервисов по запросу «' + svcSearchQuery.trim() + '».';
+        }
+      }
+      svcApplyFilter = applySvcFilter;
+      searchIn.addEventListener('input', function () {
+        svcSearchQuery = searchIn.value;
+        applySvcFilter();
+      });
+      searchIn.addEventListener('keydown', function (e) {
+        if (e.key === 'Escape' && svcSearchQuery) {
+          svcSearchQuery = '';
+          applySvcFilter();
+        }
+      });
+      searchClear.addEventListener('click', function () {
+        svcSearchQuery = '';
+        applySvcFilter();
+        searchIn.focus();
+      });
+      applySvcFilter();
 
       // Свой сервис вручную - компактно под списком
       var manualWrap = el('details', 'cx-svc-manual');
