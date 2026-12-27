@@ -306,11 +306,6 @@ export function renderMonitoring() {
       stopBtn.addEventListener('click', function () { postControl('stop'); });
       actions.appendChild(stopBtn);
     }
-    var statsBtn = el('button', 'theme-btn', '← Статистика');
-    statsBtn.type = 'button';
-    statsBtn.addEventListener('click', function () { goPath('/stats'); });
-    actions.appendChild(statsBtn);
-
     var diagBtn = el('button', 'theme-btn', 'Ручная диагностика');
     diagBtn.type = 'button';
     diagBtn.addEventListener('click', function () { goPath('/diag'); });
