@@ -366,6 +366,18 @@ def read_subscriptions(*, data_dir: str) -> Dict[str, Any]:
     }
 
 
+def read_pool_strategy(*, env_path: str) -> Dict[str, Any]:
+    """Возвращает текущую выбранную стратегию быстрого пула и список доступных."""
+    from monitoring.pool_strategies import STRATEGIES, load_selected_strategy
+
+    return {
+        "api_version": API_VERSION,
+        "selected": load_selected_strategy(env_path),
+        "available": list(STRATEGIES),
+        "legacy_availability_preserved": True,
+    }
+
+
 def execute_manual_switch(
     body: Dict[str, Any],
     *,
