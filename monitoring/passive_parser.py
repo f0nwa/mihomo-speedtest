@@ -199,7 +199,18 @@ def _extract_node_history(
     if not isinstance(base_hist, list):
         return [], ("unknown" if ambiguous_sources or not target else "verified"), foreign_ts
 
-    quality = "unknown" if (ambiguous_sources or not target) else "verified"
+    # По результатам проверки на изолированном Mihomo v1.19.34 корневой
+    # node["history"] смешивает все URL подряд. Если extra содержит только
+    # чужие URL (без ключа target), принадлежность оставшихся записей
+    # к контрольной цели не подтверждена -> quality="unknown".
+    has_foreign_extra = bool(foreign_ts) or any(
+        url != target for url in extra.keys()
+    )
+    quality = (
+        "unknown"
+        if (ambiguous_sources or not target or has_foreign_extra)
+        else "verified"
+    )
     return base_hist, quality, foreign_ts
 
 
@@ -456,3 +467,32 @@ class PassiveCollector:
             self._seen.add(key)
             fresh.append(ev)
         return fresh
+
+
+def detect_generation_change(
+    prev_ids: Iterable[str],
+    curr_ids: Iterable[str],
+) -> Tuple[bool, str]:
+    """Определяет смену поколения провайдера по множеству id нод.
+
+    На Mihomo v1.19.34 id - это случайный UUIDv4, который сохраняется при
+    обновлении провайдера без изменений, но полностью пересоздаётся у всех нод
+    при любом изменении подписки или перезапуске ядра.
+
+    Возвращает `(changed, reason)`:
+    - `(False, "initial")` - первый снимок (предыдущих id нет);
+    - `(False, "unchanged")` - все прежние id сохранились;
+    - `(True, "recreated")` - ни один прежний id не совпал (обновление/рестарт);
+    - `(True, "partial_change")` - часть id изменилась.
+    """
+    prev_set = {str(x) for x in prev_ids if x}
+    curr_set = {str(x) for x in curr_ids if x}
+    if not prev_set:
+        return False, "initial"
+    if not curr_set:
+        return False, "empty_snapshot"
+    if prev_set == curr_set:
+        return False, "unchanged"
+    if prev_set.isdisjoint(curr_set):
+        return True, "recreated"
+    return True, "partial_change"
