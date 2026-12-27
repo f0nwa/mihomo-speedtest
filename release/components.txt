@@ -78,6 +78,8 @@ FILE|web|monitoring/retention.py|/opt/etc/mihomo-speedtest/monitoring/retention.
 FILE|web|monitoring/mihomo_client.py|/opt/etc/mihomo-speedtest/monitoring/mihomo_client.py|0644|py
 FILE|web|monitoring/worker.py|/opt/etc/mihomo-speedtest/monitoring/worker.py|0644|py
 FILE|web|monitoring/api.py|/opt/etc/mihomo-speedtest/monitoring/api.py|0644|py
+FILE|web|monitoring/coordinator.py|/opt/etc/mihomo-speedtest/monitoring/coordinator.py|0644|py
+FILE|web|monitoring/scheduler.py|/opt/etc/mihomo-speedtest/monitoring/scheduler.py|0644|py
 FILE|web|monitoring/monitoring_init.sh|/opt/etc/mihomo-speedtest/monitoring_init.sh|0755|sh
 
 FILE|installer|uninstall.sh|/opt/etc/mihomo-speedtest/uninstall.sh|0755|sh
