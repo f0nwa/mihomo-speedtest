@@ -37,9 +37,14 @@ function sourceSelected(source) {
     (!nodeSelection.protocol || source.protocol === nodeSelection.protocol);
 }
 function nodeSelected(name) { return sourcesForNode(name).some(sourceSelected); }
-function filteredNodeRows(rows) {
+function filteredNodeRows(rows, counts) {
+  var query = stabilityQuery.trim().toLowerCase();
   return rows.filter(function (r) {
-    return nodeSelected(r.name) && stabilityRowVisible(stabilityGroup(r.status), nodeLabel(r.name));
+    if (!nodeSelected(r.name) || (query && nodeLabel(r.name).toLowerCase().indexOf(query) < 0)) { return false; }
+    var group = stabilityGroup(r.status);
+    // Счётчик показывает, сколько нод вернёт включение статуса.
+    if (counts) { counts[group]++; }
+    return stabilityFilter[group];
   });
 }
 function summarizeNodes(rows, dimension) {
@@ -74,7 +79,7 @@ function summarizeNodes(rows, dimension) {
 function buildNodeBreakdown() {
   var wrap = el('div', 'node-breakdown');
   var bar = el('div', 'node-breakdown-bar');
-  var label = el('label', 'node-select', 'Сводка');
+  var label = el('label', 'node-select', 'Разбивка');
   var select = el('select');
   select.setAttribute('aria-label', 'Группировать статистику');
   [['provider', 'По провайдерам'], ['protocol', 'По протоколам']].forEach(function (item) {
@@ -85,15 +90,14 @@ function buildNodeBreakdown() {
   var box = el('div', 'table-scroll');
   box.tabIndex = 0;
   box.setAttribute('role', 'region');
-  box.setAttribute('aria-label', 'Таблица замера скорости');
+  box.setAttribute('aria-label', 'Сводка по выбранным нодам');
   wrap.appendChild(box);
-  wrap.appendChild(el('p', 'hint', 'Сводка по выбранным нодам. Скорость - среднее последних сохранённых замеров; ноды без замера не учитываются. Пинг - по нодам с данными.'));
+  wrap.appendChild(el('p', 'hint', 'Для скорости берём последний замер каждой ноды. Средние значения считаем только по нодам с данными.'));
   var currentRows = [];
   function update(rows) {
     currentRows = rows;
     while (box.firstChild) { box.removeChild(box.firstChild); }
     var summary = summarizeNodes(rows, nodeBreakdownBy);
-    if (!summary.length) { box.appendChild(el('p', 'hint', 'Нет нод с выбранными фильтрами.')); return; }
     var table = el('table', 'node-summary-table');
     var head = el('thead'); var tr = el('tr');
     [nodeBreakdownBy === 'provider' ? 'Провайдер' : 'Протокол', 'Нод', 'Доступны', 'Не проверены',
@@ -377,7 +381,7 @@ function sameCalendarDay(labels) {
 
 var UPTIME_ROW_H = 14;      // высота строки, CSS px
 var UPTIME_CELL_GAP = 1;    // зазор между клетками, если клетка шире 3 px
-var uptimeState = { query: '', all: false };
+var showAllNodes = false;
 
 function cssVar(name, fallback) {
   var v = getComputedStyle(document.documentElement).getPropertyValue(name);
@@ -406,22 +410,16 @@ function buildUptimeTimeline(nodes, runsSeries, cap) {
     return i >= 0 ? w.charAt(i) : '.';
   }
 
-  // --- панель: поиск и переключатель количества ---
   var bar = el('div', 'node-chart-bar');
-  var search = el('input');
-  search.type = 'text';
-  search.placeholder = 'поиск ноды';
-  search.setAttribute('aria-label', 'Поиск ноды в ленте доступности');
-  search.value = uptimeState.query;
   var counter = el('span', 'hint node-chart-count');
   var toggle = el('button', 'theme-btn');
   toggle.type = 'button';
-  bar.appendChild(search);
   bar.appendChild(counter);
   bar.appendChild(toggle);
   wrap.appendChild(bar);
 
-  var readout = el('p', 'hint node-chart-readout', 'Наведите курсор на клетку - покажет время прогона и статус ноды.');
+  var prompt = 'Выберите ячейку, чтобы увидеть время прогона и статус ноды.';
+  var readout = el('p', 'hint node-chart-readout', prompt);
   wrap.appendChild(readout);
 
   var rowsBox = el('div', 'uptime-rows');
@@ -487,7 +485,7 @@ function buildUptimeTimeline(nodes, runsSeries, cap) {
     hoverCol = col;
     drawAll();
     if (col < 0 || !row) {
-      readout.textContent = 'Наведите курсор на клетку - покажет время прогона и статус ноды.';
+      readout.textContent = prompt;
       readout.classList.remove('active');
       return;
     }
@@ -496,16 +494,12 @@ function buildUptimeTimeline(nodes, runsSeries, cap) {
     readout.classList.add('active');
   }
 
-  function visibleNodes() {
-    var q = uptimeState.query.toLowerCase();
-    if (q) { return nodes.filter(function (n) { return n.name.toLowerCase().indexOf(q) >= 0; }); }
-    return uptimeState.all ? nodes : nodes.slice(0, cap);
-  }
-
   function rebuild() {
     while (rowsBox.firstChild) { rowsBox.removeChild(rowsBox.firstChild); }
     rows = [];
-    var list = visibleNodes();
+    setHover(null, -1);
+    var limit = !showAllNodes && !stabilityQuery.trim();
+    var list = limit ? nodes.slice(0, cap) : nodes;
     list.forEach(function (node) {
       var r = el('div', 'uptime-row');
       var name = el('span', 'uptime-name', node.name);
@@ -519,17 +513,18 @@ function buildUptimeTimeline(nodes, runsSeries, cap) {
       rowsBox.appendChild(r);
       var row = { node: node, canvas: canvas };
       rows.push(row);
-      canvas.addEventListener('mousemove', function (e) {
+      function inspect(e) {
         var rect = canvas.getBoundingClientRect();
         var col = Math.floor((e.clientX - rect.left) / rect.width * cols);
         setHover(row, Math.max(0, Math.min(cols - 1, col)));
-      });
+      }
+      canvas.addEventListener('mousemove', inspect);
+      canvas.addEventListener('click', inspect);
       canvas.addEventListener('mouseleave', function () { setHover(null, -1); });
     });
-    if (!list.length) { rowsBox.appendChild(el('p', 'hint', nodes.length ? 'Нет нод по запросу.' : 'Нет нод с выбранными фильтрами.')); }
-    counter.textContent = 'показано ' + list.length + ' из ' + nodes.length;
-    toggle.textContent = uptimeState.all ? 'Топ-' + Math.min(cap, nodes.length) : 'Все (' + nodes.length + ')';
-    toggle.disabled = !!uptimeState.query || nodes.length <= cap;
+    bar.hidden = nodes.length <= cap || !!stabilityQuery.trim();
+    counter.textContent = 'В ленте ' + list.length + ' из ' + nodes.length;
+    toggle.textContent = showAllNodes ? 'Топ-' + cap : 'Показать все';
     drawAll();
   }
 
@@ -547,19 +542,18 @@ function buildUptimeTimeline(nodes, runsSeries, cap) {
     });
   }
 
-  search.addEventListener('input', function () { uptimeState.query = search.value; rebuild(); });
-  toggle.addEventListener('click', function () { uptimeState.all = !uptimeState.all; rebuild(); });
+  toggle.addEventListener('click', function () { showAllNodes = !showAllNodes; rebuild(); });
   var onResize = function () {
     if (!wrap.isConnected) { window.removeEventListener('resize', onResize); return; }
     drawAll();
   };
   window.addEventListener('resize', onResize);
 
-  wrap.updateNodes = function (nextNodes) { nodes = nextNodes; search.value = uptimeState.query; rebuild(); };
+  wrap.updateNodes = function (nextNodes) {
+    if (nodes === nextNodes) { drawAll(); return; }
+    nodes = nextNodes; rebuild();
+  };
   buildAxis();
-  rebuild();
-  // canvas получает ширину только после вставки в документ
-  requestAnimationFrame(drawAll);
   return wrap;
 }
 
@@ -569,10 +563,11 @@ function buildUptimeTimeline(nodes, runsSeries, cap) {
 // завершения прогона, а фильтр должен пережить перерисовку. Сбрасывается
 // только перезагрузкой страницы.
 var STABILITY_GROUPS = [
-  { key: 'alive', label: 'жива', sw: 'sw-alive' },
-  { key: 'down', label: 'недоступна', sw: 'sw-down' },
-  { key: 'other', label: 'нет данных / не проверена', sw: 'sw-absent' }
+  { key: 'alive', label: 'Доступны' },
+  { key: 'down', label: 'Недоступны' },
+  { key: 'other', label: 'Нет данных' }
 ];
+var nodeFiltersOpen = false;
 var stabilityFilter = { alive: true, down: true, other: true };
 // Поиск по имени ноды - подстрока без учёта регистра; хранится рядом с
 // фильтром по статусу и так же переживает перерисовку.
@@ -580,12 +575,6 @@ var stabilityQuery = '';
 
 function stabilityGroup(status) {
   return status === 'alive' || status === 'down' ? status : 'other';
-}
-
-function stabilityRowVisible(group, name) {
-  if (!stabilityFilter[group]) { return false; }
-  var q = stabilityQuery.trim().toLowerCase();
-  return !q || String(name || '').toLowerCase().indexOf(q) >= 0;
 }
 
 function svgIcon(size, shapes) {
@@ -606,33 +595,28 @@ function svgIcon(size, shapes) {
   return svg;
 }
 
-function buildStabilityFilter(rows, table, emptyHint, onChange) {
+function buildStabilityFilter(rows, onChange) {
   var wrap = el('div', 'stability-filter');
-  var counts = { alive: 0, down: 0, other: 0 };
-  rows.forEach(function (r) { counts[stabilityGroup(r.status)]++; });
-  var counter = el('span', 'hint stability-filter-count');
-  var statusLabels = {};
+  var counter = el('span', 'stability-filter-count');
+  counter.setAttribute('role', 'status');
+  var buttons = {};
   function apply() {
-    Object.keys(counts).forEach(function (key) { counts[key] = 0; });
-    var query = stabilityQuery.trim().toLowerCase();
-    rows.forEach(function (r) {
-      if (nodeSelected(r.name) && (!query || nodeLabel(r.name).toLowerCase().indexOf(query) >= 0)) { counts[stabilityGroup(r.status)]++; }
+    var counts = { alive: 0, down: 0, other: 0 };
+    var filtered = filteredNodeRows(rows, counts);
+    var allStatuses = true;
+    STABILITY_GROUPS.forEach(function (g) {
+      var pressed = stabilityFilter[g.key];
+      buttons[g.key].button.setAttribute('aria-pressed', String(pressed));
+      buttons[g.key].count.textContent = String(counts[g.key]);
+      if (!pressed) { allStatuses = false; }
     });
-    STABILITY_GROUPS.forEach(function (g) { if (statusLabels[g.key]) { statusLabels[g.key].textContent = g.label + ' (' + counts[g.key] + ')'; } });
-    var trs = table.tBodies[0].rows;
-    var shown = 0;
-    for (var i = 0; i < trs.length; i++) {
-      var visible = nodeSelected(trs[i].getAttribute('data-node')) && stabilityRowVisible(trs[i].getAttribute('data-group'), trs[i].getAttribute('data-name'));
-      trs[i].hidden = !visible;
-      if (visible) { shown++; }
-    }
-    table.hidden = shown === 0;
-    emptyHint.hidden = shown !== 0;
-    emptyHint.textContent = stabilityQuery.trim()
-      ? 'Нет нод по запросу «' + stabilityQuery.trim() + '».'
-      : 'Нет нод с выбранными фильтрами.';
-    counter.textContent = 'показано ' + shown + ' из ' + rows.length;
-    if (onChange) { onChange(filteredNodeRows(rows)); }
+    var selected = Number(!!nodeSelection.provider) + Number(!!nodeSelection.protocol);
+    moreLabel.textContent = selected ? 'Фильтры · ' + selected : 'Фильтры';
+    more.classList.toggle('changed', !!selected);
+    reset.hidden = !selected && allStatuses && !stabilityQuery;
+    clear.hidden = !stabilityQuery;
+    counter.textContent = filtered.length + ' из ' + rows.length;
+    onChange(filtered);
   }
 
   // --- поиск по имени ---
@@ -641,17 +625,15 @@ function buildStabilityFilter(rows, table, emptyHint, onChange) {
   icon.setAttribute('class', 'stability-search-icon');
   var search = el('input');
   search.type = 'text';
-  search.placeholder = 'поиск ноды';
-  search.setAttribute('aria-label', 'Поиск ноды в статистике доступности');
+  search.placeholder = 'Поиск';
+  search.setAttribute('aria-label', 'Поиск ноды или провайдера');
   search.value = stabilityQuery;
   var clear = el('button', 'stability-search-clear');
   clear.type = 'button';
   clear.setAttribute('aria-label', 'Очистить поиск');
   clear.appendChild(svgIcon(12, [['path', { d: 'M3 3l10 10M13 3L3 13' }]]));
-  function syncClear() { clear.hidden = !search.value; }
   search.addEventListener('input', function () {
     stabilityQuery = search.value;
-    syncClear();
     apply();
   });
   search.addEventListener('keydown', function (e) {
@@ -664,14 +646,59 @@ function buildStabilityFilter(rows, table, emptyHint, onChange) {
   });
   box.appendChild(icon);
   box.appendChild(search);
+  var hint = el('span', 'stability-search-hint', 'Нода или провайдер');
+  hint.setAttribute('aria-hidden', 'true');
+  box.appendChild(hint);
   box.appendChild(clear);
   wrap.appendChild(box);
+
+  var groups = el('div', 'stability-filter-groups');
+  groups.setAttribute('role', 'group');
+  groups.setAttribute('aria-label', 'Статусы нод');
+  STABILITY_GROUPS.forEach(function (g) {
+    var button = el('button', 'stability-filter-item', g.label);
+    button.type = 'button';
+    button.setAttribute('data-group', g.key);
+    if (g.key === 'other') { button.title = 'Включая ноды, которые не проверялись'; }
+    var count = el('b');
+    button.appendChild(count);
+    buttons[g.key] = { button: button, count: count };
+    button.addEventListener('click', function () {
+      stabilityFilter[g.key] = !stabilityFilter[g.key];
+      apply();
+    });
+    groups.appendChild(button);
+  });
+  wrap.appendChild(groups);
+
+  var more = el('button', 'stability-more');
+  more.type = 'button';
+  more.appendChild(svgIcon(16, [
+    ['path', { d: 'M1 4h3m3 0h8M1 12h8m3 0h3' }],
+    ['circle', { cx: 5.5, cy: 4, r: 1.7 }], ['circle', { cx: 10.5, cy: 12, r: 1.7 }]
+  ]));
+  var moreLabel = el('span');
+  more.appendChild(moreLabel);
+  var extra = el('div', 'stability-extra');
+  extra.id = 'node-filters';
+  more.setAttribute('aria-controls', extra.id);
+  function expand(open) {
+    nodeFiltersOpen = open;
+    extra.hidden = !open;
+    more.setAttribute('aria-expanded', String(open));
+  }
+  more.addEventListener('click', function () { expand(!nodeFiltersOpen); });
+  extra.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') { expand(false); more.focus(); }
+  });
+  expand(nodeFiltersOpen);
+  wrap.appendChild(more);
+  wrap.appendChild(extra);
 
   function dimensionSelect(key, title, allTitle) {
     var options = Object.create(null);
     rows.forEach(function (r) { sourcesForNode(r.name).forEach(function (source) { options[source[key]] = true; }); });
     if (nodeSelection[key] && !options[nodeSelection[key]]) { nodeSelection[key] = ''; }
-    var label = el('label', 'node-select', title);
     var select = el('select'); select.setAttribute('aria-label', title);
     var all = el('option', null, allTitle); all.value = ''; select.appendChild(all);
     Object.keys(options).sort(function (a, b) { return a.localeCompare(b); }).forEach(function (name) {
@@ -679,45 +706,25 @@ function buildStabilityFilter(rows, table, emptyHint, onChange) {
     });
     select.value = nodeSelection[key];
     select.addEventListener('change', function () { nodeSelection[key] = select.value; apply(); });
-    label.appendChild(select); wrap.appendChild(label);
+    extra.appendChild(select);
     return select;
   }
   var providerSelect = dimensionSelect('provider', 'Провайдер', 'Все провайдеры');
   var protocolSelect = dimensionSelect('protocol', 'Протокол', 'Все протоколы');
-  var reset = el('button', 'theme-btn', 'Сбросить фильтры'); reset.type = 'button';
+  var reset = el('button', 'stability-reset');
+  reset.type = 'button';
+  reset.appendChild(svgIcon(15, [['path', { d: 'M2 2v5h5M2 7a6 6 0 1 1 1.4 5' }]]));
+  reset.appendChild(el('span', null, 'Сбросить'));
   reset.addEventListener('click', function () {
-    nodeSelection.provider = ''; nodeSelection.protocol = ''; stabilityQuery = ''; search.value = ''; uptimeState.query = '';
+    nodeSelection.provider = ''; nodeSelection.protocol = ''; stabilityQuery = ''; search.value = '';
     providerSelect.value = ''; protocolSelect.value = '';
     Object.keys(stabilityFilter).forEach(function (key) { stabilityFilter[key] = true; });
-    groups.querySelectorAll('input').forEach(function (cb) { cb.checked = true; });
-    syncClear(); apply();
+    apply();
+    search.focus();
   });
-  wrap.appendChild(reset);
-
-  // --- статусы ---
-  var groups = el('div', 'stability-filter-groups');
-  STABILITY_GROUPS.forEach(function (g) {
-    var label = el('label', 'stability-filter-item');
-    var cb = el('input');
-    cb.type = 'checkbox';
-    cb.checked = !!stabilityFilter[g.key];
-    cb.setAttribute('data-group', g.key);
-    cb.addEventListener('change', function () {
-      stabilityFilter[g.key] = cb.checked;
-      apply();
-    });
-    label.appendChild(cb);
-    label.appendChild(el('span', 'sw ' + g.sw));
-    var statusText = document.createTextNode(g.label + ' (' + counts[g.key] + ')');
-    statusLabels[g.key] = statusText;
-    label.appendChild(statusText);
-    groups.appendChild(label);
-  });
-  wrap.appendChild(groups);
-  wrap.appendChild(counter);
-  syncClear();
+  groups.appendChild(reset);
   apply();
-  return wrap;
+  return { element: wrap, counter: counter };
 }
 
 // Сортировка «Статистики доступности нод» кликом по заголовку столбца: первый
@@ -784,11 +791,6 @@ function buildStabilityTable(rows) {
     while (tbody.firstChild) { tbody.removeChild(tbody.firstChild); }
     sortStabilityRows(rows).forEach(function (r) {
       var tr = el('tr');
-      var group = stabilityGroup(r.status);
-      tr.setAttribute('data-group', group);
-      tr.setAttribute('data-node', r.name);
-      tr.setAttribute('data-name', nodeLabel(r.name));
-      tr.hidden = !nodeSelected(r.name) || !stabilityRowVisible(group, nodeLabel(r.name));
       var st = statusLabel(r.status);
       tr.appendChild(nodeCell(r.name));
       var stTd = el('td');
@@ -804,6 +806,116 @@ function buildStabilityTable(rows) {
   }
   fillBody();
   return table;
+}
+
+// Выбор сохраняется при переходе между разделами и после завершения замера.
+var nodeView = 'summary';
+
+function buildNodeTabs(views, onSelect) {
+  var tabs = el('div', 'xk-mode node-tabs');
+  tabs.setAttribute('role', 'tablist');
+  tabs.setAttribute('aria-label', 'Статистика нод');
+
+  function select(view) {
+    nodeView = view.key;
+    views.forEach(function (item) {
+      var active = item === view;
+      item.tab.setAttribute('aria-selected', String(active));
+      item.tab.tabIndex = active ? 0 : -1;
+      item.panel.hidden = !active;
+    });
+    onSelect(view);
+  }
+
+  views.forEach(function (view, index) {
+    var tab = el('button', null, view.label);
+    tab.type = 'button';
+    tab.id = 'node-tab-' + view.key;
+    tab.setAttribute('role', 'tab');
+    view.panel.id = 'node-panel-' + view.key;
+    view.panel.setAttribute('role', 'tabpanel');
+    view.panel.tabIndex = 0;
+    view.panel.setAttribute('aria-labelledby', tab.id);
+    tab.setAttribute('aria-controls', view.panel.id);
+    tab.addEventListener('click', function () { select(view); });
+    tab.addEventListener('keydown', function (e) {
+      var next;
+      if (e.key === 'ArrowRight') { next = (index + 1) % views.length; }
+      else if (e.key === 'ArrowLeft') { next = (index + views.length - 1) % views.length; }
+      else if (e.key === 'Home') { next = 0; }
+      else if (e.key === 'End') { next = views.length - 1; }
+      else { return; }
+      e.preventDefault();
+      select(views[next]);
+      views[next].tab.focus();
+    });
+    view.tab = tab;
+    tabs.appendChild(tab);
+  });
+  select(views.find(function (view) { return view.key === nodeView; }));
+  return tabs;
+}
+
+function renderNodeStats(container, data) {
+  var rows = data.node_stability || [];
+  if (!rows.length) {
+    container.appendChild(el('p', 'hint', 'Данных пока нет.'));
+    return;
+  }
+
+  var breakdown = buildNodeBreakdown();
+  var tableBox = el('div', 'table-scroll');
+  tableBox.tabIndex = 0;
+  tableBox.setAttribute('role', 'region');
+  tableBox.setAttribute('aria-label', 'Таблица статистики нод');
+  var timeline = buildUptimeTimeline(rows, (data.runs && data.runs.series) || [],
+    (data.node_history && data.node_history.cap) || 8);
+  var tableRows;
+  var views = [
+    { key: 'summary', label: 'Сводка', content: breakdown.element, update: breakdown.update },
+    { key: 'nodes', label: 'Ноды', content: tableBox, update: function (selection) {
+      if (selection === tableRows) { return; }
+      tableRows = selection;
+      if (tableBox.firstChild) { tableBox.removeChild(tableBox.firstChild); }
+      tableBox.appendChild(buildStabilityTable(selection));
+    } },
+    { key: 'uptime', label: 'Доступность', content: timeline, update: timeline.updateNodes }
+  ];
+  var active;
+  var filtered;
+  function refresh() {
+    active.content.hidden = !filtered.length;
+    active.empty.hidden = !!filtered.length;
+    if (!filtered.length) {
+      active.empty.textContent = stabilityQuery.trim()
+        ? 'Нет нод по запросу «' + stabilityQuery.trim() + '».'
+        : 'Нет нод с выбранными фильтрами.';
+      return;
+    }
+    // У скрытого canvas нет ширины. Рисуем только после открытия вкладки.
+    if (active.update) { active.update(filtered); }
+  }
+  views.forEach(function (view) {
+    view.panel = el('div', 'node-panel');
+    view.empty = el('p', 'hint');
+    view.panel.appendChild(view.content);
+    view.panel.appendChild(view.empty);
+  });
+  var tabs = buildNodeTabs(views, function (view) {
+    active = view;
+    if (filtered) { refresh(); }
+  });
+  container.appendChild(tabs);
+  views.forEach(function (view) { container.appendChild(view.panel); });
+  var filters = buildStabilityFilter(rows, function (selection) {
+    filtered = selection;
+    refresh();
+  });
+  var heading = el('div', 'node-heading');
+  heading.appendChild(container.querySelector('h2'));
+  heading.appendChild(filters.counter);
+  container.insertBefore(heading, tabs);
+  container.insertBefore(filters.element, views[0].panel);
 }
 
 function buildKpiRow(runsCount, lastRun) {
@@ -844,48 +956,13 @@ export function renderStats() {
     // как ошибку.
     var runsCount = data.runs && typeof data.runs.count === 'number' ? data.runs.count : 0;
 
-    // Строка состояния прогона с кнопкой "Запустить сейчас" - над KPI,
-    // чтобы кнопку было видно сразу, без прокрутки (см. TODO.md).
-    // Карточка "Идёт прогон" встаёт перед рядом с таблицей и лентой.
-    var mainRow = el('div', 'card-row card-row-wide');
-    renderRunBar(app, function () { startProgressPolling(app, mainRow); }, data.last_run || null, runsCount);
-
+    var nodeCard = card('Статистика нод');
+    nodeCard.classList.add('node-stats');
+    renderRunBar(app, function () { startProgressPolling(app, nodeCard); }, data.last_run || null, runsCount);
     app.appendChild(buildKpiRow(runsCount, data.last_run));
     refreshUpdatesBadge();
-
-    // Таблица доступности - первой, лента по прогонам - за ней: на
-    // широком экране рядом, на узком - друг под другом.
-    app.appendChild(mainRow);
-
-    var rows = data.node_stability || [];
-    var stabilityCard = card('Статистика нод');
-    var chartCard = card('Доступность нод по прогонам');
-    if (rows.length) {
-      var stabilityTable = buildStabilityTable(rows);
-      var stabilityEmpty = el('p', 'hint', 'Нет нод с выбранными фильтрами.');
-      var breakdown = buildNodeBreakdown();
-      var cap = (data.node_history && data.node_history.cap) || 8;
-      var timeline = buildUptimeTimeline(rows, (data.runs && data.runs.series) || [], cap);
-      stabilityCard.appendChild(el('p', 'hint node-pool-hint', 'Фильтры ниже меняют сводку, список нод и ленту доступности (карточки выше показывают последний прогон по всему пулу).'));
-      stabilityCard.appendChild(buildStabilityFilter(rows, stabilityTable, stabilityEmpty, function (filtered) {
-        breakdown.update(filtered);
-        if (timeline.updateNodes) { timeline.updateNodes(filtered); }
-      }));
-      stabilityCard.appendChild(breakdown.element);
-      stabilityCard.appendChild(el('h3', 'node-list-title', 'Ноды'));
-      var tableBox = el('div', 'table-scroll');
-      tableBox.tabIndex = 0;
-      tableBox.setAttribute('role', 'region');
-      tableBox.setAttribute('aria-label', 'Таблица статистики нод');
-      tableBox.appendChild(stabilityTable);
-      stabilityCard.appendChild(tableBox); stabilityCard.appendChild(stabilityEmpty);
-      chartCard.appendChild(timeline);
-    } else {
-      stabilityCard.appendChild(el('p', 'hint', 'Данных пока нет.'));
-      chartCard.appendChild(el('p', 'hint', 'Пока недостаточно истории для ленты.'));
-    }
-    mainRow.appendChild(stabilityCard);
-    mainRow.appendChild(chartCard);
+    app.appendChild(nodeCard);
+    renderNodeStats(nodeCard, data);
   })['catch'](function (err) {
     if (!alive()) { return; }
     if (err.message === 'not_implemented') {

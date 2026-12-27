@@ -348,6 +348,30 @@ tx_mihomo_health() (
   rm -f "$WORK/tx-health.log" "$WORK/tx-curl-config" "$tx_pending" "$tx_timed_out" "$tx_done" "$WORK/tx-action-children"
   exit "$tx_rc"
 )
+tx_monitoring_init_path() {
+  for tx_mon_p in /opt/etc/init.d/S81speedtest-monitoring /opt/etc/mihomo-speedtest/monitoring_init.sh; do
+    tx_mon_actual=$(target_file "$tx_mon_p")
+    if [ -f "$tx_mon_actual" ]; then
+      printf '%s\n' "$tx_mon_actual"
+      return 0
+    fi
+  done
+  return 1
+}
+tx_monitoring_stop_if_running() {
+  tx_mon_init=$(tx_monitoring_init_path) || return 0
+  tx_project=$(target_file /opt/etc/mihomo-speedtest)
+  if DIR="$tx_project" sh "$tx_mon_init" check >/dev/null 2>&1; then
+    DIR="$tx_project" sh "$tx_mon_init" stop >/dev/null 2>&1 || true
+  fi
+}
+tx_monitoring_start_if_enabled() {
+  tx_mon_init=$(tx_monitoring_init_path) || return 0
+  tx_project=$(target_file /opt/etc/mihomo-speedtest)
+  # monitoring_init.sh сам проверяет MONITORING_ENABLE=1 и не запускает
+  # выключенную службу.
+  DIR="$tx_project" sh "$tx_mon_init" start >/dev/null 2>&1 || true
+}
 tx_actions() {
   if grep -q '^restart-mihomo$' "$1/actions.txt"; then
     tx_xkeen=${UPDATE_XKEEN_BIN:-$(target_file /opt/sbin/xkeen)}
@@ -357,6 +381,7 @@ tx_actions() {
   if grep -q '^restart-web$' "$1/actions.txt"; then
     tx_bounded_action restart && tx_bounded_action check || return 1
   fi
+  tx_monitoring_start_if_enabled
   return 0
 }
 tx_restore() (
@@ -615,6 +640,7 @@ transaction_apply() (
   transaction_validate_bundle "$UPDATE_STATE_DIR/rollback.pending" || die 'Не удалось проверить постоянный комплект'
   tx_journal APPLY_PENDING || die 'Не удалось записать журнал'
   tx_active=1 tx_pending_owned=0
+  tx_monitoring_stop_if_running
   tx_file=0
   while IFS='|' read -r tx_kind tx_cid tx_src tx_dest tx_bytes tx_sha tx_mode tx_check; do
     case $tx_kind in

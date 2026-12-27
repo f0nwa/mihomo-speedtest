@@ -199,6 +199,15 @@ stop_service() {
     kill "$(cat "$http_pidfile")" 2>/dev/null || true
   fi
   rm -f "$sup_pidfile" "$http_pidfile" "$http_pidfile.addr"
+  # Останавливаем независимую службу мониторинга, если она была запущена.
+  for mon_init in "$INITD_DIR/S81speedtest-monitoring" "$DIR/monitoring_init.sh"; do
+    if [ -f "$mon_init" ]; then
+      sh "$mon_init" stop >/dev/null 2>&1 || true
+      break
+    fi
+  done
+  rm -f "$INITD_DIR/S81speedtest-monitoring" "$DIR/monitoring_init.sh"
+  rm -rf "$DIR/monitoring"
   ui_ok "Служба остановлена"
 }
 
