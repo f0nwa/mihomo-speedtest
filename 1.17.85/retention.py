@@ -231,49 +231,31 @@ def rollup_buckets(
             )
         dedup_src[(b.series_id, b.bucket_start_s)] = b
 
-    grouped: Dict[Tuple[int, int], List[AggBucket]] = {}
-    for b in dedup_src.values():
-        t_start = bucket_floor(b.bucket_start_s, target_step_s)
-        grouped.setdefault((b.series_id, t_start), []).append(b)
+    return sorted(_aggregate_unique(dedup_src.values(), target_step_s),
+                  key=lambda b: (b.series_id, b.bucket_start_s))
 
-    out: List[AggBucket] = []
-    for (sid, t_start), grp in sorted(grouped.items()):
-        ok_cnt = 0
-        fail_cnt = 0
-        unk_cnt = 0
-        min_ms = 0
-        max_ms = 0
-        sum_ms = 0
-        hist = [0] * len(HIST_BOUNDS)
-        for b in grp:
-            fail_cnt += b.fail_count
-            unk_cnt += b.unknown_count
-            if b.ok_count > 0:
-                if ok_cnt == 0:
-                    min_ms = b.min_ms
-                    max_ms = b.max_ms
-                else:
-                    min_ms = min(min_ms, b.min_ms)
-                    max_ms = max(max_ms, b.max_ms)
-                ok_cnt += b.ok_count
-                sum_ms += b.sum_ms
-                for idx, cnt in enumerate(b.hist):
-                    hist[idx] += cnt
-        out.append(
-            AggBucket(
-                series_id=sid,
-                bucket_start_s=t_start,
-                step_s=target_step_s,
-                ok_count=ok_cnt,
-                fail_count=fail_cnt,
-                unknown_count=unk_cnt,
-                min_ms=min_ms,
-                max_ms=max_ms,
-                sum_ms=sum_ms,
-                hist=tuple(hist),
+
+def _aggregate_unique(rows: Iterable[AggBucket], step: int) -> Iterable[AggBucket]:
+    """Для потока уникальных ключей храним лишь итоговые интервалы."""
+    totals = {}
+    for row in rows:
+        if step % row.step_s:
+            raise ValueError("Некратный шаг агрегации")
+        start = bucket_floor(row.bucket_start_s, step)
+        key = (row.series_id, start)
+        prev = totals.get(key)
+        if prev is None:
+            totals[key] = AggBucket(row.series_id, start, step, row.ok_count, row.fail_count,
+                                    row.unknown_count, row.min_ms, row.max_ms, row.sum_ms, row.hist)
+        else:
+            low = min(prev.min_ms, row.min_ms) if prev.ok_count and row.ok_count else max(prev.min_ms, row.min_ms)
+            totals[key] = AggBucket(
+                row.series_id, start, step, prev.ok_count + row.ok_count,
+                prev.fail_count + row.fail_count, prev.unknown_count + row.unknown_count,
+                low, max(prev.max_ms, row.max_ms), prev.sum_ms + row.sum_ms,
+                tuple(a + b for a, b in zip(prev.hist, row.hist)),
             )
-        )
-    return out
+    yield from totals.values()
 
 
 def _atomic_write_bytes(target_path: str, payload: bytes, tmp_dir: str) -> None:
@@ -317,17 +299,84 @@ class RollupStore:
     def _partition_path(self, level: str, day_start_s: int) -> str:
         return os.path.join(self.data_dir, f"agg_{level}", f"day_{day_start_s}.json.z")
 
-    def _load_partition(self, path: str) -> Dict[Tuple[int, int], AggBucket]:
-        if not os.path.exists(path):
-            return {}
+    @staticmethod
+    def _iter_partition(path: str) -> Iterable[AggBucket]:
+        """Читает массив числовых записей по частям, включая старые файлы."""
+        decoder = json.JSONDecoder()
+        inflater = zlib.decompressobj()
+        buf = ""
+        pos = 0
+        state = "start"
         with open(path, "rb") as fh:
-            raw = zlib.decompress(fh.read())
-        items = json.loads(raw.decode("utf-8"))
-        out: Dict[Tuple[int, int], AggBucket] = {}
-        for item in items:
-            b = AggBucket.from_dict(item)
-            out[(b.series_id, b.bucket_start_s)] = b
-        return out
+            while not inflater.eof:
+                chunk = inflater.unconsumed_tail or fh.read(8192)
+                if not chunk:
+                    raise ValueError("Оборвана сжатая партиция")
+                buf = buf[pos:] + inflater.decompress(chunk, 32768).decode("ascii")
+                pos = 0
+                while pos < len(buf):
+                    ch = buf[pos]
+                    if ch.isspace():
+                        pos += 1
+                        continue
+                    if state == "start" and ch == "[":
+                        state = "first"
+                    elif state in ("first", "next") and ch == "{":
+                        try:
+                            item, pos = decoder.raw_decode(buf, pos)
+                        except json.JSONDecodeError:
+                            if inflater.eof or len(buf) - pos > 32768:
+                                raise
+                            break
+                        yield AggBucket.from_dict(item)
+                        state = "separator"
+                        continue
+                    elif state in ("first", "separator") and ch == "]":
+                        state = "end"
+                    elif state == "separator" and ch == ",":
+                        state = "next"
+                    else:
+                        raise ValueError("Неверный формат партиции")
+                    pos += 1
+            if state != "end" or inflater.unused_data or fh.read(1):
+                raise ValueError("Неверное окончание партиции")
+
+    def _merge_day(self, level: str, day_s: int, fresh: Iterable[AggBucket]) -> int:
+        """Новые уникальные интервалы идут первыми, затем прежние без пересечений."""
+        path = self._partition_path(level, day_s)
+        compressor = zlib.compressobj(6)
+        payload = bytearray(compressor.compress(b"["))
+        seen = set()
+        count = 0
+
+        def emit(bucket):
+            nonlocal count
+            row = json.dumps(bucket.to_dict(), separators=(",", ":")).encode("ascii")
+            payload.extend(compressor.compress((b"," if count else b"") + row))
+            count += 1
+
+        def key(bucket):
+            # Одно число на интервал вместо кортежа и двух объектов int.
+            return bucket.series_id * STEP_1D + (bucket.bucket_start_s - day_s)
+
+        for bucket in fresh:
+            seen.add(key(bucket))
+            emit(bucket)
+        saved = count
+        if not saved:
+            return 0
+        if os.path.exists(path):
+            for bucket in self._iter_partition(path):
+                if key(bucket) not in seen:
+                    emit(bucket)
+        payload.extend(compressor.compress(b"]"))
+        payload.extend(compressor.flush())
+        if os.path.exists(path):
+            with open(path, "rb") as fh:
+                if fh.read() == payload:
+                    return saved
+        _atomic_write_bytes(path, payload, self.tmp_dir)
+        return saved
 
     def upsert_buckets(self, level: str, buckets: Iterable[AggBucket]) -> int:
         """Идемпотентно сохраняет бакеты уровня (перезапись по (sid, bucket_start))."""
@@ -338,19 +387,22 @@ class RollupStore:
 
         saved = 0
         for day_s, day_buckets in sorted(by_day.items()):
-            path = self._partition_path(level, day_s)
-            existing = self._load_partition(path)
-            for b in day_buckets:
-                existing[(b.series_id, b.bucket_start_s)] = b
-            ordered = [
-                existing[k].to_dict() for k in sorted(existing.keys())
-            ]
-            payload = zlib.compress(
-                json.dumps(ordered, separators=(",", ":")).encode("utf-8"), level=6
-            )
-            _atomic_write_bytes(path, payload, self.tmp_dir)
+            unique = {(b.series_id, b.bucket_start_s): b for b in day_buckets}
+            self._merge_day(level, day_s, unique.values())
             saved += len(day_buckets)
         return saved
+
+    def iter_days(self, level: str, start_ts: int, end_ts: int):
+        directory = os.path.join(self.data_dir, f"agg_{level}")
+        for name in sorted(os.listdir(directory)):
+            if not (name.startswith("day_") and name.endswith(".json.z")):
+                continue
+            try:
+                day = int(name[4:-7])
+            except ValueError:
+                continue
+            if day <= end_ts and day + STEP_1D > start_ts:
+                yield day, self._iter_partition(os.path.join(directory, name))
 
     def read_buckets(
         self,
@@ -360,23 +412,9 @@ class RollupStore:
         *,
         series_id: Optional[int] = None,
     ) -> List[AggBucket]:
-        level_dir = os.path.join(self.data_dir, f"agg_{level}")
-        if not os.path.isdir(level_dir):
-            return []
-        min_day = bucket_floor(start_ts, STEP_1D)
-        max_day = bucket_floor(end_ts, STEP_1D)
         out: List[AggBucket] = []
-        for fname in sorted(os.listdir(level_dir)):
-            if not (fname.startswith("day_") and fname.endswith(".json.z")):
-                continue
-            try:
-                day_s = int(fname[4:-7])
-            except ValueError:
-                continue
-            if day_s < min_day or day_s > max_day:
-                continue
-            part = self._load_partition(os.path.join(level_dir, fname))
-            for b in part.values():
+        for _, part in self.iter_days(level, start_ts, end_ts):
+            for b in part:
                 if series_id is not None and b.series_id != series_id:
                     continue
                 if start_ts <= b.bucket_start_s <= end_ts:
@@ -493,6 +531,12 @@ class IncidentStore:
         return removed
 
 
+def _hourly_windows(store: BlockStore, hours: List[int]) -> Iterable[AggBucket]:
+    for hour in hours:
+        points = store.read_range(hour, hour + STEP_1H - 1, include_buffer=False)
+        yield from aggregate_points_to_buckets(points, STEP_5M)
+
+
 def run_retention_cycle(
     raw_store: BlockStore,
     rollup_store: RollupStore,
@@ -508,25 +552,27 @@ def run_retention_cycle(
     2. Только после фиксации старших уровней удаляет истёкшие сырые блоки,
        затем истёкшие партиции `5m`, `1h`, `1d` и закрытые инциденты.
     """
-    # 1. Агрегация raw -> 5m (все сырые блоки на диске)
-    if raw_store.blocks:
-        min_raw = raw_store.blocks[0].min_ts
-        max_raw = max(b.max_ts for b in raw_store.blocks)
-        raw_points = raw_store.read_range(min_raw, max_raw, include_buffer=False)
-        b_5m = aggregate_points_to_buckets(raw_points, STEP_5M)
-        saved_5m = rollup_store.upsert_buckets("5m", b_5m)
-    else:
-        saved_5m = 0
+    # Соседние блоки могут перекрываться. Читаем каждый час целиком ровно раз.
+    hours = set()
+    for meta in raw_store.blocks:
+        hours.update(range(bucket_floor(meta.min_ts, STEP_1H), meta.max_ts + 1, STEP_1H))
+    days: Dict[int, List[int]] = {}
+    for hour in sorted(hours):
+        days.setdefault(bucket_floor(hour, STEP_1D), []).append(hour)
+    saved_5m = sum(rollup_store._merge_day("5m", day, _hourly_windows(raw_store, windows))
+                   for day, windows in days.items())
 
-    # 2. 5m -> 1h
-    all_5m = rollup_store.read_buckets("5m", 0, now_s + SEC_PER_DAY)
-    b_1h = rollup_buckets(all_5m, STEP_1H)
-    saved_1h = rollup_store.upsert_buckets("1h", b_1h)
+    def aggregate_level(source, target):
+        step = rollup_store.LEVEL_STEPS[target]
+        end = now_s + SEC_PER_DAY
+        saved = 0
+        for day, rows in rollup_store.iter_days(source, 0, end):
+            window = (row for row in rows if 0 <= row.bucket_start_s <= end)
+            saved += rollup_store._merge_day(target, day, _aggregate_unique(window, step))
+        return saved
 
-    # 3. 1h -> 1d
-    all_1h = rollup_store.read_buckets("1h", 0, now_s + SEC_PER_DAY)
-    b_1d = rollup_buckets(all_1h, STEP_1D)
-    saved_1d = rollup_store.upsert_buckets("1d", b_1d)
+    saved_1h = aggregate_level("5m", "1h")
+    saved_1d = aggregate_level("1h", "1d")
 
     # 4. Удаление истёкших сырых блоков (только полностью завершившихся до cutoff)
     raw_cutoff = int(now_s) - policy.raw_days * SEC_PER_DAY
