@@ -27,9 +27,12 @@ grep -q "s.src = '/codemirror.js'" "$ROOT/web/stats_app_config.js" || fail "code
 grep -q 'data-badge="updates"' "$HTML" || fail "нет точки обновлений на разделе Система"
 grep -q 'data-badge="updates"' "$ROOT/web/stats_app_updates.js" || fail "stats_app_updates.js не обновляет data-badge=updates"
 
-# 4. Стили шапки OMB: .nav-shell, кнопки #mainNav и underline-вкладки #subNav.
+# 4. Стили шапки OMB: .nav-shell, кнопки #mainNav, GitHub, .btn-ghost и underline #subNav.
 grep -q '\.nav-shell{' "$CSS" || fail "нет стилей .nav-shell"
 grep -q '\.topbar{' "$CSS" || fail "нет стилей .topbar"
+grep -q 'class="github-top-btn" href="https://github.com/f0nwa/mihomo-speedtest"' "$HTML" || fail "нет ссылки на GitHub в шапке"
+grep -q '\.github-top-btn{' "$CSS" || fail "нет стилей .github-top-btn"
+grep -q '\.btn-ghost{' "$CSS" || fail "нет стилей .btn-ghost"
 grep -q '#mainNav a\[aria-current="page"\].*background:var(--chip)' "$CSS" || fail "активный раздел #mainNav должен выделяться плашкой var(--chip)"
 grep -q '#subNav{' "$CSS" || fail "нет стилей #subNav"
 grep -q '#subNav a\[aria-current="page"\].*border-bottom-color:var(--accent)' "$CSS" || fail "активная подвкладка #subNav должна выделяться нижней линией var(--accent)"
