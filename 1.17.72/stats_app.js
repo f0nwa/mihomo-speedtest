@@ -11,7 +11,7 @@ import { app, card, clearApp, el, fetchJson, logoutBtn, mainNav, nextView, sessi
 import { renderStats, stopProgressPolling } from './app-stats.js';
 import { renderSettings, renderSettingsAccess, renderSettingsMonitoring, renderSettingsNotifications } from './app-settings.js';
 import { refreshUpdatesBadge, renderUpdates, stopUpdateJobPolling, updatesBadgeVisible } from './app-updates.js';
-import { renderLog, stopLogPolling } from './app-log.js';
+import { renderLog, renderMonitoringLog, stopLogPolling } from './app-log.js';
 import { configDirty, leaveConfig, renderConfig } from './app-config.js';
 import { renderXkeen, stopXkeenPolling, xkeenDirty } from './app-xkeen.js';
 import { filesDirty, renderFiles, stopFiles } from './app-files.js';
@@ -25,7 +25,9 @@ import { renderMonitoring, stopMonitoringPolling } from './app-monitoring.js';
 // в последнем разделе «Система» (docs/plans/13-разделы-панели.md).
 export var NAV_LAYOUT = [
   { id: 'stats', title: 'Статистика', pages: [
-    { path: '/stats', label: 'Статистика', also: ['/'] }
+    { path: '/stats', label: 'Сводка', title: 'Статистика', also: ['/'] },
+    { path: '/stats/nodes', label: 'Ноды', title: 'Статистика: Ноды' },
+    { path: '/stats/availability', label: 'Доступность', title: 'Статистика: Доступность' }
   ] },
   { id: 'monitoring', title: 'Мониторинг', pages: [
     { path: '/monitoring', label: 'Наблюдение', title: 'Мониторинг' },
@@ -39,7 +41,8 @@ export var NAV_LAYOUT = [
     { path: '/xkeen', label: 'XKeen' }
   ] },
   { id: 'log', title: 'Журнал', pages: [
-    { path: '/log', label: 'Журнал' }
+    { path: '/log', label: 'Замеры', title: 'Журнал замеров' },
+    { path: '/log/monitoring', label: 'Мониторинг', title: 'Журнал мониторинга' }
   ] },
   { id: 'system', title: 'Система', pages: [
     { path: '/settings', label: 'Быстрый пул' },
@@ -77,12 +80,18 @@ export function findNavPage(path) {
 }
 
 var subNav = document.getElementById('subNav');
+var subNavWrap = document.getElementById('subNavWrap');
+
+function setSubNavHidden(hide) {
+  if (subNav) { subNav.hidden = hide; }
+  if (subNavWrap) { subNavWrap.hidden = hide; }
+}
 
 function renderSubNav(section, page) {
   if (!subNav) { return null; }
   while (subNav.firstChild) { subNav.removeChild(subNav.firstChild); }
   if (section.pages.length < 2) {
-    subNav.hidden = true;
+    setSubNavHidden(true);
     return null;
   }
   var active = null;
@@ -102,7 +111,7 @@ function renderSubNav(section, page) {
     }
     subNav.appendChild(a);
   });
-  subNav.hidden = mainNav.hidden;
+  setSubNavHidden(mainNav.hidden);
   return active;
 }
 
@@ -186,6 +195,10 @@ window.addEventListener('popstate', function () {
   }
 });
 
+window.addEventListener('mst:nav-sync', function (e) {
+  if (session.auth && e && e.detail) { updateActiveNav(e.detail); }
+});
+
 function stopAllViews() {
   leaveConfig();
   stopProgressPolling();
@@ -206,6 +219,7 @@ function render(path) {
   else if (path === '/settings/notifications') { renderSettingsNotifications(); }
   else if (path === '/settings/access') { renderSettingsAccess(); }
   else if (path === '/log') { renderLog(); }
+  else if (path === '/log/monitoring') { renderMonitoringLog(); }
   else if (path === '/config') { renderConfig(); }
   else if (path === '/xkeen') { renderXkeen(); }
   else if (path === '/files') { renderFiles(); }
@@ -272,7 +286,7 @@ function setAuthenticatedUi(authenticated) {
   // auth-mode (экран входа без шапки) включает только renderAuthForm().
   document.body.classList.remove('auth-mode');
   mainNav.hidden = !authenticated;
-  if (!authenticated && subNav) { subNav.hidden = true; }
+  if (!authenticated) { setSubNavHidden(true); }
   logoutBtn.hidden = !authenticated;
   if (authenticated) { startSystemFooterPolling(); } else { stopSystemFooterPolling(); }
 }
