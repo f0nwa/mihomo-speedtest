@@ -2,7 +2,7 @@
 // Фильтр нод (какие ноды не проверять и не брать в группы) правится в
 // конструкторе конфига, блок «Исключения нод».
 
-import { app, card, clearApp, el, fetchJson, setLoading, showError, showFormMessage, showNotYetMoved, viewGuard } from './app-core.js';
+import { app, card, clearApp, el, fetchJson, readings, setLoading, showError, showFormMessage, showNotYetMoved, showRefresh, viewGuard } from './app-core.js';
 import { describeState } from './app-monitoring.js';
 
 // ----- раздел "Настройки" (/api/settings) -----
@@ -628,11 +628,19 @@ function buildLocalDnsCard(options) {
     }
   }
 
+  var dnsCache = readings.localDns || (readings.localDns = {});
+  if (dnsCache[options.endpoint]) {
+    showState(dnsCache[options.endpoint]);
+  }
+
   fetchJson(options.endpoint).then(function (data) {
+    dnsCache[options.endpoint] = data;
     if (alive()) { showState(data); }
   })['catch'](function (err) {
     if (!alive()) { return; }
-    status.textContent = 'Не удалось проверить локальное имя: ' + err.message;
+    if (!dnsCache[options.endpoint]) {
+      status.textContent = 'Не удалось проверить локальное имя: ' + err.message;
+    }
   });
 
   input.addEventListener('change', function () {
@@ -640,6 +648,7 @@ function buildLocalDnsCard(options) {
     input.disabled = true;
     message.textContent = '';
     fetchJson(options.endpoint, { method: 'POST', body: new URLSearchParams({ enabled: requested ? '1' : '0' }) }).then(function (data) {
+      dnsCache[options.endpoint] = data;
       if (!alive()) { return; }
       showState(data);
       message.className = data.ok ? 'msg-ok' : 'msg-err';
@@ -658,18 +667,38 @@ function buildLocalDnsCard(options) {
 }
 
 export function renderSettings(justSavedMsg) {
-  setLoading();
   var alive = viewGuard();
-  fetchJson('/api/settings').then(function (data) {
-    if (!alive()) { return; }
+  var cached = !justSavedMsg ? readings.speedtestSettings : null;
+  var prevSig = '';
+
+  function draw(data) {
     clearApp();
-    var values = data.values || {};
+    var values = (data && data.values) || {};
     var form = buildSettingsForm(values);
     app.appendChild(form);
     app.appendChild(buildResetStatsCard());
     if (justSavedMsg) { showFormMessage(form, justSavedMsg, 'ok'); }
+  }
+
+  if (cached) {
+    prevSig = JSON.stringify(cached);
+    draw(cached);
+    showRefresh(true);
+  } else {
+    setLoading();
+  }
+
+  fetchJson('/api/settings').then(function (data) {
+    if (!alive()) { return; }
+    if (cached) { showRefresh(false); }
+    readings.speedtestSettings = data;
+    var nextSig = JSON.stringify(data);
+    if (!cached || nextSig !== prevSig) {
+      draw(data);
+    }
   })['catch'](function (err) {
     if (!alive()) { return; }
+    if (cached) { showRefresh(false); return; }
     if (err.message === 'not_implemented') {
       showNotYetMoved('Форма настройки ещё переезжает на новый интерфейс.');
       return;
@@ -699,23 +728,18 @@ export function renderSettingsAccess() {
 // Страница «Система -> Мониторинг» (/settings/monitoring): управление
 // фоновой службой мониторинга и выбор профиля нагрузки воркера.
 export function renderSettingsMonitoring() {
-  setLoading();
   var alive = viewGuard();
   var busyControl = false;
   var busyProfile = false;
+  var hasCached = !!(readings.status && readings.monSettings);
+  if (!hasCached) { setLoading(); }
 
-  function loadAndRender(savedMsg) {
-    Promise.all([
-      fetchJson('/api/v1/monitoring/status')['catch'](function () { return null; }),
-      fetchJson('/api/v1/monitoring/settings')
-    ]).then(function (pair) {
-      if (!alive()) { return; }
-      clearApp();
-      var st = pair[0];
-      var cfg = pair[1] || {};
+  function draw(st, cfg, savedMsg) {
+    clearApp();
+    cfg = cfg || {};
 
-      // 1. Состояние службы и управление
-      var info = describeState(st);
+    // 1. Состояние службы и управление
+    var info = describeState(st);
       var svcCard = card();
       var head = el('div', 'mon-head-row');
       var left = el('div', 'mon-head-left');
@@ -815,12 +839,41 @@ export function renderSettingsMonitoring() {
       ));
       profCard.appendChild(msg);
       app.appendChild(profCard);
+  }
+
+  var prevSig = '';
+  function loadAndRender(savedMsg, background) {
+    if (background) { showRefresh(true); }
+    Promise.all([
+      fetchJson('/api/v1/monitoring/status')['catch'](function () { return null; }),
+      fetchJson('/api/v1/monitoring/settings')
+    ]).then(function (pair) {
+      if (!alive()) { return; }
+      showRefresh(false);
+      var st = pair[0];
+      var cfg = pair[1] || {};
+      readings.status = st;
+      readings.statusTime = Date.now();
+      readings.monSettings = cfg;
+      var nextSig = JSON.stringify([st, cfg]);
+      if (!background || savedMsg || nextSig !== prevSig) {
+        prevSig = nextSig;
+        draw(st, cfg, savedMsg);
+      }
     })['catch'](function (err) {
-      if (alive()) { showError('Не удалось загрузить настройки мониторинга: ', err); }
+      if (!alive()) { return; }
+      showRefresh(false);
+      if (!background) { showError('Не удалось загрузить настройки мониторинга: ', err); }
     });
   }
 
-  loadAndRender();
+  if (hasCached) {
+    prevSig = JSON.stringify([readings.status, readings.monSettings]);
+    draw(readings.status, readings.monSettings);
+    loadAndRender(null, true);
+  } else {
+    loadAndRender(null, false);
+  }
 }
 
 // Страница «Система -> Уведомления» (/settings/notifications): открытая
