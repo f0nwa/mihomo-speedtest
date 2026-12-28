@@ -433,10 +433,28 @@ def read_incidents(*, data_dir: str) -> Dict[str, Any]:
     }
 
 
-def read_services(*, data_dir: str) -> Dict[str, Any]:
+def read_services(
+    *,
+    data_dir: str,
+    services_tsv: Optional[str] = None,
+    config_yaml: Optional[str] = None,
+) -> Dict[str, Any]:
     """Читает историю сервисов по адресам (компоновка B) без обращения к Mihomo."""
     raw = _read_json_file(os.path.join(data_dir, "services_state.json"))
     groups = raw if isinstance(raw, list) else []
+    if services_tsv or config_yaml:
+        from monitoring.services import load_service_icons
+
+        icons = load_service_icons(services_tsv, config_yaml)
+        enriched: List[Dict[str, Any]] = []
+        for g in groups:
+            if isinstance(g, dict):
+                item = dict(g)
+                gname = str(item.get("group") or "")
+                if gname and not item.get("icon"):
+                    item["icon"] = icons.get(gname, "")
+                enriched.append(item)
+        groups = enriched
     return {
         "api_version": API_VERSION,
         "count": len(groups),
@@ -478,16 +496,32 @@ def read_pool_strategy(*, env_path: str) -> Dict[str, Any]:
     }
 
 
-def read_service_targets(*, data_dir: str, services_tsv: Optional[str] = None) -> Dict[str, Any]:
-    """Возвращает эффективный список адресов и режимов проверки сервисов."""
-    from monitoring.services import load_effective_service_plan
+def read_service_targets(
+    *,
+    data_dir: str,
+    services_tsv: Optional[str] = None,
+    config_yaml: Optional[str] = None,
+    runtime_dir: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Возвращает эффективный список адресов, иконок, маршрутов и режимов проверки сервисов."""
+    from monitoring.services import (
+        load_effective_service_plan,
+        load_service_icons,
+        load_service_routes,
+    )
 
     plan = load_effective_service_plan(services_tsv, data_dir)
+    icons = load_service_icons(services_tsv, config_yaml)
+    routes = load_service_routes(runtime_dir)
     out_groups: Dict[str, Dict[str, Any]] = {}
     for gname, gcfg in plan.items():
         bset = set(gcfg["builtin_urls"])
+        rinfo = routes.get(gname) or {}
         out_groups[gname] = {
             "mode": gcfg["mode"],
+            "icon": icons.get(gname, ""),
+            "route_kind": rinfo.get("kind", ""),
+            "route": rinfo.get("route", ""),
             "targets": [
                 {"label": lbl, "url": url, "builtin": url in bset}
                 for lbl, url in gcfg["targets"]
@@ -506,6 +540,8 @@ def update_service_targets(
     *,
     data_dir: str,
     services_tsv: Optional[str] = None,
+    config_yaml: Optional[str] = None,
+    runtime_dir: Optional[str] = None,
 ) -> Tuple[int, Dict[str, Any]]:
     """Применяет пользовательскую правку списка адресов или режима группы."""
     from monitoring.services import mutate_service_targets
@@ -529,7 +565,12 @@ def update_service_targets(
         return 400, {"api_version": API_VERSION, "ok": False, "error": str(exc)}
     except OSError as exc:
         return 503, {"api_version": API_VERSION, "ok": False, "error": str(exc)}
-    res = read_service_targets(data_dir=data_dir, services_tsv=services_tsv)
+    res = read_service_targets(
+        data_dir=data_dir,
+        services_tsv=services_tsv,
+        config_yaml=config_yaml,
+        runtime_dir=runtime_dir,
+    )
     res["ok"] = True
     return 200, res
 
@@ -624,7 +665,7 @@ def find_group_alternatives(
     from monitoring.matrix import build_compatibility_matrix, resolve_selector_chain
     from monitoring.mihomo_client import ControllerConfig, ControllerError, MihomoClient, load_controller_config
     from monitoring.scheduler import ProfileSpec
-    from monitoring.services import load_effective_service_plan, probe_proxy_delay
+    from monitoring.services import load_effective_service_plan, probe_proxy_delay, provider_by_node
 
     group_name = str(body.get("group") or "").strip()
     if not group_name:
@@ -650,7 +691,8 @@ def find_group_alternatives(
     ctrl_cfg = load_controller_config(cfg_path) if os.path.isfile(cfg_path) else ControllerConfig()
 
     try:
-        proxies_resp = MihomoClient(ctrl_cfg).get_proxies()
+        client = MihomoClient(ctrl_cfg)
+        proxies_resp = client.get_proxies()
     except ControllerError as exc:
         return 503, {"api_version": API_VERSION, "ok": False, "error": f"Контроллер Mihomo недоступен: {exc}"}
     proxies_map = proxies_resp.get("proxies") if isinstance(proxies_resp, dict) else {}
@@ -685,8 +727,24 @@ def find_group_alternatives(
         }
 
     try:
+        owners: Optional[Dict[str, Optional[str]]] = None
+
         def _probe(cand: str, url: str) -> Tuple[str, Optional[int]]:
-            ok, delay_ms = probe_proxy_delay(ctrl_cfg, cand, url, timeout_ms=3500)
+            nonlocal owners
+            provider = None
+            if cand not in proxies_map:
+                # Не запрашиваем все подписки, пока в лимит не попала нода провайдера.
+                if owners is None:
+                    try:
+                        owners = provider_by_node(client.get_all_providers())
+                    except ControllerError:
+                        owners = {}
+                provider = owners.get(cand)
+                if not provider:
+                    return "unknown", None
+            ok, delay_ms = probe_proxy_delay(ctrl_cfg, cand, url, provider=provider, timeout_ms=3500)
+            if ok is None:
+                return "unknown", None
             return ("ok" if ok else "fail"), delay_ms
 
         mat = build_compatibility_matrix(
@@ -829,6 +887,135 @@ def send_test_notification(body: Dict[str, Any], *, data_dir: str) -> Tuple[int,
     }
 
 
+def read_custom_monitors(*, data_dir: str) -> Dict[str, Any]:
+    """Возвращает сохранённые пользовательские мониторы."""
+    from monitoring.custom_monitors import CustomMonitorStore
+
+    mons = CustomMonitorStore(data_dir).load_all() if os.path.isdir(data_dir) else []
+    return {
+        "api_version": API_VERSION,
+        "count": len(mons),
+        "monitors": [m.to_dict() for m in mons],
+    }
+
+
+def mutate_custom_monitors(body: Dict[str, Any], *, data_dir: str) -> Tuple[int, Dict[str, Any]]:
+    """Импорт, удаление или разовая проверка пользовательских мониторов."""
+    from monitoring.custom_monitors import CustomMonitorStore, run_monitor_probe
+
+    action = str(body.get("action") or "").strip().lower()
+    store = CustomMonitorStore(data_dir)
+
+    if action == "import":
+        text = str(body.get("text") or "")
+        replace = bool(body.get("replace", False))
+        ok, errors, final_list = store.import_text(
+            text,
+            default_route="router_local",
+            allow_local_targets=False,
+            allow_direct=False,
+            replace=replace,
+        )
+        if not ok:
+            return 400, {
+                "api_version": API_VERSION,
+                "ok": False,
+                "error": "; ".join(f"строка {ln}: {msg}" for ln, msg in errors[:5]),
+                "errors": [{"line": ln, "message": msg} for ln, msg in errors],
+            }
+        return 200, {
+            "api_version": API_VERSION,
+            "ok": True,
+            "count": len(final_list),
+            "monitors": [m.to_dict() for m in final_list],
+        }
+
+    if action == "delete":
+        mid = str(body.get("id") or "").strip()
+        cur = store.load_all()
+        nxt = [m for m in cur if m.monitor_id != mid]
+        store.save_all(nxt)
+        return 200, {
+            "api_version": API_VERSION,
+            "ok": True,
+            "count": len(nxt),
+            "monitors": [m.to_dict() for m in nxt],
+        }
+
+    if action == "run":
+        mid = str(body.get("id") or "").strip()
+        mon = next((m for m in store.load_all() if m.monitor_id == mid), None)
+        if mon is None:
+            return 404, {"api_version": API_VERSION, "ok": False, "error": "Монитор не найден"}
+        res = run_monitor_probe(mon)
+        return 200, {
+            "api_version": API_VERSION,
+            "ok": True,
+            "result": {
+                "monitor_id": res.monitor_id,
+                "status": res.status,
+                "delay_ms": res.delay_ms,
+                "probe_location": res.probe_location,
+                "detail": res.detail,
+            },
+        }
+
+    return 400, {"api_version": API_VERSION, "ok": False, "error": f"Неизвестное действие: {action}"}
+
+
+def execute_local_tool(body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+    """Запускает локальный сетевой инструмент (ping/dns/tcp/tls/http/traceroute)."""
+    from monitoring.tools_report import run_local_tool
+
+    tool = str(body.get("tool") or "").strip().lower()
+    target = str(body.get("target") or "").strip()
+    if not tool or not target:
+        return 400, {"api_version": API_VERSION, "ok": False, "error": "Укажите инструмент и цель"}
+    res = run_local_tool(tool, target, timeout_s=8.0)
+    return 200, {
+        "api_version": API_VERSION,
+        "ok": res.status == "ok",
+        "result": res.to_dict(),
+    }
+
+
+def read_diagnostic_report(
+    *,
+    data_dir: str,
+    runtime_dir: str,
+    env_path: str,
+    config_yaml: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Собирает комплексный диагностический отчёт с полным удалением секретов."""
+    from monitoring.mihomo_client import load_controller_config
+    from monitoring.notifications import load_notification_config
+    from monitoring.tools_report import build_diagnostic_report
+
+    secrets: List[str] = []
+    try:
+        _, tg, wh = load_notification_config(data_dir)
+        for s in (tg.bot_token, wh.url, wh.secret_header):
+            if s:
+                secrets.append(s)
+    except Exception:
+        pass
+    try:
+        if config_yaml and os.path.isfile(config_yaml):
+            cfg = load_controller_config(config_yaml)
+            if cfg.secret:
+                secrets.append(cfg.secret)
+    except Exception:
+        pass
+
+    return build_diagnostic_report(
+        worker_status=read_worker_status(data_dir=data_dir, runtime_dir=runtime_dir, env_path=env_path),
+        subscriptions=read_subscriptions(data_dir=data_dir)["subscriptions"],
+        services=read_services(data_dir=data_dir)["groups"],
+        incidents=read_incidents(data_dir=data_dir)["incidents"],
+        known_secrets=secrets,
+    )
+
+
 def read_summary(
     *,
     data_dir: str,
@@ -852,8 +1039,17 @@ def read_summary(
             env_path=env_path,
         ),
         "nodes": read_nodes(data_dir=data_dir)["nodes"],
-        "services": read_services(data_dir=data_dir)["groups"],
-        "service_targets": read_service_targets(data_dir=data_dir, services_tsv=services_tsv)["groups"],
+        "services": read_services(
+            data_dir=data_dir,
+            services_tsv=services_tsv,
+            config_yaml=config_yaml,
+        )["groups"],
+        "service_targets": read_service_targets(
+            data_dir=data_dir,
+            services_tsv=services_tsv,
+            config_yaml=config_yaml,
+            runtime_dir=runtime_dir,
+        )["groups"],
         "service_suggestions_count": suggs_count,
         "settings": read_monitoring_settings(env_path=env_path),
         "subscriptions": read_subscriptions(data_dir=data_dir)["subscriptions"],

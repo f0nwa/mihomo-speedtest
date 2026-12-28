@@ -29,6 +29,28 @@ export function stopMonitoringPolling() {
   }
 }
 
+export function subscriptionStatus(sub) {
+  var total = sub.active_count;
+  var alive = sub.alive_count;
+  var unknown = (sub.nodes || []).filter(function (node) {
+    return node.lifecycle !== 'archived' && typeof node.last_ok !== 'boolean';
+  }).length;
+  if (!total) return { label: '0 нод', cls: 'mon-pill-muted' };
+  if (unknown === total) return { label: 'Нет данных о доступности · всего ' + total, cls: 'mon-pill-muted' };
+  return {
+    label: alive + ' / ' + total + ' живых' + (unknown ? ' · без данных ' + unknown : ''),
+    cls: alive === total ? 'mon-pill-ok' : (alive || unknown ? 'mon-pill-warn' : 'mon-pill-err')
+  };
+}
+
+export function resolveServiceGroupStatus(liveGroup, targetCfg) {
+  if (liveGroup && liveGroup.status) return liveGroup.status;
+  var kind = targetCfg && targetCfg.route_kind;
+  if (kind === 'direct') return 'direct';
+  if (kind === 'reject') return 'reject';
+  return 'unknown';
+}
+
 export function describeState(st) {
   if (!st || !st.running) {
     return {
@@ -220,7 +242,7 @@ function parseUrlIntent() {
     var params = new URLSearchParams(location.search || '');
     var tab = params.get('tab');
     var node = params.get('node');
-    if (tab && (tab === 'overview' || tab === 'nodes' || tab === 'services' || tab === 'subscriptions' || tab === 'incidents' || tab === 'logs')) {
+    if (tab && (tab === 'overview' || tab === 'nodes' || tab === 'services' || tab === 'subscriptions' || tab === 'incidents' || tab === 'tools' || tab === 'logs')) {
       viewState.tab = tab;
     }
     if (node) {
@@ -280,6 +302,7 @@ export function renderMonitoring() {
   // Ссылки на живые узлы текущей вкладки для точечного обновления без сброса DOM
   var nodesView = null;
   var incidentsView = null;
+  var toolsView = null;
   var logsView = null;
   var svcOpenState = Object.create(null);
 
@@ -377,6 +400,7 @@ export function renderMonitoring() {
       ['services', 'Сервисы (' + servicesData.length + ')'],
       ['subscriptions', 'Подписки (' + subscriptionsData.length + ')'],
       ['incidents', 'Инциденты (' + incidentsData.length + ')'],
+      ['tools', 'Инструменты'],
       ['logs', 'Журнал']
     ].forEach(function (item) {
       var b = el('button', viewState.tab === item[0] ? 'active' : '', item[1]);
@@ -485,35 +509,6 @@ export function renderMonitoring() {
     });
     box.appendChild(kpis);
 
-    var probs = nodesData.filter(function (n) { return nodeStatusGroup(n) === 'fail'; });
-    var probCard = card();
-    probCard.appendChild(el('h3', null, 'Текущие проблемы (' + probs.length + ')'));
-    if (!probs.length) {
-      probCard.appendChild(el('p', 'hint', st.state === 'waiting_first_snapshot'
-        ? 'Ожидаем первый снимок от Mihomo.'
-        : 'Проблемных нод по последнему пассивному снимку не обнаружено.'));
-    } else {
-      var ul = el('div', 'mon-prob-list');
-      probs.slice(0, 12).forEach(function (n) {
-        var row = el('div', 'mon-prob-row');
-        var meta = el('div', 'mon-prob-meta');
-        meta.appendChild(el('div', 'node-name', n.node_name));
-        meta.appendChild(el('small', 'node-provider', n.provider_name + (n.node_type ? ' · ' + n.node_type : '')));
-        row.appendChild(meta);
-        var btn = el('button', 'small', 'График');
-        btn.type = 'button';
-        btn.addEventListener('click', function () {
-          viewState.tab = 'nodes';
-          viewState.selectedNodeId = n.series_id;
-          syncView(true);
-        });
-        row.appendChild(btn);
-        ul.appendChild(row);
-      });
-      probCard.appendChild(ul);
-    }
-    box.appendChild(probCard);
-
     if (settingsData) {
       var setCard = card();
       setCard.appendChild(el('h3', null, 'Режим мониторинга и стратегия пула'));
@@ -579,6 +574,35 @@ export function renderMonitoring() {
       setCard.appendChild(grid);
       box.appendChild(setCard);
     }
+
+    var probs = nodesData.filter(function (n) { return nodeStatusGroup(n) === 'fail'; });
+    var probCard = card();
+    probCard.appendChild(el('h3', null, 'Текущие проблемы (' + probs.length + ')'));
+    if (!probs.length) {
+      probCard.appendChild(el('p', 'hint', st.state === 'waiting_first_snapshot'
+        ? 'Ожидаем первый снимок от Mihomo.'
+        : 'Проблемных нод по последнему пассивному снимку не обнаружено.'));
+    } else {
+      var ul = el('div', 'mon-prob-list');
+      probs.slice(0, 12).forEach(function (n) {
+        var row = el('div', 'mon-prob-row');
+        var meta = el('div', 'mon-prob-meta');
+        meta.appendChild(el('div', 'node-name', n.node_name));
+        meta.appendChild(el('small', 'node-provider', n.provider_name + (n.node_type ? ' · ' + n.node_type : '')));
+        row.appendChild(meta);
+        var btn = el('button', 'small', 'График');
+        btn.type = 'button';
+        btn.addEventListener('click', function () {
+          viewState.tab = 'nodes';
+          viewState.selectedNodeId = n.series_id;
+          syncView(true);
+        });
+        row.appendChild(btn);
+        ul.appendChild(row);
+      });
+      probCard.appendChild(ul);
+    }
+    box.appendChild(probCard);
 
     return box;
   }
@@ -1010,8 +1034,57 @@ export function renderMonitoring() {
     });
     knownGroups.sort();
 
+    function makeServiceIcon(url) {
+      var box = el('span', 'cx-service-icon mon-svc-icon');
+      box.setAttribute('aria-hidden', 'true');
+      if (url && /^https?:\/\/[^\s"'#]+$/.test(url)) {
+        var img = el('img');
+        img.alt = '';
+        img.loading = 'lazy';
+        box.classList.add('has-image');
+        img.addEventListener('error', function () {
+          img.hidden = true;
+          box.classList.remove('has-image');
+        });
+        img.src = url;
+        box.appendChild(img);
+      }
+      return box;
+    }
+
+    function iconUrlForGroup(gname) {
+      var live = stateByGroup[gname];
+      if (live && live.icon) { return live.icon; }
+      var cfg = serviceTargetsData && serviceTargetsData[gname];
+      if (cfg && cfg.icon) { return cfg.icon; }
+      return '';
+    }
+
+    // Показываем группы, у которых есть результаты проверки или пользовательские адреса
+    var visibleGroups = servicesData.slice();
+    Object.keys(serviceTargetsData || {}).forEach(function (gname) {
+      if (stateByGroup[gname]) { return; }
+      var cfg = serviceTargetsData[gname];
+      var hasCustom = (cfg.targets || []).some(function (t) { return !t.builtin; });
+      if (hasCustom) {
+        var st = resolveServiceGroupStatus(null, cfg);
+        visibleGroups.push({
+          group: gname,
+          mode: cfg.mode || 'normal',
+          icon: cfg.icon || '',
+          route_kind: cfg.route_kind || '',
+          route: cfg.route || '',
+          status: st,
+          targets: (cfg.targets || []).map(function (t) {
+            return { label: t.label, url: t.url, status: st, delay_ms: null };
+          })
+        });
+      }
+    });
+    visibleGroups.sort(function (a, b) { return String(a.group).localeCompare(String(b.group)); });
+
     var topRow = el('div', 'mon-head-row');
-    topRow.appendChild(el('h3', null, 'Сервисы по адресам (' + servicesData.length + ')'));
+    topRow.appendChild(el('h3', null, 'Сервисы по адресам (' + visibleGroups.length + ')'));
     var suggBtn = el('button', 'theme-btn mon-sugg-btn');
     suggBtn.type = 'button';
     if (!suggestionsOpen && suggestionsCount > 0) {
@@ -1046,7 +1119,10 @@ export function renderMonitoring() {
         suggestionsData.forEach(function (sg) {
           if (!sg.suggestions || !sg.suggestions.length) { return; }
           var gBox = el('div', 'mon-sugg-group');
-          gBox.appendChild(el('strong', null, sg.group));
+          var gHead = el('div', 'mon-title-row');
+          gHead.appendChild(makeServiceIcon(iconUrlForGroup(sg.group)));
+          gHead.appendChild(el('strong', null, sg.group));
+          gBox.appendChild(gHead);
           var chips = el('div', 'mon-sugg-chips');
           sg.suggestions.forEach(function (it) {
             var b = el('button', 'small', '+ ' + it.label);
@@ -1136,25 +1212,6 @@ export function renderMonitoring() {
       c.appendChild(swBox);
     }
 
-    // Показываем группы, у которых есть результаты проверки или пользовательские адреса
-    var visibleGroups = servicesData.slice();
-    Object.keys(serviceTargetsData || {}).forEach(function (gname) {
-      if (stateByGroup[gname]) { return; }
-      var cfg = serviceTargetsData[gname];
-      var hasCustom = (cfg.targets || []).some(function (t) { return !t.builtin; });
-      if (hasCustom) {
-        visibleGroups.push({
-          group: gname,
-          mode: cfg.mode || 'normal',
-          status: 'unknown',
-          targets: (cfg.targets || []).map(function (t) {
-            return { label: t.label, url: t.url, status: 'unknown', delay_ms: null };
-          })
-        });
-      }
-    });
-    visibleGroups.sort(function (a, b) { return String(a.group).localeCompare(String(b.group)); });
-
     if (!visibleGroups.length) {
       c.appendChild(el('p', 'hint', 'Данных активных проверок сервисов пока нет. Включите мониторинг или откройте «Ручную диагностику» (/diag).'));
       return c;
@@ -1165,20 +1222,34 @@ export function renderMonitoring() {
       partial: ['Частично доступна', 'mon-pill-warn'],
       partial_unknown: ['Неполные данные', 'mon-pill-warn'],
       fail: ['Недоступна', 'mon-pill-err'],
+      direct: ['DIRECT (не проверяется)', 'mon-pill-info'],
+      reject: ['REJECT (не проверяется)', 'mon-pill-muted'],
       unknown: ['Ожидает проверки', 'mon-pill-muted']
+    };
+    var targetStMeta = {
+      ok: stMeta.ok,
+      partial: stMeta.partial,
+      partial_unknown: stMeta.partial_unknown,
+      fail: stMeta.fail,
+      direct: ['DIRECT', 'mon-pill-info'],
+      reject: ['REJECT', 'mon-pill-muted'],
+      unknown: stMeta.unknown
     };
     var list = el('div', 'mon-prob-list');
     visibleGroups.forEach(function (grp) {
       var cfg = (serviceTargetsData && serviceTargetsData[grp.group]) || null;
       var effMode = (cfg && cfg.mode) || grp.mode || 'normal';
       var details = el('details', 'mon-svc-group');
-      details.open = (grp.group in svcOpenState) ? svcOpenState[grp.group] : (grp.status !== 'ok');
+      details.open = (grp.group in svcOpenState)
+        ? svcOpenState[grp.group]
+        : (grp.status !== 'ok' && grp.status !== 'direct' && grp.status !== 'reject');
       details.addEventListener('toggle', function () {
         svcOpenState[grp.group] = details.open;
       });
       var sum = el('summary', 'mon-prob-row');
       var m = stMeta[grp.status] || stMeta.unknown;
       var left = el('div', 'mon-title-row');
+      left.appendChild(makeServiceIcon(grp.icon || (cfg && cfg.icon) || ''));
       left.appendChild(el('strong', null, grp.group));
       left.appendChild(el('span', 'mon-pill ' + m[1], m[0]));
       left.appendChild(el('small', 'hint', 'интервал: ' + (modeLabels[effMode] || effMode)));
@@ -1195,14 +1266,15 @@ export function renderMonitoring() {
       if (cfg && cfg.targets) {
         cfg.targets.forEach(function (ct) {
           if (!targetMap[ct.url]) {
-            targetsToShow.push({ label: ct.label, url: ct.url, status: 'unknown', delay_ms: null });
+            var fallbackSt = (grp.status === 'direct' || grp.status === 'reject') ? grp.status : 'unknown';
+            targetsToShow.push({ label: ct.label, url: ct.url, status: fallbackSt, delay_ms: null });
           }
         });
       }
 
       targetsToShow.forEach(function (t) {
         var row = el('div', 'mon-svc-target');
-        var tm = stMeta[t.status] || stMeta.unknown;
+        var tm = targetStMeta[t.status] || targetStMeta.unknown;
         var nameWrap = el('div', 'mon-prob-meta');
         nameWrap.appendChild(el('span', 'node-name', t.label || t.url));
         if (t.url && t.url !== t.label) {
@@ -1381,10 +1453,8 @@ export function renderMonitoring() {
       var head = el('div', 'mon-head-row');
       var title = el('div', 'mon-title-row');
       title.appendChild(el('strong', null, sub.name));
-      var okRatio = sub.active_count ? (sub.alive_count + ' / ' + sub.active_count + ' живых') : '0 нод';
-      var stCls = sub.alive_count === 0 && sub.active_count > 0 ? 'mon-pill-err'
-        : (sub.alive_count < sub.active_count ? 'mon-pill-warn' : 'mon-pill-ok');
-      title.appendChild(el('span', 'mon-pill ' + stCls, okRatio));
+      var status = subscriptionStatus(sub);
+      title.appendChild(el('span', 'mon-pill ' + status.cls, status.label));
       head.appendChild(title);
 
       var openNodesBtn = el('button', 'small', 'Ноды');
@@ -1708,6 +1778,214 @@ export function renderMonitoring() {
     return state;
   }
 
+  function mountToolsTab() {
+    var wrap = el('div', 'mon-tools-wrap');
+
+    // 1. Локальные сетевые инструменты (с роутера)
+    var tCard = card();
+    tCard.appendChild(el('h3', null, 'Локальные сетевые инструменты (с роутера)'));
+    tCard.appendChild(el('p', 'hint', 'Выполняются напрямую с роутера (router_local), отдельно от фонового uptime.'));
+    var tForm = el('form', 'mon-svc-add-bar');
+    var tSel = el('select', 'mon-select');
+    tSel.setAttribute('aria-label', 'Сетевой инструмент');
+    [
+      ['ping', 'Ping'],
+      ['dns', 'DNS'],
+      ['tcp', 'TCP (host:port)'],
+      ['tls', 'TLS-сертификат'],
+      ['http', 'HTTP'],
+      ['traceroute', 'Traceroute']
+    ].forEach(function (it) {
+      var o = el('option', null, it[1]);
+      o.value = it[0];
+      tSel.appendChild(o);
+    });
+    tForm.appendChild(tSel);
+
+    var tTarget = el('input');
+    tTarget.type = 'text';
+    tTarget.placeholder = '1.1.1.1, google.com или https://example.com';
+    tForm.appendChild(tTarget);
+
+    var tRunBtn = el('button', 'submit', 'Запустить');
+    tRunBtn.type = 'submit';
+    tForm.appendChild(tRunBtn);
+    tCard.appendChild(tForm);
+
+    var tOut = el('pre', 'mon-log-box', 'Выберите инструмент и цель, затем нажмите «Запустить».');
+    tCard.appendChild(tOut);
+
+    tForm.addEventListener('submit', function (ev) {
+      ev.preventDefault();
+      var target = tTarget.value.trim();
+      if (!target) { return; }
+      tRunBtn.disabled = true;
+      tOut.textContent = 'Выполняется ' + tSel.value + ' ' + target + '…';
+      fetchJson('/api/v1/monitoring/tool-run', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tool: tSel.value, target: target })
+      }).then(function (resp) {
+        tRunBtn.disabled = false;
+        if (!alive()) { return; }
+        var r = (resp && resp.result) || {};
+        tOut.textContent =
+          'Инструмент: ' + (r.tool || tSel.value) + ' · Цель: ' + (r.target || target) + '\n' +
+          'Место проверки: ' + (r.probe_location || 'router_local') + ' · Статус: ' + (r.status || '-') +
+          (r.delay_ms ? (' · Задержка: ' + r.delay_ms + ' мс') : '') + '\n\n' +
+          (r.detail || '');
+      })['catch'](function (err) {
+        tRunBtn.disabled = false;
+        if (alive()) { tOut.textContent = 'Ошибка: ' + (err && err.message ? err.message : err); }
+      });
+    });
+    wrap.appendChild(tCard);
+
+    // 2. Свои мониторы (HTTP, Ping, TCP, Keyword, DNS, TLS)
+    var mCard = card();
+    mCard.appendChild(el('h3', null, 'Свои мониторы (HTTP, Ping, TCP, Keyword, DNS, TLS)'));
+    mCard.appendChild(el('p', 'hint', 'Формат строк: «http https://example.com», «tcp 1.1.1.1:443», «tls google.com», «dns cloudflare.com», «ping 8.8.8.8».'));
+    var mListSlot = el('div', 'mon-prob-list');
+    mCard.appendChild(mListSlot);
+
+    var mArea = el('textarea', 'mon-cmon-textarea');
+    mArea.placeholder = 'http https://example.com\ntcp 1.1.1.1:443\ntls google.com';
+    mCard.appendChild(mArea);
+
+    var mActions = el('div', 'mon-actions');
+    var mAddBtn = el('button', 'submit', 'Добавить строки');
+    mAddBtn.type = 'button';
+    mActions.appendChild(mAddBtn);
+    var mMsg = el('span', 'hint', '');
+    mActions.appendChild(mMsg);
+    mCard.appendChild(mActions);
+
+    var probeOutById = Object.create(null);
+
+    function drawMonitors(list) {
+      while (mListSlot.firstChild) { mListSlot.removeChild(mListSlot.firstChild); }
+      if (!list || !list.length) {
+        mListSlot.appendChild(el('p', 'hint', 'Пользовательских мониторов пока нет.'));
+        return;
+      }
+      list.forEach(function (mon) {
+        var row = el('div', 'mon-prob-row');
+        var meta = el('div', 'mon-prob-meta');
+        meta.appendChild(el('div', 'node-name', String(mon.kind || '').toUpperCase() + ' · ' + (mon.target || '')));
+        var subLine = 'маршрут: ' + (mon.route || 'router_local');
+        var pr = probeOutById[mon.id];
+        if (pr) {
+          subLine += ' · ' + pr.status + (pr.delay_ms ? (' (' + pr.delay_ms + ' мс)') : '') + (pr.detail ? (' - ' + pr.detail) : '');
+        }
+        meta.appendChild(el('small', 'node-provider', subLine));
+        row.appendChild(meta);
+
+        var rBtns = el('div', 'mon-row-actions');
+        var runBtn = el('button', 'small', 'Проверить');
+        runBtn.type = 'button';
+        runBtn.addEventListener('click', function () {
+          runBtn.disabled = true;
+          fetchJson('/api/v1/monitoring/custom-monitors', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'run', id: mon.id })
+          }).then(function (resp) {
+            runBtn.disabled = false;
+            if (!alive()) { return; }
+            if (resp && resp.result) { probeOutById[mon.id] = resp.result; }
+            drawMonitors(list);
+          })['catch'](function (err) {
+            runBtn.disabled = false;
+            if (alive()) { mMsg.textContent = 'Ошибка проверки: ' + (err && err.message ? err.message : err); }
+          });
+        });
+        rBtns.appendChild(runBtn);
+
+        var delBtn = el('button', 'small', 'Удалить');
+        delBtn.type = 'button';
+        delBtn.addEventListener('click', function () {
+          fetchJson('/api/v1/monitoring/custom-monitors', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'delete', id: mon.id })
+          }).then(function (resp) {
+            if (!alive()) { return; }
+            drawMonitors((resp && resp.monitors) || []);
+          })['catch'](function (err) {
+            if (alive()) { mMsg.textContent = 'Ошибка удаления: ' + (err && err.message ? err.message : err); }
+          });
+        });
+        rBtns.appendChild(delBtn);
+        row.appendChild(rBtns);
+        mListSlot.appendChild(row);
+      });
+    }
+
+    fetchJson('/api/v1/monitoring/custom-monitors').then(function (resp) {
+      if (alive()) { drawMonitors((resp && resp.monitors) || []); }
+    })['catch'](function () {
+      if (alive()) { drawMonitors([]); }
+    });
+
+    mAddBtn.addEventListener('click', function () {
+      var text = mArea.value.trim();
+      if (!text) { return; }
+      mAddBtn.disabled = true;
+      mMsg.textContent = 'Импорт…';
+      fetchJson('/api/v1/monitoring/custom-monitors', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'import', text: text, replace: false })
+      }).then(function (resp) {
+        mAddBtn.disabled = false;
+        if (!alive()) { return; }
+        mArea.value = '';
+        mMsg.textContent = 'Добавлено.';
+        drawMonitors((resp && resp.monitors) || []);
+      })['catch'](function (err) {
+        mAddBtn.disabled = false;
+        if (alive()) { mMsg.textContent = 'Ошибка импорта: ' + (err && err.message ? err.message : err); }
+      });
+    });
+    wrap.appendChild(mCard);
+
+    // 3. Комплексный диагностический отчёт без секретов
+    var rCard = card();
+    rCard.appendChild(el('h3', null, 'Экспорт диагностического отчёта'));
+    rCard.appendChild(el('p', 'hint', 'Выгружает состояние воркера, сервисов, подписок и инцидентов в JSON. Все токены, пароли, secret и URL подписок автоматически удаляются.'));
+    var rActions = el('div', 'mon-actions');
+    var expBtn = el('button', 'theme-btn', 'Скачать отчёт (JSON)');
+    expBtn.type = 'button';
+    var expMsg = el('span', 'hint', '');
+    expBtn.addEventListener('click', function () {
+      expBtn.disabled = true;
+      expMsg.textContent = 'Сборка отчёта…';
+      fetchJson('/api/v1/monitoring/report').then(function (rep) {
+        expBtn.disabled = false;
+        if (!alive()) { return; }
+        var blob = new Blob([JSON.stringify(rep, null, 2)], { type: 'application/json;charset=utf-8' });
+        var url = URL.createObjectURL(blob);
+        var a = document.createElement('a');
+        a.href = url;
+        a.download = 'mihomo-monitoring-report.json';
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+        expMsg.textContent = 'Отчёт скачан.';
+      })['catch'](function (err) {
+        expBtn.disabled = false;
+        if (alive()) { expMsg.textContent = 'Ошибка экспорта: ' + (err && err.message ? err.message : err); }
+      });
+    });
+    rActions.appendChild(expBtn);
+    rActions.appendChild(expMsg);
+    rCard.appendChild(rActions);
+    wrap.appendChild(rCard);
+
+    return { card: wrap, refresh: function () {} };
+  }
+
   function mountLogsTab() {
     var c = card();
     var top = el('div', 'mon-head-row');
@@ -1757,6 +2035,7 @@ export function renderMonitoring() {
       mountedTab = viewState.tab;
       nodesView = null;
       incidentsView = null;
+      toolsView = null;
       logsView = null;
       if (viewState.tab === 'nodes') {
         nodesView = mountNodesTab();
@@ -1768,6 +2047,9 @@ export function renderMonitoring() {
       } else if (viewState.tab === 'incidents') {
         incidentsView = mountIncidentsTab();
         replaceChildren(bodySlot, incidentsView.card);
+      } else if (viewState.tab === 'tools') {
+        toolsView = mountToolsTab();
+        replaceChildren(bodySlot, toolsView.card);
       } else if (viewState.tab === 'logs') {
         logsView = mountLogsTab();
         replaceChildren(bodySlot, logsView.card);
@@ -1781,6 +2063,8 @@ export function renderMonitoring() {
       nodesView.refresh();
     } else if (viewState.tab === 'incidents' && incidentsView) {
       incidentsView.refresh();
+    } else if (viewState.tab === 'tools' && toolsView) {
+      toolsView.refresh();
     } else if (viewState.tab === 'logs' && logsView) {
       logsView.refresh();
     } else if (viewState.tab === 'services') {
