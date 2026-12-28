@@ -21,6 +21,7 @@ import (
 	"mihomo-speedtest/web-go/internal/auth"
 	"mihomo-speedtest/web-go/internal/cgi"
 	"mihomo-speedtest/web-go/internal/readapi"
+	"mihomo-speedtest/web-go/internal/status"
 )
 
 const (
@@ -60,15 +61,19 @@ type cliOpts struct {
 }
 
 type ServerConfig struct {
-	Docroot         string
-	AppDir          string
-	AuthStateDir    string
-	AuthRuntimeDir  string
-	ProgressPath    string
-	LockPath        string
-	ReadTimeout     time.Duration
-	ShutdownTimeout time.Duration
-	SetupIterations int
+	Docroot          string
+	AppDir           string
+	AuthStateDir     string
+	AuthRuntimeDir   string
+	ProgressPath     string
+	LockPath         string
+	UpdateRuntimeDir string
+	UpdateStateDir   string
+	ConfigEditLock   string
+	ConfigYAML       string
+	ReadTimeout      time.Duration
+	ShutdownTimeout  time.Duration
+	SetupIterations  int
 }
 
 func parseArgs(argv []string) (cliOpts, error) {
@@ -151,15 +156,39 @@ func configFromEnv(docroot string) ServerConfig {
 	if lockPath == "" {
 		lockPath = filepath.Join(tmpRoot, "mst.lock")
 	}
+	updateRuntimeDir := os.Getenv("STATS_UPDATE_RUNTIME_DIR")
+	if updateRuntimeDir == "" {
+		updateRuntimeDir = "/tmp/mihomo-speedtest-update"
+	}
+	updateStateDir := os.Getenv("UPDATE_STATE_DIR")
+	if updateStateDir == "" {
+		updateStateDir = filepath.Join(dir, ".update")
+	}
+	configEditLock := os.Getenv("CONFIGEDIT_LOCK")
+	if configEditLock == "" {
+		configEditLock = filepath.Join(tmpRoot, "mst-configedit.lock")
+	}
+	mihomoDir := os.Getenv("MIHOMO_DIR")
+	if mihomoDir == "" {
+		mihomoDir = "/opt/etc/mihomo"
+	}
+	configYAML := os.Getenv("CONFIG")
+	if configYAML == "" {
+		configYAML = filepath.Join(mihomoDir, "config.yaml")
+	}
 	return ServerConfig{
-		Docroot:         filepath.Clean(docroot),
-		AppDir:          filepath.Clean(appDir),
-		AuthStateDir:    stateDir,
-		AuthRuntimeDir:  runtimeDir,
-		ProgressPath:    progressPath,
-		LockPath:        lockPath,
-		ReadTimeout:     envSeconds("STATS_HTTPD_READ_TIMEOUT", defaultReadTimeout),
-		ShutdownTimeout: envSeconds("STATS_HTTPD_SHUTDOWN_TIMEOUT", defaultShutdownTimeout),
+		Docroot:          filepath.Clean(docroot),
+		AppDir:           filepath.Clean(appDir),
+		AuthStateDir:     stateDir,
+		AuthRuntimeDir:   runtimeDir,
+		ProgressPath:     progressPath,
+		LockPath:         lockPath,
+		UpdateRuntimeDir: updateRuntimeDir,
+		UpdateStateDir:   updateStateDir,
+		ConfigEditLock:   configEditLock,
+		ConfigYAML:       configYAML,
+		ReadTimeout:      envSeconds("STATS_HTTPD_READ_TIMEOUT", defaultReadTimeout),
+		ShutdownTimeout:  envSeconds("STATS_HTTPD_SHUTDOWN_TIMEOUT", defaultShutdownTimeout),
 	}
 }
 
@@ -569,6 +598,26 @@ func (h *appHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	if rel == "api/stats" || rel == "api/progress" || (rel == "api/run" && (r.Method == http.MethodGet || r.Method == http.MethodHead)) {
 		h.readAPI.ServeHTTP(w, r)
+		return
+	}
+
+	if rel == "api/components/status" && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+		body, err := status.ReadComponentsJSON(h.cfg.UpdateRuntimeDir, h.cfg.ConfigEditLock, nil)
+		if err != nil {
+			h.writeJSON(w, r, http.StatusInternalServerError, map[string]string{"error": "status_failed"})
+			return
+		}
+		h.writeSimple(w, r, http.StatusOK, "application/json; charset=utf-8", body)
+		return
+	}
+
+	if rel == "api/updates/status" && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+		body, err := status.ReadUpdatesJSON(h.cfg.UpdateRuntimeDir, h.cfg.UpdateStateDir, h.cfg.ConfigYAML)
+		if err != nil {
+			h.writeJSON(w, r, http.StatusInternalServerError, map[string]string{"error": "status_failed"})
+			return
+		}
+		h.writeSimple(w, r, http.StatusOK, "application/json; charset=utf-8", body)
 		return
 	}
 
