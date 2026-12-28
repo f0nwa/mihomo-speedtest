@@ -539,6 +539,20 @@ def _is_good_suggested_domain(host: str) -> bool:
     return True
 
 
+_CONFIG_RULES_CACHE: Dict[str, Tuple[Tuple[int, int], Set[str], Dict[str, List[str]]]] = {}
+_ICONS_CACHE: Dict[Tuple[str, str], Tuple[Tuple[Any, Any], Dict[str, str]]] = {}
+
+
+def _stat_key(path: Optional[str]) -> Optional[Tuple[int, int]]:
+    if not path:
+        return None
+    try:
+        st = os.stat(path)
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
 def _extract_rules_domains_from_config(config_yaml: Optional[str]) -> Tuple[Set[str], Dict[str, List[str]]]:
     """Читает config.yaml (только чтение) и извлекает:
     - множество имён групп из `proxy-groups:`
@@ -548,6 +562,12 @@ def _extract_rules_domains_from_config(config_yaml: Optional[str]) -> Tuple[Set[
     domains_by_group: Dict[str, List[str]] = {}
     if not config_yaml or not os.path.isfile(config_yaml):
         return groups_in_cfg, domains_by_group
+
+    skey = _stat_key(config_yaml)
+    if skey is not None:
+        cached = _CONFIG_RULES_CACHE.get(config_yaml)
+        if cached is not None and cached[0] == skey:
+            return set(cached[1]), {k: list(v) for k, v in cached[2].items()}
 
     section = ""
     try:
@@ -591,6 +611,12 @@ def _extract_rules_domains_from_config(config_yaml: Optional[str]) -> Tuple[Set[
                         lst.append(host)
     except OSError:
         pass
+    if skey is not None:
+        _CONFIG_RULES_CACHE[config_yaml] = (
+            skey,
+            set(groups_in_cfg),
+            {k: list(v) for k, v in domains_by_group.items()},
+        )
     return groups_in_cfg, domains_by_group
 
 
@@ -687,6 +713,48 @@ def load_service_checks(tsv_path: str) -> Dict[str, List[Tuple[str, str]]]:
     return out
 
 
+def resolve_group_route_chain(
+    proxies_map: Dict[str, Any],
+    group_name: str,
+    *,
+    max_depth: int = 12,
+) -> Tuple[Optional[str], Optional[str], List[str]]:
+    """Разрешает цепочку `now` группы до конечной прокси-ноды или встроенного выхода.
+
+    Возвращает `(leaf, non_proxy, chain)`:
+    - `chain` содержит шаги после самой `group_name`, например
+      `["⚡ Быстрый пул", "[sub1] DE-01"]` или `["[sub1] FI-02"]` или `["DIRECT"]`.
+    """
+    if not isinstance(proxies_map, dict) or group_name not in proxies_map:
+        return None, None, []
+    cur = group_name
+    seen: Set[str] = set()
+    chain: List[str] = []
+    for _ in range(max_depth):
+        if cur in seen:
+            return None, None, []
+        seen.add(cur)
+        entry = proxies_map.get(cur)
+        if not isinstance(entry, dict):
+            return None, None, []
+        now = entry.get("now")
+        if not isinstance(now, str) or not now:
+            if cur == group_name:
+                return None, None, []
+            upper_cur = cur.upper()
+            if upper_cur in _BUILTIN_NON_PROXY:
+                return None, upper_cur, chain
+            return cur, None, chain
+        chain.append(now)
+        upper_now = now.upper()
+        if upper_now in _BUILTIN_NON_PROXY:
+            return None, upper_now, chain
+        if now not in proxies_map:
+            return now, None, chain
+        cur = now
+    return None, None, []
+
+
 def resolve_group_route(
     proxies_map: Dict[str, Any],
     group_name: str,
@@ -700,32 +768,8 @@ def resolve_group_route(
     - `(None, terminal)` если цепочка оканчивается на `DIRECT`/`REJECT`/и т.п.;
     - `(None, None)` если группа не найдена, пуста или содержит цикл.
     """
-    if not isinstance(proxies_map, dict) or group_name not in proxies_map:
-        return None, None
-    cur = group_name
-    seen: Set[str] = set()
-    for _ in range(max_depth):
-        if cur in seen:
-            return None, None
-        seen.add(cur)
-        entry = proxies_map.get(cur)
-        if not isinstance(entry, dict):
-            return None, None
-        now = entry.get("now")
-        if not isinstance(now, str) or not now:
-            if cur == group_name:
-                return None, None
-            upper_cur = cur.upper()
-            if upper_cur in _BUILTIN_NON_PROXY:
-                return None, upper_cur
-            return cur, None
-        upper_now = now.upper()
-        if upper_now in _BUILTIN_NON_PROXY:
-            return None, upper_now
-        if now not in proxies_map:
-            return now, None
-        cur = now
-    return None, None
+    leaf, non_proxy, _ = resolve_group_route_chain(proxies_map, group_name, max_depth=max_depth)
+    return leaf, non_proxy
 
 
 def resolve_group_leaf(proxies_map: Dict[str, Any], group_name: str, *, max_depth: int = 12) -> Optional[str]:
@@ -745,6 +789,12 @@ def load_service_icons(
 
     Иконки из `proxy-groups:` в `config.yaml` имеют приоритет над встроенными из TSV.
     """
+    cache_id = (tsv_path or "", config_yaml or "")
+    sig = (_stat_key(tsv_path), _stat_key(config_yaml))
+    cached = _ICONS_CACHE.get(cache_id)
+    if cached is not None and cached[0] == sig:
+        return dict(cached[1])
+
     icons: Dict[str, str] = {}
     if tsv_path and os.path.isfile(tsv_path):
         id_to_title: Dict[str, str] = {}
@@ -816,10 +866,11 @@ def load_service_icons(
         except OSError:
             pass
 
+    _ICONS_CACHE[cache_id] = (sig, dict(icons))
     return icons
 
 
-def save_service_routes(runtime_dir: str, routes: Dict[str, Dict[str, str]]) -> str:
+def save_service_routes(runtime_dir: str, routes: Dict[str, Dict[str, Any]]) -> str:
     """Атомарно сохраняет текущие маршруты групп сервисов в runtime_dir (в RAM /tmp)."""
     os.makedirs(runtime_dir, exist_ok=True)
     target = os.path.join(runtime_dir, "service_routes.json")
@@ -840,7 +891,7 @@ def save_service_routes(runtime_dir: str, routes: Dict[str, Dict[str, str]]) -> 
     return target
 
 
-def load_service_routes(runtime_dir: Optional[str]) -> Dict[str, Dict[str, str]]:
+def load_service_routes(runtime_dir: Optional[str]) -> Dict[str, Dict[str, Any]]:
     """Читает карту маршрутов групп сервисов из runtime_dir/service_routes.json."""
     if not runtime_dir:
         return {}
@@ -854,12 +905,15 @@ def load_service_routes(runtime_dir: Optional[str]) -> Dict[str, Dict[str, str]]
         return {}
     if not isinstance(raw, dict):
         return {}
-    out: Dict[str, Dict[str, str]] = {}
+    out: Dict[str, Dict[str, Any]] = {}
     for gname, item in raw.items():
         if isinstance(gname, str) and isinstance(item, dict):
+            raw_chain = item.get("chain")
+            chain = [str(x) for x in raw_chain if isinstance(x, str) and x] if isinstance(raw_chain, list) else []
             out[gname] = {
                 "kind": str(item.get("kind") or ""),
                 "route": str(item.get("route") or ""),
+                "chain": chain,
             }
     return out
 

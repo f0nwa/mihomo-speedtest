@@ -1005,6 +1005,7 @@ export function renderMonitoring() {
           icon: cfg.icon || '',
           route_kind: cfg.route_kind || '',
           route: cfg.route || '',
+          route_chain: cfg.route_chain || [],
           status: st,
           targets: (cfg.targets || []).map(function (t) {
             return { label: t.label, url: t.url, status: st, delay_ms: null };
@@ -1185,6 +1186,32 @@ export function renderMonitoring() {
       left.appendChild(el('span', 'mon-pill ' + m[1], m[0]));
       left.appendChild(el('small', 'hint', 'интервал: ' + (modeLabels[effMode] || effMode)));
       sum.appendChild(left);
+
+      var rKind = grp.route_kind || (cfg && cfg.route_kind) || '';
+      var rLeaf = (cfg && cfg.route) || grp.route || '';
+      var rChain = (cfg && cfg.route_chain && cfg.route_chain.length)
+        ? cfg.route_chain
+        : ((grp.route_chain && grp.route_chain.length) ? grp.route_chain : []);
+      if (rLeaf || rKind === 'direct' || rKind === 'reject') {
+        var isDirect = rKind === 'direct' || rLeaf === 'DIRECT';
+        var isReject = rKind === 'reject' || rLeaf === 'REJECT' || rLeaf === 'REJECT-DROP';
+        var chipCls = 'mon-route-chip' + (isDirect ? ' direct' : (isReject ? ' reject' : ''));
+        var chip = el('span', chipCls);
+        var fullChain = rChain.length ? rChain.join(' -> ') : (rLeaf || (isDirect ? 'DIRECT' : 'REJECT'));
+        chip.title = 'Текущий маршрут: ' + fullChain;
+        if (isDirect) {
+          chip.textContent = 'DIRECT';
+        } else if (isReject) {
+          chip.textContent = rLeaf || 'REJECT';
+        } else if (rChain.length >= 2) {
+          chip.appendChild(el('span', 'mon-route-group', rChain[0]));
+          chip.appendChild(el('span', 'mon-route-arrow', '->'));
+          chip.appendChild(document.createTextNode(rChain[rChain.length - 1]));
+        } else {
+          chip.textContent = rLeaf;
+        }
+        sum.appendChild(chip);
+      }
       details.appendChild(sum);
 
       // Объединяем живые результаты с только что добавленными (ещё не проверенными) адресами
@@ -1903,6 +1930,20 @@ export function renderMonitoring() {
             provider_name: n.provider_name, last_ok: n.last_ok, quality: n.quality };
         })
       };
+      // Безопасный снимок всех вкладок мониторинга в памяти вкладки (без
+      // секретов уведомлений и без журналов; сбрасывается при выходе/401).
+      cache.monFull = {
+        time: lastRead,
+        status: statusData,
+        nodes: nodesData,
+        services: servicesData,
+        service_targets: serviceTargetsData,
+        settings: settingsData,
+        subscriptions: subscriptionsData,
+        service_suggestions_count: suggestionsCount,
+        switches: switchesData,
+        incidents: incidentsData
+      };
       showRefresh(false);
       loadNotifSummaryOnce();
       syncView(false);
@@ -1917,8 +1958,22 @@ export function renderMonitoring() {
     });
   }
 
+  var fullSnap = readings.monFull;
   var snapshot = readings.overview;
-  if (snapshot && viewState.tab === 'overview') {
+  if (fullSnap) {
+    overviewOnly = false;
+    loaded = true;
+    lastRead = fullSnap.time;
+    statusData = fullSnap.status;
+    nodesData = fullSnap.nodes;
+    servicesData = fullSnap.services;
+    serviceTargetsData = fullSnap.service_targets;
+    settingsData = fullSnap.settings;
+    subscriptionsData = fullSnap.subscriptions;
+    suggestionsCount = fullSnap.service_suggestions_count;
+    switchesData = fullSnap.switches;
+    incidentsData = fullSnap.incidents;
+  } else if (snapshot && viewState.tab === 'overview') {
     overviewOnly = loaded = true;
     lastRead = snapshot.time;
     statusData = snapshot.status;

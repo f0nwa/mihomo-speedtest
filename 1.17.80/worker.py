@@ -45,7 +45,7 @@ from monitoring.services import (
     load_effective_service_plan,
     probe_proxy_delay,
     resolve_group_interval,
-    resolve_group_route,
+    resolve_group_route_chain,
     save_service_routes,
     save_services_snapshot,
 )
@@ -827,22 +827,22 @@ class MonitoringWorker:
                 return
 
             primary_routes: Dict[str, str] = {}
-            group_routes: Dict[str, Dict[str, str]] = {}
+            group_routes: Dict[str, Dict[str, Any]] = {}
             active_groups: List[str] = []
             ts_int = int(now_s)
 
             for group_name in sorted(plan.keys()):
                 gcfg = plan[group_name]
                 targets = gcfg["targets"]
-                leaf, non_proxy = resolve_group_route(proxies_map, group_name)
+                leaf, non_proxy, chain = resolve_group_route_chain(proxies_map, group_name)
                 if leaf:
-                    group_routes[group_name] = {"kind": "proxy", "route": leaf}
+                    group_routes[group_name] = {"kind": "proxy", "route": leaf, "chain": chain}
                 elif non_proxy in ("REJECT", "REJECT-DROP"):
-                    group_routes[group_name] = {"kind": "reject", "route": non_proxy}
+                    group_routes[group_name] = {"kind": "reject", "route": non_proxy, "chain": chain}
                 elif non_proxy:
-                    group_routes[group_name] = {"kind": "direct", "route": non_proxy}
+                    group_routes[group_name] = {"kind": "direct", "route": non_proxy, "chain": chain}
                 else:
-                    group_routes[group_name] = {"kind": "missing", "route": ""}
+                    group_routes[group_name] = {"kind": "missing", "route": "", "chain": []}
                 if not leaf or not targets:
                     self.service_tracker.remove_group(group_name)
                     continue

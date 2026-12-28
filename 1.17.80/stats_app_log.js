@@ -1,6 +1,6 @@
 // Вкладка «Журнал» (/log): живой журнал speedtest2.sh и службы.
 
-import { app, card, clearApp, el, fetchJson, viewGuard } from './app-core.js';
+import { app, card, clearApp, el, fetchJson, readings, showRefresh, viewGuard } from './app-core.js';
 
 // ----- вкладка «Журнал» (/log): живой журнал speedtest2.sh и службы -----
 // Пока вкладка открыта, раз в LOG_POLL_MS опрашиваем /api/log (см.
@@ -37,8 +37,12 @@ function appendLogText(view, text) {
   if (lines[lines.length - 1] === '') { lines.pop(); }
   lines.forEach(function (line) {
     view.pre.appendChild(el('div', logLineClass(line), line === '' ? ' ' : line));
+    view.lines.push(line);
   });
   while (view.pre.childNodes.length > LOG_MAX_LINES) { view.pre.removeChild(view.pre.firstChild); }
+  if (view.lines.length > LOG_MAX_LINES) {
+    view.lines.splice(0, view.lines.length - LOG_MAX_LINES);
+  }
 }
 
 function scheduleLogPoll(view, delay) {
@@ -55,11 +59,13 @@ function logPollTick(view) {
     var atBottom = view.pre.scrollHeight - view.pre.scrollTop - view.pre.clientHeight < 24;
     if (data.reset) {
       while (view.pre.firstChild) { view.pre.removeChild(view.pre.firstChild); }
+      view.lines = [];
       appendLogText(view, data.seed);
     }
     appendLogText(view, data.text);
     view.gen = data.gen || '';
     view.offset = typeof data.offset === 'number' ? data.offset : 0;
+    readings.runLogSnap = { gen: view.gen, offset: view.offset, lines: view.lines.slice() };
     view.status.textContent = 'Журнал обновляется, пока открыта эта вкладка.';
     view.status.className = 'hint';
     if (view.autoScroll.checked && (atBottom || data.reset)) { view.pre.scrollTop = view.pre.scrollHeight; }
@@ -97,7 +103,23 @@ export function renderLog() {
   pre.setAttribute('aria-live', 'polite');
   c.appendChild(pre);
   app.appendChild(c);
-  var view = { gen: '', offset: 0, pre: pre, status: status, autoScroll: auto };
+  var snap = readings.runLogSnap;
+  var view = {
+    gen: snap ? snap.gen : '',
+    offset: snap ? snap.offset : 0,
+    lines: [],
+    pre: pre,
+    status: status,
+    autoScroll: auto
+  };
+  if (snap && snap.lines && snap.lines.length) {
+    snap.lines.forEach(function (line) {
+      pre.appendChild(el('div', logLineClass(line), line === '' ? ' ' : line));
+      view.lines.push(line);
+    });
+    pre.scrollTop = pre.scrollHeight;
+    status.textContent = 'Журнал обновляется, пока открыта эта вкладка.';
+  }
   logView = view;
   logPollTick(view);
 }
@@ -133,36 +155,49 @@ export function renderMonitoringLog() {
   c.appendChild(pre);
   app.appendChild(c);
 
-  function load() {
+  function paintMonLogs(data) {
+    var logs = (data && data.logs) || [];
+    heading.textContent = 'Журнал воркера мониторинга (' + logs.length + ')';
+    var prevTop = pre.scrollTop;
+    if (!logs.length) {
+      pre.textContent = 'Записей журнала пока нет.';
+    } else {
+      pre.textContent = logs.slice().reverse().map(function (entry) {
+        return '[' + fmtMonLogTs(entry.ts) + '] [' + String(entry.level || 'info').toUpperCase() + '] ' + (entry.message || '');
+      }).join('\n');
+    }
+    pre.scrollTop = prevTop;
+    status.className = 'hint';
+    status.textContent = 'Обновляется каждые 15 с, пока открыта вкладка.';
+  }
+
+  function load(background) {
     if (!alive()) { return; }
     if (monLogPollTimer) { clearTimeout(monLogPollTimer); monLogPollTimer = null; }
+    if (background) { showRefresh(true); }
     refBtn.disabled = true;
     fetchJson('/api/v1/monitoring/logs').then(function (data) {
       refBtn.disabled = false;
       if (!alive()) { return; }
-      var logs = (data && data.logs) || [];
-      heading.textContent = 'Журнал воркера мониторинга (' + logs.length + ')';
-      var prevTop = pre.scrollTop;
-      if (!logs.length) {
-        pre.textContent = 'Записей журнала пока нет.';
-      } else {
-        pre.textContent = logs.slice().reverse().map(function (entry) {
-          return '[' + fmtMonLogTs(entry.ts) + '] [' + String(entry.level || 'info').toUpperCase() + '] ' + (entry.message || '');
-        }).join('\n');
-      }
-      pre.scrollTop = prevTop;
-      status.className = 'hint';
-      status.textContent = 'Обновляется каждые 15 с, пока открыта вкладка.';
-      monLogPollTimer = setTimeout(load, MON_LOG_POLL_MS);
+      if (background) { showRefresh(false); }
+      readings.monLogSnap = data;
+      paintMonLogs(data);
+      monLogPollTimer = setTimeout(function () { load(false); }, MON_LOG_POLL_MS);
     })['catch'](function (err) {
       refBtn.disabled = false;
       if (!alive()) { return; }
+      if (background) { showRefresh(false); }
       status.className = 'hint msg-err';
       status.textContent = 'Не удалось загрузить журнал: ' + (err && err.message ? err.message : err);
-      monLogPollTimer = setTimeout(load, MON_LOG_POLL_MS);
+      monLogPollTimer = setTimeout(function () { load(false); }, MON_LOG_POLL_MS);
     });
   }
 
-  refBtn.addEventListener('click', load);
-  load();
+  refBtn.addEventListener('click', function () { load(false); });
+  if (readings.monLogSnap) {
+    paintMonLogs(readings.monLogSnap);
+    load(true);
+  } else {
+    load(false);
+  }
 }
