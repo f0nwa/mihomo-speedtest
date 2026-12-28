@@ -78,6 +78,14 @@ export function describeState(st) {
       detail: 'Сбор приостановлен пользователем' + (st.pause_reason ? ' (' + st.pause_reason + ')' : '') + '.'
     };
   }
+  if (st.memory_guard_active) {
+    return {
+      code: 'memory',
+      label: 'Лимит памяти',
+      cls: 'mon-pill-warn',
+      detail: 'Опрос пропущен из-за нехватки памяти. Восстановление автоматическое.'
+    };
+  }
   if (st.state === 'error' || st.api_available === false) {
     return {
       code: 'error',
@@ -99,7 +107,7 @@ export function describeState(st) {
       code: 'stale',
       label: 'Данные устарели',
       cls: 'mon-pill-warn',
-      detail: 'Последний успешный снимок был слишком давно; проверьте состояние Mihomo.'
+      detail: 'Давно нет успешного снимка. Проверьте журнал мониторинга.'
     };
   }
   return {
@@ -228,6 +236,24 @@ function fmtAge(sec) {
   var m = Math.floor(sec / 60);
   if (m < 60) { return m + ' мин назад'; }
   return Math.floor(m / 60) + ' ч ' + (m % 60) + ' мин назад';
+}
+
+export function snapshotAge(st, cachedMs) {
+  if (st.last_success_ts == null) { return '-'; }
+  var age = typeof st.data_age_s === 'number'
+    ? st.data_age_s + Math.max(0, cachedMs || 0) / 1000
+    : Date.now() / 1000 - st.last_success_ts;
+  return fmtAge(age);
+}
+
+export function memoryCard(st) {
+  var used = st.rss_kib == null ? '-' : Math.round(st.rss_kib / 1024);
+  var limit = st.max_rss_kib ? Math.round(st.max_rss_kib / 1024) : '-';
+  var warning = st.running && !st.paused && st.memory_guard_active;
+  var value = st.rss_kib == null ? '-' : used + ' / ' + limit + ' МиБ';
+  var detail = warning && st.memory_consecutive_skips
+    ? 'Пропущено опросов подряд: ' + st.memory_consecutive_skips : 'занято / лимит';
+  return ['Память воркера', value, detail, warning ? 'kpi-warn' : ''];
 }
 
 export function filterIncidents(items, opts) {
@@ -476,8 +502,10 @@ export function renderMonitoring() {
       ['Нод в наблюдении', String(nodesData.length), 'из реестра', ''],
       ['Доступны', String(okCnt), 'последний снимок', okCnt > 0 ? 'kpi-ok' : ''],
       ['Сбой / Нет данных', failCnt + ' / ' + unkCnt, 'требуют внимания', failCnt > 0 ? 'kpi-warn' : ''],
-      ['Свежесть', fmtAge(st.heartbeat_age_s), st.last_success_ts ? fmtTs(st.last_success_ts) : 'нет снимка', ''],
-      ['Память воркера', st.rss_kib ? (Math.round(st.rss_kib / 1024) + ' МиБ') : '-', st.max_rss_kib ? ('лимит ' + Math.round(st.max_rss_kib / 1024) + ' МиБ') : '', '']
+      ['Последний снимок', snapshotAge(st, Date.now() - lastRead),
+        st.last_success_ts == null ? 'нет снимка' : fmtTs(st.last_success_ts),
+        st.stale && st.last_success_ts != null ? 'kpi-warn' : ''],
+      memoryCard(st)
     ].forEach(function (item) {
       var k = el('div', 'kpi' + (item[3] ? ' ' + item[3] : ''));
       k.appendChild(el('div', 'kpi-label', item[0]));

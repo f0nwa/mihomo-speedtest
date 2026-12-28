@@ -151,6 +151,23 @@ class MonitoringApiHttpTests(unittest.TestCase):
         st, _ = self._req("POST", "/api/v1/monitoring/control", auth=True, csrf=False, body={"action": "start"})
         self.assertEqual(st, 403)
 
+    def test_snapshot_age_is_independent_of_heartbeat_and_memory_guard(self):
+        now = time.time()
+        with open(os.path.join(self.mon_rt, "worker.pid"), "w") as fh:
+            fh.write(str(os.getpid()))
+        with open(os.path.join(self.mon_rt, "heartbeat.json"), "w") as fh:
+            json.dump(dict(running=True, stale=True, last_poll_ts=now, last_success_ts=now-1680,
+                           data_age_s=1620, memory_guard_active=True,
+                           memory_consecutive_skips=28, skipped_ticks=49), fh)
+        for endpoint in ("status", "summary"):
+            code, result = self._req("GET", "/api/v1/monitoring/" + endpoint)
+            self.assertEqual(code, 200)
+            status = result["status"] if endpoint == "summary" else result
+            self.assertAlmostEqual(status["data_age_s"], 1680, delta=5)
+            self.assertLess(status["heartbeat_age_s"], 5)
+            self.assertTrue(status["memory_guard_active"])
+            self.assertEqual(status["memory_consecutive_skips"], 28)
+
     def test_stopped_worker_still_serves_status_and_saved_history(self):
         st, status = self._req("GET", "/api/v1/monitoring/status")
         self.assertEqual(st, 200)
@@ -158,6 +175,7 @@ class MonitoringApiHttpTests(unittest.TestCase):
         self.assertFalse(status["running"])
         self.assertFalse(status["worker_available"])
         self.assertEqual(status["state"], "stopped")
+        self.assertIsNone(status["data_age_s"])
         self.assertEqual(status["series_count"], 1)
 
         st, nodes = self._req("GET", "/api/v1/monitoring/nodes")

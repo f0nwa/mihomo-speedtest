@@ -82,6 +82,19 @@ eq(M.resolveServiceGroupStatus(null, { route_kind: 'proxy' }), 'unknown', 'proxy
 eq(M.resolveServiceGroupStatus(null, null), 'unknown', 'no route info');
 
 // Различение состояний: выключен, ожидание первого снимка, пауза, ошибка, устарело, работает
+const guard = { running: true, state: 'stale', stale: true, memory_guard_active: true,
+  heartbeat_age_s: 54, last_success_ts: 100, data_age_s: 1680,
+  memory_consecutive_skips: 28, skipped_ticks: 49, rss_kib: 55772, max_rss_kib: 49152 };
+eq(M.describeState(guard).label, 'Лимит памяти', 'причина пропуска');
+eq(M.describeState({...guard, paused:true}).code, 'paused', 'пауза важнее защиты');
+eq(M.describeState({...guard, running:false}).code, 'stopped', 'остановка важнее защиты');
+eq(M.snapshotAge(guard, 0), '28 мин назад', 'возраст снимка, а не сигнала процесса');
+eq(M.snapshotAge(guard, 60000), '29 мин назад', 'возраст с учётом кэша');
+eq(M.snapshotAge({last_success_ts:null,heartbeat_age_s:4}, 0), '-', 'нет снимка');
+eq(M.memoryCard(guard), ['Память воркера','54 / 48 МиБ','Пропущено опросов подряд: 28','kpi-warn'], 'расход и серия пропусков');
+eq(M.memoryCard({...guard, memory_guard_active:false, rss_kib:29696}),
+   ['Память воркера','29 / 48 МиБ','занято / лимит',''], 'после восстановления');
+
 eq(M.describeState({ running: false, state: 'stopped' }).code, 'stopped', 'stopped');
 eq(M.describeState({ running: true, state: 'waiting_first_snapshot', last_success_ts: null }).code, 'waiting', 'waiting_first_snapshot');
 eq(M.describeState({ running: true, paused: true, state: 'paused' }).code, 'paused', 'paused');

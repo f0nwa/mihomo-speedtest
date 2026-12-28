@@ -233,6 +233,10 @@ def read_worker_status(
         "last_poll_ts": hb.get("last_poll_ts") if hb else None,
         "last_success_ts": last_success_ts,
         "heartbeat_age_s": hb_age_s,
+        "data_age_s": (max(0.0, round(now_val - last_success_ts, 2))
+                       if isinstance(last_success_ts, (int, float)) else None),
+        "memory_guard_active": bool(worker_available and hb.get("memory_guard_active")),
+        "memory_consecutive_skips": hb.get("memory_consecutive_skips", 0) if hb else 0,
         "stale": stale,
         "series_count": series_count,
         "polls_total": hb.get("polls_total", 0) if hb else 0,
