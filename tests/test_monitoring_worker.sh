@@ -246,6 +246,104 @@ class MonitoringWorkerTests(unittest.TestCase):
         self.assertEqual(st_guard["skipped_ticks"], 1)
         self.assertEqual(st_guard["storage"]["buffer_points"], 0)
 
+    def test_memory_pressure_recovers_after_two_misses_and_preserves_history(self):
+        rss = [20480]
+        clock = [1000.]
+        cfg = self._cfg("recover")
+        worker = MonitoringWorker(self.client, cfg, rss_fn=lambda: rss[0],
+                                  mono_fn=lambda: clock[0])
+        restarts = []
+        def restart():
+            with open(worker.registry_path, encoding="utf-8") as fh:
+                self.assertTrue(json.load(fh)["series"])
+            self.assertEqual(worker.raw_store.status()["buffer_points"], 0)
+            restarts.append(clock[0])
+        worker.run_once()
+        rss[0] = 55000
+        worker.run_once()
+        rss[0] = 20480
+        self.assertFalse(worker.run_once()["memory_guard_active"])
+        rss[0] = 55000
+        worker.run_loop(max_ticks=1, restart_fn=restart)
+        self.assertEqual(restarts, [])
+        worker.run_loop(max_ticks=3, restart_fn=restart)
+        self.assertEqual(restarts, [1000.])
+        self.assertEqual(worker.status()["memory_consecutive_skips"], 4)
+        rss[0] = 20480
+        self.assertEqual(worker.run_once()["memory_consecutive_skips"], 0)
+        self.assertTrue(worker.raw_store.blocks)
+
+    def test_memory_pressure_with_failed_flush_keeps_buffer(self):
+        cfg = self._cfg("noflush", min_free_bytes=2**60)
+        rss = [20000]
+        worker = MonitoringWorker(self.client, cfg, rss_fn=lambda: rss[0])
+        worker.run_once()
+        rss[0] = 55000
+        worker.run_loop(max_ticks=3, restart_fn=lambda: self.fail("потерян буфер"))
+        self.assertEqual(worker.raw_store.status()["buffer_points"], 1)
+        self.assertTrue(worker.raw_store.status()["last_error"])
+
+    def test_memory_reexec_resumes_polling_with_same_pid(self):
+        cfg = self._cfg("restart-poll")
+        with open(os.path.join(TEST_ROOT, "config-test.yaml"), "w") as fh:
+            fh.write(f"external-controller: 127.0.0.1:{self.fake.port}\n")
+        env = dict(os.environ, PYTHONPATH=ROOT, DIR=TEST_ROOT,
+                   CONFIG=os.path.join(TEST_ROOT, "config-test.yaml"),
+                   MONITORING_DATA_DIR=cfg.data_dir, MONITORING_RUNTIME_DIR=cfg.tmp_dir,
+                   MONITORING_MAX_RSS_KIB="131072", MONITORING_POLL_INTERVAL="0.1")
+        # Только первый интерпретатор превышает лимит, после exec запускается штатный файл.
+        code = """
+import monitoring.worker as w
+original = w.MonitoringWorker
+w.MonitoringWorker = lambda *a, **kw: original(*a, rss_fn=lambda: 200000, **kw)
+w.main()
+"""
+        proc = subprocess.Popen([sys.executable, "-B", "-c", code], env=env)
+        try:
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                try:
+                    with open(os.path.join(cfg.tmp_dir, "heartbeat.json")) as fh:
+                        state = json.load(fh)
+                    if state.get("last_success_ts") and state.get("memory_restarts") == 1:
+                        self.assertEqual(state["pid"], proc.pid)
+                        self.assertFalse(state["memory_guard_active"])
+                        break
+                except FileNotFoundError:
+                    pass
+                time.sleep(.05)
+            else:
+                self.fail("Опрос не возобновился после перезапуска")
+        finally:
+            proc.terminate()
+            proc.wait(timeout=5)
+
+    def test_memory_reexec_keeps_pid_and_does_not_loop_on_low_limit(self):
+        cfg = self._cfg("process")
+        env = dict(os.environ, PYTHONPATH=ROOT, DIR=TEST_ROOT, MIHOMO_DIR=TEST_ROOT,
+                   MONITORING_DATA_DIR=cfg.data_dir, MONITORING_RUNTIME_DIR=cfg.tmp_dir,
+                   MONITORING_MAX_RSS_KIB="1", MONITORING_POLL_INTERVAL="0.1")
+        proc = subprocess.Popen([sys.executable, "-B", os.path.join(ROOT,"monitoring","worker.py")],
+                                env=env)
+        try:
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                try:
+                    with open(os.path.join(cfg.tmp_dir, "heartbeat.json")) as fh:
+                        state = json.load(fh)
+                    if state.get("memory_restarts") == 1 and state["polls_total"] >= 4:
+                        self.assertEqual(state["pid"], proc.pid)
+                        self.assertTrue(state["memory_guard_active"])
+                        break
+                except FileNotFoundError:
+                    pass
+                time.sleep(.05)
+            else:
+                self.fail("Воркер не восстановился или циклически перезапускается")
+        finally:
+            proc.terminate()
+            proc.wait(timeout=5)
+
     def test_missed_ticks_are_skipped_not_queued(self):
         # Моделируем скачок монотонного времени (пропущено 5 интервалов по 10 с)
         mono = [100.0]
