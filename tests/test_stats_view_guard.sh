@@ -23,6 +23,8 @@ check() {
 check "$W/stats_app_stats.js" 'export function renderStats()'
 check "$W/stats_app_stats.js" 'function progressPollTick()'
 check "$W/stats_app_settings.js" 'export function renderSettings('
+check "$W/stats_app_settings.js" 'export function renderSettingsMonitoring('
+check "$W/stats_app_settings.js" 'export function renderSettingsNotifications('
 check "$W/stats_app_updates.js" 'export function renderUpdates()'
 # renderConfig() только выбирает режим: YAML-редактор и конструктор
 check "$W/stats_app_config.js" 'function renderYaml(bar)'

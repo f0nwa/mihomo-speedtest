@@ -3,6 +3,7 @@
 // конструкторе конфига, блок «Исключения нод».
 
 import { app, card, clearApp, el, fetchJson, setLoading, showError, showFormMessage, showNotYetMoved, viewGuard } from './app-core.js';
+import { describeState } from './app-monitoring.js';
 
 // ----- раздел "Настройки" (/api/settings) -----
 
@@ -665,18 +666,6 @@ export function renderSettings(justSavedMsg) {
     var values = data.values || {};
     var form = buildSettingsForm(values);
     app.appendChild(form);
-    app.appendChild(buildLocalDnsCard({
-      title: 'Локальное имя панели',
-      name: 'speedtest.home.arpa',
-      endpoint: '/api/local-dns',
-      enabledText: 'Имя включено. Порт взят из настройки веб-службы.'
-    }));
-    app.appendChild(buildLocalDnsCard({
-      title: 'Локальное имя Zashboard',
-      name: 'mi.home.arpa',
-      endpoint: '/api/mihomo-local-dns',
-      enabledText: 'Имя включено. Zashboard доступен на порту 9090.'
-    }));
     app.appendChild(buildResetStatsCard());
     if (justSavedMsg) { showFormMessage(form, justSavedMsg, 'ok'); }
   })['catch'](function (err) {
@@ -686,5 +675,324 @@ export function renderSettings(justSavedMsg) {
       return;
     }
     showError('Не удалось загрузить настройки: ', err);
+  });
+}
+
+// Страница «Система -> Доступ» (/settings/access): локальные имена
+// панели и Zashboard в домашней сети через DNS Keenetic.
+export function renderSettingsAccess() {
+  clearApp();
+  app.appendChild(buildLocalDnsCard({
+    title: 'Локальное имя панели',
+    name: 'speedtest.home.arpa',
+    endpoint: '/api/local-dns',
+    enabledText: 'Имя включено. Порт взят из настройки веб-службы.'
+  }));
+  app.appendChild(buildLocalDnsCard({
+    title: 'Локальное имя Zashboard',
+    name: 'mi.home.arpa',
+    endpoint: '/api/mihomo-local-dns',
+    enabledText: 'Имя включено. Zashboard доступен на порту 9090.'
+  }));
+}
+
+// Страница «Система -> Мониторинг» (/settings/monitoring): управление
+// фоновой службой мониторинга и выбор профиля нагрузки воркера.
+export function renderSettingsMonitoring() {
+  setLoading();
+  var alive = viewGuard();
+  var busyControl = false;
+  var busyProfile = false;
+
+  function loadAndRender(savedMsg) {
+    Promise.all([
+      fetchJson('/api/v1/monitoring/status')['catch'](function () { return null; }),
+      fetchJson('/api/v1/monitoring/settings')
+    ]).then(function (pair) {
+      if (!alive()) { return; }
+      clearApp();
+      var st = pair[0];
+      var cfg = pair[1] || {};
+
+      // 1. Состояние службы и управление
+      var info = describeState(st);
+      var svcCard = card();
+      var head = el('div', 'mon-head-row');
+      var left = el('div', 'mon-head-left');
+      var titleRow = el('div', 'mon-title-row');
+      titleRow.appendChild(el('h2', null, 'Служба мониторинга'));
+      titleRow.appendChild(el('span', 'mon-pill ' + info.cls, info.label));
+      left.appendChild(titleRow);
+      left.appendChild(el('p', 'hint', info.detail));
+      head.appendChild(left);
+
+      var actions = el('div', 'mon-actions');
+      function postControl(action) {
+        if (busyControl) { return; }
+        busyControl = true;
+        fetchJson('/api/v1/monitoring/control', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: action })
+        }).then(function () {
+          busyControl = false;
+          if (alive()) { loadAndRender(); }
+        })['catch'](function (err) {
+          busyControl = false;
+          if (alive()) { showError('Не удалось выполнить действие мониторинга: ', err); }
+        });
+      }
+
+      if (!st || !st.running) {
+        var startBtn = el('button', 'submit', 'Включить мониторинг');
+        startBtn.type = 'button';
+        startBtn.addEventListener('click', function () { postControl('start'); });
+        actions.appendChild(startBtn);
+      } else {
+        var pauseBtn = el('button', 'theme-btn', st.paused ? 'Продолжить' : 'Пауза');
+        pauseBtn.type = 'button';
+        pauseBtn.addEventListener('click', function () { postControl(st.paused ? 'resume' : 'pause'); });
+        actions.appendChild(pauseBtn);
+
+        var restartBtn = el('button', 'theme-btn', 'Перезапустить');
+        restartBtn.type = 'button';
+        restartBtn.addEventListener('click', function () { postControl('restart'); });
+        actions.appendChild(restartBtn);
+
+        var stopBtn = el('button', 'theme-btn danger', 'Остановить');
+        stopBtn.type = 'button';
+        stopBtn.addEventListener('click', function () { postControl('stop'); });
+        actions.appendChild(stopBtn);
+      }
+      head.appendChild(actions);
+      svcCard.appendChild(head);
+      app.appendChild(svcCard);
+
+      // 2. Профиль нагрузки воркера
+      var profCard = card('Профиль нагрузки воркера');
+      var curProf = cfg.profile || 'balanced';
+      var profList = (cfg.profiles && cfg.profiles.length) ? cfg.profiles : [
+        { id: 'eco', label: 'Эко', poll_s: 120, service_s: 900 },
+        { id: 'balanced', label: 'Сбалансированный', poll_s: 60, service_s: 300 },
+        { id: 'intensive', label: 'Интенсивный', poll_s: 30, service_s: 60 }
+      ];
+      var profMode = el('div', 'xk-mode');
+      var msg = el('p', savedMsg ? 'msg-ok' : 'hint', savedMsg || '');
+      profList.forEach(function (pr) {
+        var b = el('button', curProf === pr.id ? 'active' : '', pr.label);
+        b.type = 'button';
+        b.setAttribute('aria-pressed', curProf === pr.id ? 'true' : 'false');
+        b.title = 'Опрос API каждые ' + pr.poll_s + ' с · проверка сервисов каждые ' + Math.max(1, Math.round(pr.service_s / 60)) + ' мин';
+        b.addEventListener('click', function () {
+          if (curProf === pr.id || busyProfile) { return; }
+          busyProfile = true;
+          msg.className = 'hint';
+          msg.textContent = 'Сохранение…';
+          fetchJson('/api/v1/monitoring/settings', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ profile: pr.id })
+          }).then(function () {
+            busyProfile = false;
+            if (alive()) { loadAndRender('Профиль сохранён и подхвачен воркером.'); }
+          })['catch'](function (err) {
+            busyProfile = false;
+            if (alive()) {
+              msg.className = 'msg-err';
+              msg.textContent = 'Не удалось сохранить профиль: ' + (err && err.message ? err.message : err);
+            }
+          });
+        });
+        profMode.appendChild(b);
+      });
+      profCard.appendChild(profMode);
+      var activeProfObj = profList.find(function (p) { return p.id === curProf; }) || profList[1];
+      profCard.appendChild(el(
+        'p',
+        'hint',
+        'Опрос API каждые ' + activeProfObj.poll_s + ' с · проверка сервисов раз в ' +
+        Math.max(1, Math.round(activeProfObj.service_s / 60)) + ' мин · применяется воркером на лету.'
+      ));
+      profCard.appendChild(msg);
+      app.appendChild(profCard);
+    })['catch'](function (err) {
+      if (alive()) { showError('Не удалось загрузить настройки мониторинга: ', err); }
+    });
+  }
+
+  loadAndRender();
+}
+
+// Страница «Система -> Уведомления» (/settings/notifications): открытая
+// форма без сворачивания (тихие часы, Telegram, Webhook и кнопки теста).
+export function renderSettingsNotifications() {
+  setLoading();
+  var alive = viewGuard();
+  fetchJson('/api/v1/monitoring/notifications').then(function (resp) {
+    if (!alive()) { return; }
+    clearApp();
+    var c = card();
+    var head = el('div', 'mon-head-row');
+    head.appendChild(el('h2', null, 'Уведомления'));
+    var statusPill = el('span', 'mon-pill mon-pill-muted', 'Внешние каналы выключены');
+    head.appendChild(statusPill);
+    c.appendChild(head);
+
+    var form = el('div', 'mon-notif-form');
+    var msgLine = el('p', 'hint', '');
+
+    // Тихие часы
+    var qSec = el('div', 'mon-notif-sec');
+    var qCheckLbl = el('label', 'cx-check-row');
+    var qCheck = el('input');
+    qCheck.type = 'checkbox';
+    qCheckLbl.appendChild(qCheck);
+    qCheckLbl.appendChild(el('span', null, 'Тихие часы (откладывать несрочные уведомления в сводку)'));
+    qSec.appendChild(qCheckLbl);
+    var qRow = el('div', 'mon-notif-row');
+    qRow.appendChild(el('span', 'hint', 'С часа (0-23):'));
+    var qStart = el('input');
+    qStart.type = 'number'; qStart.min = '0'; qStart.max = '23'; qStart.value = '23';
+    qRow.appendChild(qStart);
+    qRow.appendChild(el('span', 'hint', 'До часа (0-23):'));
+    var qEnd = el('input');
+    qEnd.type = 'number'; qEnd.min = '0'; qEnd.max = '23'; qEnd.value = '7';
+    qRow.appendChild(qEnd);
+    qSec.appendChild(qRow);
+    form.appendChild(qSec);
+
+    // Telegram
+    var tgSec = el('div', 'mon-notif-sec');
+    var tgCheckLbl = el('label', 'cx-check-row');
+    var tgCheck = el('input');
+    tgCheck.type = 'checkbox';
+    tgCheckLbl.appendChild(tgCheck);
+    tgCheckLbl.appendChild(el('span', null, 'Telegram (выключен по умолчанию)'));
+    tgSec.appendChild(tgCheckLbl);
+    var tgRow = el('div', 'mon-notif-row');
+    var tgToken = el('input');
+    tgToken.type = 'password';
+    tgToken.placeholder = 'Bot Token (123456:ABC…)';
+    tgRow.appendChild(tgToken);
+    var tgChat = el('input');
+    tgChat.type = 'text';
+    tgChat.placeholder = 'Chat ID (например, 123456789)';
+    tgRow.appendChild(tgChat);
+    var tgTestBtn = el('button', 'small', 'Тест Telegram');
+    tgTestBtn.type = 'button';
+    tgRow.appendChild(tgTestBtn);
+    tgSec.appendChild(tgRow);
+    form.appendChild(tgSec);
+
+    // Webhook
+    var whSec = el('div', 'mon-notif-sec');
+    var whCheckLbl = el('label', 'cx-check-row');
+    var whCheck = el('input');
+    whCheck.type = 'checkbox';
+    whCheckLbl.appendChild(whCheck);
+    whCheckLbl.appendChild(el('span', null, 'Webhook (выключен по умолчанию)'));
+    whSec.appendChild(whCheckLbl);
+    var whRow = el('div', 'mon-notif-row');
+    var whUrl = el('input');
+    whUrl.type = 'url';
+    whUrl.placeholder = 'https://example.com/webhook';
+    whRow.appendChild(whUrl);
+    var whSecInp = el('input');
+    whSecInp.type = 'password';
+    whSecInp.placeholder = 'X-Webhook-Secret (необязательно)';
+    whRow.appendChild(whSecInp);
+    var whTestBtn = el('button', 'small', 'Тест Webhook');
+    whTestBtn.type = 'button';
+    whRow.appendChild(whTestBtn);
+    whSec.appendChild(whRow);
+    form.appendChild(whSec);
+
+    var saveRow = el('div', 'mon-actions');
+    var saveBtn = el('button', 'submit', 'Сохранить настройки уведомлений');
+    saveBtn.type = 'button';
+    saveRow.appendChild(saveBtn);
+    form.appendChild(saveRow);
+    form.appendChild(msgLine);
+    c.appendChild(form);
+    app.appendChild(c);
+
+    function applyNotifConfig(cfg) {
+      if (!cfg) { return; }
+      var qh = cfg.quiet_hours || {};
+      var tg = cfg.telegram || {};
+      var wh = cfg.webhook || {};
+      qCheck.checked = !!qh.enabled;
+      qStart.value = String(qh.start_hour !== undefined ? qh.start_hour : 23);
+      qEnd.value = String(qh.end_hour !== undefined ? qh.end_hour : 7);
+      tgCheck.checked = !!tg.enabled;
+      tgChat.value = tg.chat_id || '';
+      tgToken.value = '';
+      tgToken.placeholder = tg.token_configured ? 'Токен сохранён (оставьте пустым, чтобы не менять)' : 'Bot Token (123456:ABC…)';
+      whCheck.checked = !!wh.enabled;
+      whUrl.value = '';
+      whUrl.placeholder = wh.url_configured ? 'URL сохранён (оставьте пустым, чтобы не менять)' : 'https://example.com/webhook';
+      whSecInp.value = '';
+      whSecInp.placeholder = wh.secret_configured ? 'Секрет сохранён (оставьте пустым)' : 'X-Webhook-Secret (необязательно)';
+
+      var activeCh = [];
+      if (tg.enabled) { activeCh.push('Telegram'); }
+      if (wh.enabled) { activeCh.push('Webhook'); }
+      statusPill.textContent = activeCh.length ? ('Активны: ' + activeCh.join(', ')) : 'Внешние каналы выключены';
+      statusPill.className = 'mon-pill ' + (activeCh.length ? 'mon-pill-ok' : 'mon-pill-muted');
+    }
+
+    applyNotifConfig(resp && resp.config);
+
+    saveBtn.addEventListener('click', function () {
+      saveBtn.disabled = true;
+      msgLine.className = 'hint';
+      msgLine.textContent = 'Сохранение…';
+      fetchJson('/api/v1/monitoring/notifications', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          quiet_hours: { enabled: qCheck.checked, start_hour: Number(qStart.value), end_hour: Number(qEnd.value) },
+          telegram: { enabled: tgCheck.checked, bot_token: tgToken.value, chat_id: tgChat.value },
+          webhook: { enabled: whCheck.checked, url: whUrl.value, secret_header: whSecInp.value }
+        })
+      }).then(function (r) {
+        saveBtn.disabled = false;
+        if (!alive()) { return; }
+        applyNotifConfig(r && r.config);
+        msgLine.className = 'msg-ok';
+        msgLine.textContent = 'Настройки сохранены и подхвачены воркером.';
+      })['catch'](function (err) {
+        saveBtn.disabled = false;
+        if (alive()) {
+          msgLine.className = 'msg-err';
+          msgLine.textContent = 'Ошибка сохранения: ' + (err && err.message ? err.message : err);
+        }
+      });
+    });
+
+    function runTestChannel(ch) {
+      msgLine.className = 'hint';
+      msgLine.textContent = 'Отправка тестового сообщения (' + ch + ')…';
+      fetchJson('/api/v1/monitoring/notifications/test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ channel: ch, explicit_action: true })
+      }).then(function (r) {
+        if (!alive()) { return; }
+        msgLine.className = (r && r.ok) ? 'msg-ok' : 'msg-err';
+        msgLine.textContent = (r && r.ok)
+          ? ('Тест ' + ch + ' доставлен (' + (r.reason || 'OK') + ').')
+          : ('Тест ' + ch + ' не доставлен: ' + ((r && r.reason) || 'проверьте настройки и сохраните их'));
+      })['catch'](function (err) {
+        if (alive()) {
+          msgLine.className = 'msg-err';
+          msgLine.textContent = 'Ошибка теста ' + ch + ': ' + (err && err.message ? err.message : err);
+        }
+      });
+    }
+    tgTestBtn.addEventListener('click', function () { runTestChannel('telegram'); });
+    whTestBtn.addEventListener('click', function () { runTestChannel('webhook'); });
+  })['catch'](function (err) {
+    if (alive()) { showError('Не удалось загрузить настройки уведомлений: ', err); }
   });
 }

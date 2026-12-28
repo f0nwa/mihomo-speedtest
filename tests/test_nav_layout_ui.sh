@@ -61,6 +61,10 @@ assert.strictEqual(findNavPage('/diag').page.path, '/monitoring/diag');
 assert.strictEqual(findNavPage('/files').section.id, 'config');
 assert.strictEqual(findNavPage('/updates').section.id, 'system');
 assert.strictEqual(findNavPage('/settings').section.id, 'system');
+assert.strictEqual(findNavPage('/settings/monitoring').section.id, 'system');
+assert.strictEqual(findNavPage('/settings/notifications').section.id, 'system');
+assert.strictEqual(findNavPage('/settings/access').section.id, 'system');
+assert.strictEqual(NAV_LAYOUT.find((s) => s.id === 'system').pages.length, 5, 'в Системе должно быть 5 страниц');
 assert.strictEqual(findNavPage('/unknown').section.id, 'stats');
 EOF
 fi

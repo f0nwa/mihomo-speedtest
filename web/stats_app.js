@@ -9,7 +9,7 @@
 
 import { app, card, clearApp, el, fetchJson, logoutBtn, mainNav, nextView, session, setLoading, setUnauthorizedHandler, showError, showFormMessage } from './app-core.js';
 import { renderStats, stopProgressPolling } from './app-stats.js';
-import { renderSettings } from './app-settings.js';
+import { renderSettings, renderSettingsAccess, renderSettingsMonitoring, renderSettingsNotifications } from './app-settings.js';
 import { refreshUpdatesBadge, renderUpdates, stopUpdateJobPolling, updatesBadgeVisible } from './app-updates.js';
 import { renderLog, stopLogPolling } from './app-log.js';
 import { configDirty, leaveConfig, renderConfig } from './app-config.js';
@@ -42,8 +42,11 @@ export var NAV_LAYOUT = [
     { path: '/log', label: 'Журнал' }
   ] },
   { id: 'system', title: 'Система', pages: [
-    { path: '/settings', label: 'Настройки' },
-    { path: '/updates', label: 'Обновления', badge: 'updates' }
+    { path: '/settings', label: 'Быстрый пул' },
+    { path: '/settings/monitoring', label: 'Мониторинг' },
+    { path: '/settings/notifications', label: 'Уведомления' },
+    { path: '/updates', label: 'Обновления', badge: 'updates' },
+    { path: '/settings/access', label: 'Доступ' }
   ] }
 ];
 
@@ -199,6 +202,9 @@ function render(path) {
   stopAllViews();
   if (path === '/updates') { renderUpdates(); }
   else if (path === '/settings') { renderSettings(); }
+  else if (path === '/settings/monitoring') { renderSettingsMonitoring(); }
+  else if (path === '/settings/notifications') { renderSettingsNotifications(); }
+  else if (path === '/settings/access') { renderSettingsAccess(); }
   else if (path === '/log') { renderLog(); }
   else if (path === '/config') { renderConfig(); }
   else if (path === '/xkeen') { renderXkeen(); }
