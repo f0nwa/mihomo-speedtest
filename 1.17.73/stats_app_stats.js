@@ -820,12 +820,36 @@ function buildStabilityTable(rows) {
 // Выбор сохраняется при переходе между разделами и после завершения замера.
 var nodeView = 'summary';
 
+var NODE_VIEW_PATHS = {
+  summary: '/stats',
+  nodes: '/stats/nodes',
+  uptime: '/stats/availability'
+};
+
+function nodeViewFromPath(path) {
+  if (path === '/stats/nodes') { return 'nodes'; }
+  if (path === '/stats/availability') { return 'uptime'; }
+  if (path === '/stats' || path === '/') { return 'summary'; }
+  return null;
+}
+
+function syncNodeViewUrl(viewKey) {
+  var target = NODE_VIEW_PATHS[viewKey];
+  if (!target || typeof location === 'undefined' || typeof history === 'undefined') { return; }
+  if (location.pathname !== target && (location.pathname === '/' || location.pathname.indexOf('/stats') === 0)) {
+    history.replaceState(null, '', target + location.search);
+    if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+      window.dispatchEvent(new CustomEvent('mst:nav-sync', { detail: target }));
+    }
+  }
+}
+
 function buildNodeTabs(views, onSelect) {
   var tabs = el('div', 'xk-mode node-tabs');
   tabs.setAttribute('role', 'tablist');
   tabs.setAttribute('aria-label', 'Статистика нод');
 
-  function select(view) {
+  function select(view, fromUser) {
     nodeView = view.key;
     views.forEach(function (item) {
       var active = item === view;
@@ -833,6 +857,7 @@ function buildNodeTabs(views, onSelect) {
       item.tab.tabIndex = active ? 0 : -1;
       item.panel.hidden = !active;
     });
+    if (fromUser) { syncNodeViewUrl(view.key); }
     onSelect(view);
   }
 
@@ -846,7 +871,7 @@ function buildNodeTabs(views, onSelect) {
     view.panel.tabIndex = 0;
     view.panel.setAttribute('aria-labelledby', tab.id);
     tab.setAttribute('aria-controls', view.panel.id);
-    tab.addEventListener('click', function () { select(view); });
+    tab.addEventListener('click', function () { select(view, true); });
     tab.addEventListener('keydown', function (e) {
       var next;
       if (e.key === 'ArrowRight') { next = (index + 1) % views.length; }
@@ -855,13 +880,13 @@ function buildNodeTabs(views, onSelect) {
       else if (e.key === 'End') { next = views.length - 1; }
       else { return; }
       e.preventDefault();
-      select(views[next]);
+      select(views[next], true);
       views[next].tab.focus();
     });
     view.tab = tab;
     tabs.appendChild(tab);
   });
-  select(views.find(function (view) { return view.key === nodeView; }));
+  select(views.find(function (view) { return view.key === nodeView; }), false);
   return tabs;
 }
 
@@ -969,6 +994,8 @@ function buildMonitoringStatusBar(monStatus) {
 
 export function renderStats() {
   stopProgressPolling();
+  var fromPath = typeof location !== 'undefined' ? nodeViewFromPath(location.pathname) : null;
+  if (fromPath) { nodeView = fromPath; }
   setLoading();
   var alive = viewGuard();
   Promise.all([

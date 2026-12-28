@@ -25,7 +25,9 @@ import { renderMonitoring, stopMonitoringPolling } from './app-monitoring.js';
 // в последнем разделе «Система» (docs/plans/13-разделы-панели.md).
 export var NAV_LAYOUT = [
   { id: 'stats', title: 'Статистика', pages: [
-    { path: '/stats', label: 'Статистика', also: ['/'] }
+    { path: '/stats', label: 'Сводка', title: 'Статистика', also: ['/'] },
+    { path: '/stats/nodes', label: 'Ноды', title: 'Статистика: Ноды' },
+    { path: '/stats/availability', label: 'Доступность', title: 'Статистика: Доступность' }
   ] },
   { id: 'monitoring', title: 'Мониторинг', pages: [
     { path: '/monitoring', label: 'Наблюдение', title: 'Мониторинг' },
@@ -78,12 +80,21 @@ export function findNavPage(path) {
 }
 
 var subNav = document.getElementById('subNav');
+var subNavWrap = document.getElementById('subNavWrap');
+var brandLogo = document.getElementById('brandLogo');
+var faviconLink = document.querySelector('link[rel="icon"]');
+if (brandLogo && faviconLink) { brandLogo.src = faviconLink.href; }
+
+function setSubNavHidden(hide) {
+  if (subNav) { subNav.hidden = hide; }
+  if (subNavWrap) { subNavWrap.hidden = hide; }
+}
 
 function renderSubNav(section, page) {
   if (!subNav) { return null; }
   while (subNav.firstChild) { subNav.removeChild(subNav.firstChild); }
   if (section.pages.length < 2) {
-    subNav.hidden = true;
+    setSubNavHidden(true);
     return null;
   }
   var active = null;
@@ -103,7 +114,7 @@ function renderSubNav(section, page) {
     }
     subNav.appendChild(a);
   });
-  subNav.hidden = mainNav.hidden;
+  setSubNavHidden(mainNav.hidden);
   return active;
 }
 
@@ -185,6 +196,10 @@ window.addEventListener('popstate', function () {
   } else {
     loadAuth();
   }
+});
+
+window.addEventListener('mst:nav-sync', function (e) {
+  if (session.auth && e && e.detail) { updateActiveNav(e.detail); }
 });
 
 function stopAllViews() {
@@ -274,7 +289,7 @@ function setAuthenticatedUi(authenticated) {
   // auth-mode (экран входа без шапки) включает только renderAuthForm().
   document.body.classList.remove('auth-mode');
   mainNav.hidden = !authenticated;
-  if (!authenticated && subNav) { subNav.hidden = true; }
+  if (!authenticated) { setSubNavHidden(true); }
   logoutBtn.hidden = !authenticated;
   if (authenticated) { startSystemFooterPolling(); } else { stopSystemFooterPolling(); }
 }
