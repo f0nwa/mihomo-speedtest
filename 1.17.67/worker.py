@@ -44,8 +44,9 @@ from monitoring.services import (
     ServiceHistoryTracker,
     load_effective_service_plan,
     probe_proxy_delay,
-    resolve_group_leaf,
     resolve_group_interval,
+    resolve_group_route,
+    save_service_routes,
     save_services_snapshot,
 )
 from monitoring.storage import BlockStore, RawPoint
@@ -183,7 +184,7 @@ class MonitoringWorker:
         rss_fn: Callable[[], int] = read_current_rss_kib,
         now_fn: Callable[[], float] = time.time,
         mono_fn: Callable[[], float] = time.monotonic,
-        service_probe_fn: Optional[Callable[[str, str, int], Tuple[bool, Optional[int]]]] = None,
+        service_probe_fn: Optional[Callable[[str, str, int], Tuple[Optional[bool], Optional[int]]]] = None,
     ) -> None:
         self.client = client
         self.config = config
@@ -545,11 +546,15 @@ class MonitoringWorker:
                     if not nname:
                         continue
                     reg_entry = self._series_by_key.get(f"{prov_name}\x00{nname}") or {}
+                    if pnode.get("id") and pnode["id"] != reg_entry.get("last_node_id"):
+                        reg_entry = {}
+                    # Штатная проверка важнее общего alive, в который попадают и ручные пробы.
+                    alive = reg_entry.get("last_ok")
                     sub_nodes.append({
                         "name": nname,
                         "type": str(pnode.get("type") or ""),
-                        "last_ok": reg_entry.get("last_ok"),
-                        "last_delay_ms": reg_entry.get("last_delay_ms"),
+                        "alive": alive if alive is not None else pnode.get("alive"),
+                        "delay_ms": reg_entry.get("last_delay_ms"),
                     })
                 self.sub_tracker.update_from_snapshot(
                     prov_name,
@@ -822,13 +827,22 @@ class MonitoringWorker:
                 return
 
             primary_routes: Dict[str, str] = {}
+            group_routes: Dict[str, Dict[str, str]] = {}
             active_groups: List[str] = []
             ts_int = int(now_s)
 
             for group_name in sorted(plan.keys()):
                 gcfg = plan[group_name]
                 targets = gcfg["targets"]
-                leaf = resolve_group_leaf(proxies_map, group_name)
+                leaf, non_proxy = resolve_group_route(proxies_map, group_name)
+                if leaf:
+                    group_routes[group_name] = {"kind": "proxy", "route": leaf}
+                elif non_proxy in ("REJECT", "REJECT-DROP"):
+                    group_routes[group_name] = {"kind": "reject", "route": non_proxy}
+                elif non_proxy:
+                    group_routes[group_name] = {"kind": "direct", "route": non_proxy}
+                else:
+                    group_routes[group_name] = {"kind": "missing", "route": ""}
                 if not leaf or not targets:
                     self.service_tracker.remove_group(group_name)
                     continue
@@ -845,16 +859,18 @@ class MonitoringWorker:
                 for label, url in targets:
                     if self._stop_event.is_set() or self.coordinator.is_cancelled(acq.lease.job_id):
                         break
-                    ok, delay_ms = self._service_probe_fn(leaf, url, self.config.service_probe_timeout_ms)
+                    # /proxies знает группу, но может не содержать ноду её провайдера.
+                    # В истории по-прежнему разделяем результаты по выбранным нодам.
+                    ok, delay_ms = self._service_probe_fn(group_name, url, self.config.service_probe_timeout_ms)
                     self.service_tracker.record_sample(
                         group_name,
                         url,
                         route=leaf,
                         ts_s=ts_int,
-                        status=("ok" if ok else "fail"),
+                        status="unknown" if ok is None else ("ok" if ok else "fail"),
                         delay_ms=delay_ms,
                     )
-                    if self.config.enable_incidents:
+                    if self.config.enable_incidents and ok is not None:
                         self.incident_engine.observe(
                             object_id=f"service:{group_name}:{label}",
                             kind="service",
@@ -865,6 +881,11 @@ class MonitoringWorker:
                         )
                 self._group_last_check_mono[group_name] = mono_s
 
+            if group_routes:
+                try:
+                    save_service_routes(self.config.tmp_dir, group_routes)
+                except OSError as exc:
+                    self._log("warn", f"Ошибка сохранения service_routes.json: {exc}")
             if active_groups or targets_changed:
                 try:
                     save_services_snapshot(
