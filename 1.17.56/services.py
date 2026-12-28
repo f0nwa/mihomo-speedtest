@@ -1,0 +1,570 @@
+#!/usr/bin/env python3
+"""История сервисов по адресам (компоновка B), режимы групп и сравнение маршрутов.
+
+Ключевые инварианты:
+- каждый адрес внутри группы (например, ChatGPT и Claude в группе AI)
+  имеет собственный ряд истории и собственный статус;
+- группа `ok` только если ВСЕ её адреса подтверждённо `ok`;
+- ячейка без данных (`unknown`) никогда не считается успешной;
+- сравнение маршрутов ведёт раздельные ряды по `(group, url, route)`,
+  прямой маршрут `DIRECT` допускается только при явном `allow_direct=True`.
+"""
+
+from dataclasses import dataclass
+import http.client
+import json
+import os
+import socket
+import tempfile
+import urllib.parse
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+
+from monitoring.mihomo_client import ControllerConfig, LOOPBACK_HOSTS
+
+
+SERVICE_MODE_INTERVALS: Dict[str, Optional[int]] = {
+    "frequent": 60,
+    "normal": 300,
+    "rare": 900,
+    "manual": None,
+}
+
+COMPARE_MODES = ("off", "manual", "on_outage", "always")
+
+
+def resolve_group_interval(mode: str, default_interval_s: int = 300) -> Optional[int]:
+    """Возвращает интервал проверки группы в секундах (None для manual)."""
+    m = str(mode or "inherit").lower()
+    if m == "inherit":
+        return int(default_interval_s)
+    if m not in SERVICE_MODE_INTERVALS:
+        raise ValueError(f"Неизвестный режим интервала группы: {mode!r}")
+    return SERVICE_MODE_INTERVALS[m]
+
+
+def compute_group_status(target_statuses: Sequence[str]) -> str:
+    """Вычисляет агрегированный статус группы по статусам её адресов.
+
+    - пусто или все `unknown` -> `unknown`;
+    - все `ok` -> `ok`;
+    - все `fail` -> `fail`;
+    - есть `ok` и `fail` (например ChatGPT ok, Claude fail) -> `partial`;
+    - есть `ok` и `unknown` (ячейка без данных!) -> `partial_unknown` (НЕ `ok`!).
+    """
+    if not target_statuses:
+        return "unknown"
+    norm = [s if s in ("ok", "fail", "unknown") else "unknown" for s in target_statuses]
+    ok_cnt = sum(1 for s in norm if s == "ok")
+    fail_cnt = sum(1 for s in norm if s == "fail")
+    unk_cnt = sum(1 for s in norm if s == "unknown")
+    total = len(norm)
+
+    if ok_cnt == total:
+        return "ok"
+    if fail_cnt == total:
+        return "fail"
+    if unk_cnt == total:
+        return "unknown"
+    if fail_cnt > 0 and ok_cnt > 0:
+        return "partial"
+    if fail_cnt > 0 and unk_cnt > 0:
+        return "fail"
+    # Остаётся ok_cnt > 0 и unk_cnt > 0 (часть адресов без данных)
+    return "partial_unknown"
+
+
+@dataclass(frozen=True)
+class ServiceSample:
+    ts_s: int
+    route: str
+    status: str  # "ok" | "fail" | "unknown"
+    delay_ms: Optional[int] = None
+
+    def to_dict(self) -> Dict[str, object]:
+        return {
+            "ts": self.ts_s,
+            "route": self.route,
+            "status": self.status,
+            "delay_ms": self.delay_ms,
+        }
+
+
+class ServiceHistoryTracker:
+    """Отслеживает историю по адресам групп и раздельным маршрутам."""
+
+    def __init__(self, *, max_slots: int = 48, allow_direct: bool = False) -> None:
+        self.max_slots = max(1, int(max_slots))
+        self.allow_direct = bool(allow_direct)
+        # group_name -> {"mode": str, "compare_mode": str, "targets": {url: {"label": str, "routes": {route: [ServiceSample]}}}}
+        self._groups: Dict[str, Dict[str, object]] = {}
+
+    def register_group(
+        self,
+        group_name: str,
+        targets: Sequence[Tuple[str, str]],
+        *,
+        mode: str = "inherit",
+        compare_mode: str = "off",
+    ) -> None:
+        if compare_mode not in COMPARE_MODES:
+            raise ValueError(f"Неизвестный режим сравнения маршрутов: {compare_mode!r}")
+        resolve_group_interval(mode)
+        grp = self._groups.setdefault(
+            group_name,
+            {"mode": mode, "compare_mode": compare_mode, "targets": {}},
+        )
+        grp["mode"] = mode
+        grp["compare_mode"] = compare_mode
+        tmap = grp["targets"]
+        for label, url in targets:
+            tmap.setdefault(url, {"label": label, "routes": {}})
+
+    def sync_group_targets(
+        self,
+        group_name: str,
+        targets: Sequence[Tuple[str, str]],
+        *,
+        mode: str = "normal",
+    ) -> None:
+        """Синхронизирует состав адресов группы (удаляет убранные, добавляет новые)."""
+        self.register_group(group_name, targets, mode=mode)
+        grp = self._groups[group_name]
+        allowed = {url for _, url in targets}
+        tmap = grp["targets"]
+        for existing_url in list(tmap.keys()):
+            if existing_url not in allowed:
+                del tmap[existing_url]
+        for label, url in targets:
+            if url in tmap:
+                tmap[url]["label"] = label
+
+    def remove_group(self, group_name: str) -> None:
+        self._groups.pop(group_name, None)
+
+    def record_sample(
+        self,
+        group_name: str,
+        url: str,
+        *,
+        route: str,
+        ts_s: int,
+        status: Optional[str],
+        delay_ms: Optional[int] = None,
+    ) -> bool:
+        """Записывает точку в ряд `(group_name, url, route)`.
+
+        Возвращает False, если маршрут `DIRECT` запрещён (`allow_direct=False`).
+        Пустой/неизвестный `status` всегда сохраняется как `"unknown"`, никогда не `"ok"`.
+        """
+        if str(route).upper() == "DIRECT" and not self.allow_direct:
+            return False
+        grp = self._groups.get(group_name)
+        if grp is None:
+            return False
+        tmap = grp["targets"]
+        if url not in tmap:
+            tmap[url] = {"label": url, "routes": {}}
+        norm_status = status if status in ("ok", "fail", "unknown") else "unknown"
+        if norm_status != "ok":
+            delay_val = None
+        else:
+            delay_val = int(delay_ms) if delay_ms is not None and delay_ms > 0 else None
+        sample = ServiceSample(ts_s=int(ts_s), route=route, status=norm_status, delay_ms=delay_val)
+        routes = tmap[url]["routes"]
+        series: List[ServiceSample] = routes.setdefault(route, [])
+        series.append(sample)
+        if len(series) > self.max_slots:
+            del series[: len(series) - self.max_slots]
+        return True
+
+    def snapshot(self, *, primary_route_by_group: Optional[Dict[str, str]] = None) -> List[Dict[str, object]]:
+        """Формирует срез для API и UI компоновки B."""
+        primary_map = primary_route_by_group or {}
+        out: List[Dict[str, object]] = []
+        for gname in sorted(self._groups.keys()):
+            grp = self._groups[gname]
+            primary_route = primary_map.get(gname)
+            targets_out: List[Dict[str, object]] = []
+            target_statuses: List[str] = []
+
+            for url, tinfo in grp["targets"].items():
+                routes_dict: Dict[str, List[Dict[str, object]]] = {}
+                latest_status = "unknown"
+                latest_delay: Optional[int] = None
+
+                for rname, samples in sorted(tinfo["routes"].items()):
+                    routes_dict[rname] = [s.to_dict() for s in samples]
+                    if samples and (primary_route is None or rname == primary_route):
+                        latest_status = samples[-1].status
+                        latest_delay = samples[-1].delay_ms
+
+                target_statuses.append(latest_status)
+                targets_out.append({
+                    "label": tinfo["label"],
+                    "url": url,
+                    "status": latest_status,
+                    "delay_ms": latest_delay,
+                    "routes": routes_dict,
+                })
+
+            out.append({
+                "group": gname,
+                "mode": grp["mode"],
+                "compare_mode": grp["compare_mode"],
+                "status": compute_group_status(target_statuses),
+                "targets": targets_out,
+            })
+        return out
+
+
+def save_services_snapshot(data_dir: str, groups_snapshot: Sequence[Dict[str, object]]) -> str:
+    os.makedirs(data_dir, exist_ok=True)
+    target = os.path.join(data_dir, "services_state.json")
+    fd, tmp_path = tempfile.mkstemp(prefix=".mst-svc-", suffix=".tmp", dir=data_dir)
+    try:
+        payload = json.dumps(list(groups_snapshot), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(payload)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, target)
+    finally:
+        if os.path.exists(tmp_path):
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+    return target
+
+
+_BUILTIN_NON_PROXY = {"DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE"}
+MAX_TARGETS_PER_GROUP = 12
+MAX_TOTAL_CUSTOM_TARGETS = 80
+
+
+def normalize_service_url(raw: str) -> Tuple[str, str]:
+    """Нормализует ввод URL/домена -> (label, url). Бросает ValueError при невалидном вводе."""
+    text = str(raw or "").strip()
+    if not text or len(text) > 256 or any(ch.isspace() for ch in text):
+        raise ValueError("Укажите корректный домен или URL (без пробелов, до 256 символов)")
+    if "://" not in text:
+        text = "https://" + text
+    parsed = urllib.parse.urlsplit(text)
+    if parsed.scheme not in ("http", "https"):
+        raise ValueError("Поддерживаются только схемы http и https")
+    host = (parsed.hostname or "").strip().lower()
+    if not host or "." not in host:
+        raise ValueError("Некорректное имя хоста")
+    norm_url = urllib.parse.urlunsplit((
+        parsed.scheme,
+        parsed.netloc,
+        parsed.path or "",
+        parsed.query or "",
+        "",
+    ))
+    return host, norm_url
+
+
+def _service_targets_path(data_dir: str) -> str:
+    return os.path.join(data_dir, "service_targets.json")
+
+
+def load_service_target_overrides(data_dir: str) -> Dict[str, Dict[str, Any]]:
+    """Читает пользовательские правки адресов и режимов из service_targets.json."""
+    path = _service_targets_path(data_dir)
+    if not os.path.isfile(path):
+        return {}
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            raw = json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    groups = raw.get("groups") if isinstance(raw, dict) else None
+    if not isinstance(groups, dict):
+        return {}
+    out: Dict[str, Dict[str, Any]] = {}
+    for gname, item in groups.items():
+        if not isinstance(gname, str) or not gname.strip() or not isinstance(item, dict):
+            continue
+        mode = str(item.get("mode") or "normal").lower()
+        if mode not in SERVICE_MODE_INTERVALS and mode != "inherit":
+            mode = "normal"
+        added: List[Dict[str, str]] = []
+        for t in (item.get("added") or []):
+            if isinstance(t, dict) and isinstance(t.get("url"), str) and t["url"]:
+                added.append({
+                    "label": str(t.get("label") or t["url"]),
+                    "url": t["url"],
+                })
+        disabled = [str(u) for u in (item.get("disabled") or []) if isinstance(u, str) and u]
+        out[gname.strip()] = {
+            "mode": mode,
+            "added": added,
+            "disabled": disabled,
+        }
+    return out
+
+
+def save_service_target_overrides(data_dir: str, groups: Dict[str, Dict[str, Any]]) -> str:
+    """Атомарно сохраняет пользовательские правки service_targets.json."""
+    os.makedirs(data_dir, exist_ok=True)
+    target = _service_targets_path(data_dir)
+    fd, tmp_path = tempfile.mkstemp(prefix=".mst-svctgt-", suffix=".tmp", dir=data_dir)
+    try:
+        payload = json.dumps(
+            {"version": 1, "groups": groups},
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ).encode("utf-8")
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(payload)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, target)
+    finally:
+        if os.path.exists(tmp_path):
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+    return target
+
+
+def load_effective_service_plan(
+    tsv_path: Optional[str],
+    data_dir: str,
+) -> Dict[str, Dict[str, Any]]:
+    """Объединяет встроенные адреса из services.default.tsv и правки из service_targets.json.
+
+    Возвращает {group_name: {"mode": str, "targets": [(label, url), ...],
+                             "builtin_urls": [url, ...], "disabled_urls": [url, ...]}}.
+    """
+    builtins = load_service_checks(tsv_path) if tsv_path else {}
+    overrides = load_service_target_overrides(data_dir)
+    all_groups = sorted(set(builtins.keys()) | set(overrides.keys()))
+    plan: Dict[str, Dict[str, Any]] = {}
+
+    for gname in all_groups:
+        ov = overrides.get(gname) or {}
+        mode = str(ov.get("mode") or "normal")
+        disabled_set = set(ov.get("disabled") or [])
+        builtin_list = builtins.get(gname) or []
+        builtin_urls = [u for _, u in builtin_list]
+
+        targets: List[Tuple[str, str]] = []
+        seen_urls: Set[str] = set()
+        for label, url in builtin_list:
+            if url in disabled_set or url in seen_urls:
+                continue
+            seen_urls.add(url)
+            targets.append((label, url))
+
+        for item in (ov.get("added") or []):
+            url = item["url"]
+            if url in disabled_set or url in seen_urls:
+                continue
+            if len(targets) >= MAX_TARGETS_PER_GROUP:
+                break
+            seen_urls.add(url)
+            targets.append((item.get("label") or url, url))
+
+        plan[gname] = {
+            "mode": mode,
+            "targets": targets,
+            "builtin_urls": builtin_urls,
+            "disabled_urls": sorted(disabled_set),
+        }
+    return plan
+
+
+def mutate_service_targets(
+    data_dir: str,
+    *,
+    tsv_path: Optional[str],
+    action: str,
+    group_name: str,
+    raw_url: str = "",
+    label: str = "",
+    mode: str = "",
+) -> Dict[str, Dict[str, Any]]:
+    """Применяет одно пользовательское изменение к service_targets.json."""
+    gname = str(group_name or "").strip()
+    if not gname or len(gname) > 80:
+        raise ValueError("Укажите корректное имя группы")
+    overrides = load_service_target_overrides(data_dir)
+    builtins = load_service_checks(tsv_path) if tsv_path else {}
+    builtin_urls = {u for _, u in (builtins.get(gname) or [])}
+
+    ov = overrides.setdefault(gname, {"mode": "normal", "added": [], "disabled": []})
+
+    if action == "add":
+        host_label, norm_url = normalize_service_url(raw_url)
+        final_label = str(label or "").strip() or host_label
+        # Если адрес был среди отключённых встроенных - просто включаем обратно
+        if norm_url in ov["disabled"]:
+            ov["disabled"] = [u for u in ov["disabled"] if u != norm_url]
+        if norm_url not in builtin_urls:
+            existing_urls = {t["url"] for t in ov["added"]}
+            if norm_url not in existing_urls:
+                total_custom = sum(len(g.get("added") or []) for g in overrides.values())
+                if total_custom >= MAX_TOTAL_CUSTOM_TARGETS:
+                    raise ValueError(f"Достигнут лимит пользовательских адресов ({MAX_TOTAL_CUSTOM_TARGETS})")
+                effective_cnt = len([u for u in builtin_urls if u not in ov["disabled"]]) + len(ov["added"])
+                if effective_cnt >= MAX_TARGETS_PER_GROUP:
+                    raise ValueError(f"В одной группе не более {MAX_TARGETS_PER_GROUP} адресов")
+                ov["added"].append({"label": final_label, "url": norm_url})
+    elif action == "remove":
+        target_url = str(raw_url or "").strip()
+        if not target_url:
+            raise ValueError("Не указан адрес для удаления")
+        ov["added"] = [t for t in ov["added"] if t.get("url") != target_url]
+        if target_url in builtin_urls and target_url not in ov["disabled"]:
+            ov["disabled"].append(target_url)
+    elif action == "restore_builtin":
+        target_url = str(raw_url or "").strip()
+        if target_url:
+            ov["disabled"] = [u for u in ov["disabled"] if u != target_url]
+        else:
+            ov["disabled"] = []
+    elif action == "set_mode":
+        m = str(mode or "").strip().lower()
+        if m not in SERVICE_MODE_INTERVALS:
+            raise ValueError(f"Неизвестный режим интервала: {mode!r}")
+        ov["mode"] = m
+    else:
+        raise ValueError(f"Неизвестное действие: {action!r}")
+
+    # Удаляем пустую запись, если она полностью совпадает с дефолтом
+    if ov["mode"] == "normal" and not ov["added"] and not ov["disabled"]:
+        overrides.pop(gname, None)
+
+    save_service_target_overrides(data_dir, overrides)
+    return load_effective_service_plan(tsv_path, data_dir)
+
+
+def load_service_checks(tsv_path: str) -> Dict[str, List[Tuple[str, str]]]:
+    """Читает services.default.tsv и возвращает {group_title: [(label, url), ...]}."""
+    id_to_title: Dict[str, str] = {}
+    checks_by_id: Dict[str, List[Tuple[str, str]]] = {}
+    if not tsv_path or not os.path.isfile(tsv_path):
+        return {}
+    try:
+        with open(tsv_path, "r", encoding="utf-8", errors="replace") as fh:
+            for raw in fh:
+                line = raw.strip()
+                if not line or line.startswith("#"):
+                    continue
+                parts = line.split("\t")
+                kind = parts[0]
+                if kind == "svc" and len(parts) >= 3:
+                    id_to_title[parts[1].strip()] = parts[2].strip()
+                elif kind == "check" and len(parts) >= 3:
+                    sid = parts[1].strip()
+                    url = parts[2].strip()
+                    if not url:
+                        continue
+                    parsed = urllib.parse.urlsplit(url)
+                    label = parsed.hostname or url
+                    checks_by_id.setdefault(sid, []).append((label, url))
+    except OSError:
+        return {}
+
+    out: Dict[str, List[Tuple[str, str]]] = {}
+    for sid, targets in checks_by_id.items():
+        title = id_to_title.get(sid)
+        if title and targets:
+            out[title] = targets
+    return out
+
+
+def resolve_group_leaf(proxies_map: Dict[str, Any], group_name: str, *, max_depth: int = 12) -> Optional[str]:
+    """Разрешает цепочку `now` группы до конечной прокси-ноды.
+
+    Возвращает None, если группа не найдена, ведёт в DIRECT/REJECT или содержит цикл.
+    """
+    if not isinstance(proxies_map, dict) or group_name not in proxies_map:
+        return None
+    cur = group_name
+    seen: Set[str] = set()
+    for _ in range(max_depth):
+        if cur in seen:
+            return None
+        seen.add(cur)
+        entry = proxies_map.get(cur)
+        if not isinstance(entry, dict):
+            return None
+        now = entry.get("now")
+        if not isinstance(now, str) or not now:
+            if cur == group_name:
+                return None
+            if cur.upper() in _BUILTIN_NON_PROXY:
+                return None
+            return cur
+        if now.upper() in _BUILTIN_NON_PROXY:
+            return None
+        if now not in proxies_map:
+            return now
+        cur = now
+    return None
+
+
+class _UnixHTTPConnection(http.client.HTTPConnection):
+    def __init__(self, socket_path: str, timeout: float) -> None:
+        super().__init__("localhost", timeout=timeout)
+        self._socket_path = socket_path
+
+    def connect(self) -> None:
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.settimeout(self.timeout)
+        sock.connect(self._socket_path)
+        self.sock = sock
+
+
+def probe_proxy_delay(
+    ctrl_cfg: ControllerConfig,
+    proxy_name: str,
+    url: str,
+    *,
+    timeout_ms: int = 4000,
+    max_bytes: int = 64 * 1024,
+) -> Tuple[bool, Optional[int]]:
+    """Выполняет активную проверку адреса через локальный /proxies/{name}/delay Mihomo."""
+    if not proxy_name or proxy_name.upper() in _BUILTIN_NON_PROXY:
+        return False, None
+    if not ctrl_cfg.unix_socket and ctrl_cfg.host.lower() not in LOOPBACK_HOSTS:
+        return False, None
+
+    t_ms = max(500, min(15000, int(timeout_ms)))
+    sock_timeout = (t_ms / 1000.0) + 1.5
+    quoted_name = urllib.parse.quote(proxy_name, safe="")
+    qs = urllib.parse.urlencode({"url": url, "timeout": str(t_ms)})
+    path = f"/proxies/{quoted_name}/delay?{qs}"
+
+    headers = {"Accept": "application/json", "Connection": "close"}
+    if ctrl_cfg.secret:
+        headers["Authorization"] = f"Bearer {ctrl_cfg.secret}"
+
+    conn: Optional[http.client.HTTPConnection] = None
+    try:
+        if ctrl_cfg.unix_socket:
+            conn = _UnixHTTPConnection(ctrl_cfg.unix_socket, timeout=sock_timeout)
+        else:
+            conn = http.client.HTTPConnection(ctrl_cfg.host, ctrl_cfg.port, timeout=sock_timeout)
+        conn.request("GET", path, headers=headers)
+        resp = conn.getresponse()
+        raw = resp.read(max_bytes + 1)
+        if resp.status != 200 or len(raw) > max_bytes:
+            return False, None
+        data = json.loads(raw.decode("utf-8"))
+        delay = data.get("delay") if isinstance(data, dict) else None
+        if isinstance(delay, (int, float)) and delay > 0:
+            return True, int(delay)
+        return False, None
+    except (OSError, http.client.HTTPException, ValueError):
+        return False, None
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except OSError:
+                pass

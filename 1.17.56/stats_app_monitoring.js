@@ -10,6 +10,7 @@ var pollTimer = null;
 var viewState = {
   tab: 'overview',
   query: '',
+  urlDrivenQuery: false,
   status: 'all',
   provider: '',
   sortKey: 'status',
@@ -18,8 +19,7 @@ var viewState = {
   selectedPeriod: '24h',
   incStatus: 'all',
   incSeverity: 'all',
-  incQuery: '',
-  scrollY: 0
+  incQuery: ''
 };
 
 export function stopMonitoringPolling() {
@@ -216,6 +216,10 @@ function parseUrlIntent() {
     if (node) {
       viewState.tab = 'nodes';
       viewState.query = node;
+      viewState.urlDrivenQuery = true;
+    } else if (viewState.urlDrivenQuery) {
+      viewState.query = '';
+      viewState.urlDrivenQuery = false;
     }
   } catch (e) { /* ignore */ }
 }
@@ -230,27 +234,47 @@ function goPath(path) {
   document.body.removeChild(a);
 }
 
+function replaceChildren(node, child) {
+  while (node.firstChild) { node.removeChild(node.firstChild); }
+  if (child) { node.appendChild(child); }
+}
+
 export function renderMonitoring() {
   stopMonitoringPolling();
   parseUrlIntent();
   var alive = viewGuard();
   clearApp();
 
+  var loaded = false;
+  var loadingNow = false;
   var statusData = null;
   var nodesData = [];
   var servicesData = [];
+  var serviceTargetsData = {};
   var switchesData = [];
   var incidentsData = [];
   var logsData = [];
   var busyAction = false;
+  var busyServiceEdit = false;
+  var mountedTab = null;
+
+  // Ссылки на живые узлы текущей вкладки для точечного обновления без сброса DOM
+  var nodesView = null;
+  var incidentsView = null;
+  var logsView = null;
+  var svcOpenState = Object.create(null);
 
   var root = el('div', 'mon-root');
+  var headSlot = el('div', 'mon-head-slot');
+  var bodySlot = el('div', 'mon-body-slot');
+  root.appendChild(headSlot);
+  root.appendChild(bodySlot);
   app.appendChild(root);
 
   function postControl(action) {
     if (busyAction) { return; }
     busyAction = true;
-    draw();
+    updateHeader();
     fetchJson('/api/v1/monitoring/control', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -262,7 +286,7 @@ export function renderMonitoring() {
       busyAction = false;
       if (alive()) {
         showError('Не удалось выполнить действие мониторинга: ' + (err && err.message ? err.message : err));
-        draw();
+        updateHeader();
       }
     });
   }
@@ -326,7 +350,6 @@ export function renderMonitoring() {
     ));
     head.appendChild(schedBar);
 
-    // Подвкладки раздела (сегментный стиль .xk-mode node-tabs, как в «Статистике»)
     var tabs = el('div', 'xk-mode node-tabs mon-tabs');
     tabs.setAttribute('role', 'tablist');
     [
@@ -341,13 +364,25 @@ export function renderMonitoring() {
       b.setAttribute('role', 'tab');
       b.setAttribute('aria-selected', viewState.tab === item[0] ? 'true' : 'false');
       b.addEventListener('click', function () {
+        if (viewState.tab === item[0]) { return; }
         viewState.tab = item[0];
-        draw();
+        syncView(true);
       });
       tabs.appendChild(b);
     });
     head.appendChild(tabs);
     return head;
+  }
+
+  function updateHeader() {
+    if (!loaded) { return; }
+    var oldTabs = headSlot.querySelector('.mon-tabs');
+    var prevScrollLeft = oldTabs ? oldTabs.scrollLeft : 0;
+    replaceChildren(headSlot, renderHeader(statusData));
+    if (prevScrollLeft > 0) {
+      var newTabs = headSlot.querySelector('.mon-tabs');
+      if (newTabs) { newTabs.scrollLeft = prevScrollLeft; }
+    }
   }
 
   function renderOverview(st) {
@@ -370,17 +405,17 @@ export function renderMonitoring() {
       else { unkCnt++; }
     });
 
-    var kpis = el('div', 'kpi-grid mon-kpi-grid');
+    var kpis = el('div', 'kpi-row mon-kpi-grid');
     [
-      ['Нод в наблюдении', String(nodesData.length), 'из реестра'],
-      ['Доступны', String(okCnt), 'последний снимок'],
-      ['Сбой / Нет данных', failCnt + ' / ' + unkCnt, 'требуют внимания'],
-      ['Свежесть', fmtAge(st.heartbeat_age_s), st.last_success_ts ? fmtTs(st.last_success_ts) : 'нет снимка'],
-      ['Память воркера', st.rss_kib ? (Math.round(st.rss_kib / 1024) + ' МиБ') : '-', st.max_rss_kib ? ('лимит ' + Math.round(st.max_rss_kib / 1024) + ' МиБ') : '']
+      ['Нод в наблюдении', String(nodesData.length), 'из реестра', ''],
+      ['Доступны', String(okCnt), 'последний снимок', okCnt > 0 ? 'kpi-ok' : ''],
+      ['Сбой / Нет данных', failCnt + ' / ' + unkCnt, 'требуют внимания', failCnt > 0 ? 'kpi-warn' : ''],
+      ['Свежесть', fmtAge(st.heartbeat_age_s), st.last_success_ts ? fmtTs(st.last_success_ts) : 'нет снимка', ''],
+      ['Память воркера', st.rss_kib ? (Math.round(st.rss_kib / 1024) + ' МиБ') : '-', st.max_rss_kib ? ('лимит ' + Math.round(st.max_rss_kib / 1024) + ' МиБ') : '', '']
     ].forEach(function (item) {
-      var k = el('div', 'kpi');
+      var k = el('div', 'kpi' + (item[3] ? ' ' + item[3] : ''));
       k.appendChild(el('div', 'kpi-label', item[0]));
-      k.appendChild(el('div', 'kpi-val', item[1]));
+      k.appendChild(el('div', 'kpi-value', item[1]));
       if (item[2]) { k.appendChild(el('div', 'kpi-sub', item[2])); }
       kpis.appendChild(k);
     });
@@ -397,26 +432,27 @@ export function renderMonitoring() {
       var ul = el('div', 'mon-prob-list');
       probs.slice(0, 12).forEach(function (n) {
         var row = el('div', 'mon-prob-row');
-        row.appendChild(el('span', 'node-name', n.node_name));
-        row.appendChild(el('small', 'node-provider', n.provider_name + (n.node_type ? ' · ' + n.node_type : '')));
+        var meta = el('div', 'mon-prob-meta');
+        meta.appendChild(el('div', 'node-name', n.node_name));
+        meta.appendChild(el('small', 'node-provider', n.provider_name + (n.node_type ? ' · ' + n.node_type : '')));
+        row.appendChild(meta);
         var btn = el('button', 'small', 'График');
         btn.type = 'button';
         btn.addEventListener('click', function () {
           viewState.tab = 'nodes';
           viewState.selectedNodeId = n.series_id;
-          draw();
+          syncView(true);
         });
         row.appendChild(btn);
         ul.appendChild(row);
       });
       probCard.appendChild(ul);
     }
-    probCard.appendChild(el('p', 'hint', 'Пассивный этап: активные проверки сервисов, инциденты и оповещения подключаются на следующих этапах и здесь не имитируются.'));
     box.appendChild(probCard);
     return box;
   }
 
-  function renderNodeChartPanel(node) {
+  function renderNodeChartPanel(node, onChange) {
     var panel = card();
     panel.classList.add('mon-detail-card');
     var top = el('div', 'mon-detail-head');
@@ -430,16 +466,22 @@ export function renderMonitoring() {
       var b = el('button', 'small' + (viewState.selectedPeriod === per ? ' mon-btn-active' : ''), per);
       b.type = 'button';
       b.addEventListener('click', function () {
+        if (viewState.selectedPeriod === per) { return; }
         viewState.selectedPeriod = per;
-        draw();
+        onChange();
       });
       periods.appendChild(b);
     });
+    var refreshBtn = el('button', 'small', 'Обновить');
+    refreshBtn.type = 'button';
+    refreshBtn.addEventListener('click', function () { onChange(true); });
+    periods.appendChild(refreshBtn);
+
     var closeBtn = el('button', 'small', 'Закрыть');
     closeBtn.type = 'button';
     closeBtn.addEventListener('click', function () {
       viewState.selectedNodeId = null;
-      draw();
+      onChange();
     });
     periods.appendChild(closeBtn);
     top.appendChild(periods);
@@ -466,20 +508,12 @@ export function renderMonitoring() {
     return panel;
   }
 
-  function renderNodes() {
+  function mountNodesTab() {
     var wrap = el('div', 'mon-nodes-wrap');
+    var chartSlot = el('div', 'mon-chart-slot');
+    wrap.appendChild(chartSlot);
+
     var c = card();
-
-    var providers = [];
-    var provSeen = Object.create(null);
-    nodesData.forEach(function (n) {
-      if (n.provider_name && !provSeen[n.provider_name]) {
-        provSeen[n.provider_name] = 1;
-        providers.push(n.provider_name);
-      }
-    });
-    providers.sort();
-
     var controls = el('div', 'mon-controls');
     var search = el('input', 'mon-search');
     search.type = 'search';
@@ -487,59 +521,44 @@ export function renderMonitoring() {
     search.value = viewState.query;
     search.addEventListener('input', function () {
       viewState.query = search.value;
-      draw();
+      viewState.urlDrivenQuery = false;
+      updateNodesTable();
     });
     controls.appendChild(search);
 
     var provSel = el('select', 'mon-select');
     provSel.setAttribute('aria-label', 'Фильтр по подписке');
-    var optAll = el('option', null, 'Все подписки');
-    optAll.value = '';
-    provSel.appendChild(optAll);
-    providers.forEach(function (p) {
-      var o = el('option', null, p);
-      o.value = p;
-      provSel.appendChild(o);
-    });
-    provSel.value = viewState.provider;
     provSel.addEventListener('change', function () {
       viewState.provider = provSel.value;
-      draw();
+      updateNodesTable();
     });
     controls.appendChild(provSel);
 
     var statusBtns = el('div', 'mon-status-btns');
+    var statusBtnMap = {};
     [['all', 'Все'], ['ok', 'Доступны'], ['fail', 'Сбой'], ['unknown', 'Нет данных']].forEach(function (item) {
-      var b = el('button', 'small' + (viewState.status === item[0] ? ' mon-btn-active' : ''), item[1]);
+      var b = el('button', 'small', item[1]);
       b.type = 'button';
       b.addEventListener('click', function () {
         viewState.status = item[0];
-        draw();
+        updateStatusButtons();
+        updateNodesTable();
       });
+      statusBtnMap[item[0]] = b;
       statusBtns.appendChild(b);
     });
     controls.appendChild(statusBtns);
     c.appendChild(controls);
-
-    var filtered = sortMonitoringNodes(
-      filterMonitoringNodes(nodesData, viewState),
-      viewState.sortKey,
-      viewState.sortDir
-    );
-
-    if (viewState.selectedNodeId !== null) {
-      var sel = nodesData.find(function (n) { return n.series_id === viewState.selectedNodeId; });
-      if (sel) { wrap.appendChild(renderNodeChartPanel(sel)); }
-    }
 
     var scroll = el('div', 'table-scroll');
     scroll.tabIndex = 0;
     var tbl = el('table', 'stability-table mon-nodes-table');
     var thead = el('thead');
     var trH = el('tr');
+    var sortBtns = [];
     [['name', 'Нода'], ['provider', 'Подписка'], ['status', 'Статус'], ['delay', 'Задержка, мс']].forEach(function (col, idx) {
       var th = el('th', idx === 3 ? 'col-num' : null);
-      var btn = el('button', 'sort-btn', col[1] + (viewState.sortKey === col[0] ? (viewState.sortDir === 'asc' ? ' ▲' : ' ▼') : ''));
+      var btn = el('button', 'sort-btn', col[1]);
       btn.type = 'button';
       btn.addEventListener('click', function () {
         if (viewState.sortKey === col[0]) {
@@ -548,8 +567,10 @@ export function renderMonitoring() {
           viewState.sortKey = col[0];
           viewState.sortDir = 'asc';
         }
-        draw();
+        updateSortHeaders();
+        updateNodesTable();
       });
+      sortBtns.push({ key: col[0], label: col[1], btn: btn });
       th.appendChild(btn);
       trH.appendChild(th);
     });
@@ -558,44 +579,124 @@ export function renderMonitoring() {
     tbl.appendChild(thead);
 
     var tbody = el('tbody');
-    if (!filtered.length) {
-      var emptyRow = el('tr');
-      var td = el('td', 'hint', nodesData.length ? 'По текущим фильтрам нод не найдено.' : 'Нод пока нет в реестре мониторинга.');
-      td.colSpan = 5;
-      emptyRow.appendChild(td);
-      tbody.appendChild(emptyRow);
-    } else {
-      filtered.forEach(function (n) {
-        var tr = el('tr');
-        var tdName = el('td', 'node-cell');
-        tdName.appendChild(el('div', 'node-name', n.node_name));
-        if (n.node_type) { tdName.appendChild(el('small', 'node-provider', n.node_type)); }
-        tr.appendChild(tdName);
-        tr.appendChild(el('td', null, n.provider_name || '-'));
-        var grp = nodeStatusGroup(n);
-        var stLbl = grp === 'ok' ? 'Доступна' : (grp === 'fail' ? 'Сбой' : 'Нет данных');
-        var stCls = grp === 'ok' ? 'mon-pill-ok' : (grp === 'fail' ? 'mon-pill-err' : 'mon-pill-muted');
-        var tdSt = el('td');
-        tdSt.appendChild(el('span', 'mon-pill ' + stCls, stLbl));
-        tr.appendChild(tdSt);
-        tr.appendChild(el('td', 'col-num', (typeof n.last_delay_ms === 'number' && n.last_delay_ms > 0) ? String(n.last_delay_ms) : '-'));
-        var tdAct = el('td');
-        var gBtn = el('button', 'small' + (viewState.selectedNodeId === n.series_id ? ' mon-btn-active' : ''), viewState.selectedNodeId === n.series_id ? 'Открыт' : 'График');
-        gBtn.type = 'button';
-        gBtn.addEventListener('click', function () {
-          viewState.selectedNodeId = (viewState.selectedNodeId === n.series_id) ? null : n.series_id;
-          draw();
-        });
-        tdAct.appendChild(gBtn);
-        tr.appendChild(tdAct);
-        tbody.appendChild(tr);
-      });
-    }
     tbl.appendChild(tbody);
     scroll.appendChild(tbl);
     c.appendChild(scroll);
     wrap.appendChild(c);
-    return wrap;
+
+    var state = {
+      wrap: wrap,
+      chartSlot: chartSlot,
+      provSel: provSel,
+      provKey: '',
+      statusBtnMap: statusBtnMap,
+      sortBtns: sortBtns,
+      tbody: tbody,
+      renderedChartKey: ''
+    };
+
+    function updateStatusButtons() {
+      Object.keys(state.statusBtnMap).forEach(function (k) {
+        state.statusBtnMap[k].className = 'small' + (viewState.status === k ? ' mon-btn-active' : '');
+      });
+    }
+
+    function updateSortHeaders() {
+      state.sortBtns.forEach(function (s) {
+        s.btn.textContent = s.label + (viewState.sortKey === s.key ? (viewState.sortDir === 'asc' ? ' ▲' : ' ▼') : '');
+      });
+    }
+
+    function updateProviders() {
+      var providers = [];
+      var provSeen = Object.create(null);
+      nodesData.forEach(function (n) {
+        if (n.provider_name && !provSeen[n.provider_name]) {
+          provSeen[n.provider_name] = 1;
+          providers.push(n.provider_name);
+        }
+      });
+      providers.sort();
+      var key = providers.join('\n');
+      if (key === state.provKey) { return; }
+      state.provKey = key;
+      while (state.provSel.firstChild) { state.provSel.removeChild(state.provSel.firstChild); }
+      var optAll = el('option', null, 'Все подписки');
+      optAll.value = '';
+      state.provSel.appendChild(optAll);
+      providers.forEach(function (p) {
+        var o = el('option', null, p);
+        o.value = p;
+        state.provSel.appendChild(o);
+      });
+      state.provSel.value = viewState.provider;
+    }
+
+    function updateChart(force) {
+      var sel = viewState.selectedNodeId !== null
+        ? nodesData.find(function (n) { return n.series_id === viewState.selectedNodeId; })
+        : null;
+      var nextKey = sel ? (sel.series_id + ':' + viewState.selectedPeriod) : '';
+      if (!force && nextKey === state.renderedChartKey) { return; }
+      state.renderedChartKey = nextKey;
+      replaceChildren(state.chartSlot, sel ? renderNodeChartPanel(sel, function (f) { updateChart(!!f); updateNodesTable(); }) : null);
+    }
+
+    function updateNodesTable() {
+      var filtered = sortMonitoringNodes(
+        filterMonitoringNodes(nodesData, viewState),
+        viewState.sortKey,
+        viewState.sortDir
+      );
+      var frag = document.createDocumentFragment();
+      if (!filtered.length) {
+        var emptyRow = el('tr');
+        var td = el('td', 'hint', nodesData.length ? 'По текущим фильтрам нод не найдено.' : 'Нод пока нет в реестре мониторинга.');
+        td.colSpan = 5;
+        emptyRow.appendChild(td);
+        frag.appendChild(emptyRow);
+      } else {
+        filtered.forEach(function (n) {
+          var tr = el('tr');
+          var tdName = el('td', 'node-cell');
+          tdName.appendChild(el('div', 'node-name', n.node_name));
+          if (n.node_type) { tdName.appendChild(el('small', 'node-provider', n.node_type)); }
+          tr.appendChild(tdName);
+          tr.appendChild(el('td', null, n.provider_name || '-'));
+          var grp = nodeStatusGroup(n);
+          var stLbl = grp === 'ok' ? 'Доступна' : (grp === 'fail' ? 'Сбой' : 'Нет данных');
+          var stCls = grp === 'ok' ? 'mon-pill-ok' : (grp === 'fail' ? 'mon-pill-err' : 'mon-pill-muted');
+          var tdSt = el('td');
+          tdSt.appendChild(el('span', 'mon-pill ' + stCls, stLbl));
+          tr.appendChild(tdSt);
+          tr.appendChild(el('td', 'col-num', (typeof n.last_delay_ms === 'number' && n.last_delay_ms > 0) ? String(n.last_delay_ms) : '-'));
+          var tdAct = el('td');
+          var isSel = viewState.selectedNodeId === n.series_id;
+          var gBtn = el('button', 'small' + (isSel ? ' mon-btn-active' : ''), isSel ? 'Открыт' : 'График');
+          gBtn.type = 'button';
+          gBtn.addEventListener('click', function () {
+            viewState.selectedNodeId = isSel ? null : n.series_id;
+            updateChart(false);
+            updateNodesTable();
+          });
+          tdAct.appendChild(gBtn);
+          tr.appendChild(tdAct);
+          frag.appendChild(tr);
+        });
+      }
+      while (state.tbody.firstChild) { state.tbody.removeChild(state.tbody.firstChild); }
+      state.tbody.appendChild(frag);
+    }
+
+    state.refresh = function () {
+      updateProviders();
+      updateStatusButtons();
+      updateSortHeaders();
+      updateChart(false);
+      updateNodesTable();
+    };
+    state.refresh();
+    return state;
   }
 
   function openSwitchDialog(groupName, currentNow, candidates, canVerifyPrev) {
@@ -659,9 +760,92 @@ export function renderMonitoring() {
     if (typeof dlg.showModal === 'function') { dlg.showModal(); }
   }
 
+  function postServiceTarget(payload, onDone) {
+    if (busyServiceEdit) { return; }
+    busyServiceEdit = true;
+    fetchJson('/api/v1/monitoring/service-targets', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    }).then(function (resp) {
+      busyServiceEdit = false;
+      if (!alive()) { return; }
+      if (resp && resp.groups) { serviceTargetsData = resp.groups; }
+      if (onDone) { onDone(); }
+      syncView(false);
+    })['catch'](function (err) {
+      busyServiceEdit = false;
+      if (alive()) {
+        showError('Не удалось обновить список адресов: ' + (err && err.message ? err.message : err));
+      }
+    });
+  }
+
   function renderServices() {
     var c = card();
+    var modeLabels = {
+      frequent: '1 мин',
+      normal: '5 мин',
+      rare: '15 мин',
+      manual: 'вручную',
+      inherit: '5 мин'
+    };
+
+    // Объединяем живые результаты проверки (servicesData) и настроенные адреса (serviceTargetsData)
+    var stateByGroup = Object.create(null);
+    (servicesData || []).forEach(function (g) { stateByGroup[g.group] = g; });
+    var knownGroups = Object.keys(stateByGroup);
+    Object.keys(serviceTargetsData || {}).forEach(function (g) {
+      if (!stateByGroup[g]) { knownGroups.push(g); }
+    });
+    knownGroups.sort();
+
     c.appendChild(el('h3', null, 'Сервисы по адресам (' + servicesData.length + ')'));
+    c.appendChild(el('p', 'hint', 'Проверяются проксируемые группы (группы на DIRECT пропускаются). Изменения списка применяются воркером в течение минуты.'));
+
+    // Форма добавления адреса в любую группу из config.yaml
+    var addBar = el('form', 'mon-svc-add-bar');
+    var dlId = 'mon-svc-groups-datalist';
+    var dl = el('datalist');
+    dl.id = dlId;
+    knownGroups.forEach(function (g) {
+      var o = el('option');
+      o.value = g;
+      dl.appendChild(o);
+    });
+    addBar.appendChild(dl);
+
+    var grpInput = el('input');
+    grpInput.type = 'text';
+    grpInput.placeholder = 'Группа (например, AI или other)';
+    grpInput.setAttribute('list', dlId);
+    grpInput.setAttribute('aria-label', 'Имя группы сервисов');
+    addBar.appendChild(grpInput);
+
+    var urlInput = el('input');
+    urlInput.type = 'text';
+    urlInput.placeholder = 'Домен или URL (например, facebook.com)';
+    urlInput.setAttribute('aria-label', 'Адрес для проверки');
+    addBar.appendChild(urlInput);
+
+    var addSubmit = el('button', 'submit', 'Добавить адрес');
+    addSubmit.type = 'submit';
+    addBar.appendChild(addSubmit);
+
+    addBar.addEventListener('submit', function (ev) {
+      ev.preventDefault();
+      var g = grpInput.value.trim();
+      var u = urlInput.value.trim();
+      if (!g || !u) {
+        showError('Укажите имя группы и домен/URL для проверки.');
+        return;
+      }
+      svcOpenState[g] = true;
+      postServiceTarget({ action: 'add', group: g, url: u }, function () {
+        urlInput.value = '';
+      });
+    });
+    c.appendChild(addBar);
 
     var activeSwitches = (switchesData || []).filter(function (sw) { return sw.state === 'active' || sw.state === 'conflict'; });
     if (activeSwitches.length) {
@@ -685,45 +869,151 @@ export function renderMonitoring() {
       });
       c.appendChild(swBox);
     }
-    if (!servicesData.length) {
-      c.appendChild(el('p', 'hint', 'Данных активных проверок сервисов пока нет. Для ручной проверки откройте «Ручную диагностику» (/diag).'));
+
+    // Показываем группы, у которых есть результаты проверки или пользовательские адреса
+    var visibleGroups = servicesData.slice();
+    Object.keys(serviceTargetsData || {}).forEach(function (gname) {
+      if (stateByGroup[gname]) { return; }
+      var cfg = serviceTargetsData[gname];
+      var hasCustom = (cfg.targets || []).some(function (t) { return !t.builtin; });
+      if (hasCustom) {
+        visibleGroups.push({
+          group: gname,
+          mode: cfg.mode || 'normal',
+          status: 'unknown',
+          targets: (cfg.targets || []).map(function (t) {
+            return { label: t.label, url: t.url, status: 'unknown', delay_ms: null };
+          })
+        });
+      }
+    });
+    visibleGroups.sort(function (a, b) { return String(a.group).localeCompare(String(b.group)); });
+
+    if (!visibleGroups.length) {
+      c.appendChild(el('p', 'hint', 'Данных активных проверок сервисов пока нет. Включите мониторинг или откройте «Ручную диагностику» (/diag).'));
       return c;
     }
+
     var stMeta = {
       ok: ['Доступна', 'mon-pill-ok'],
       partial: ['Частично доступна', 'mon-pill-warn'],
       partial_unknown: ['Неполные данные', 'mon-pill-warn'],
       fail: ['Недоступна', 'mon-pill-err'],
-      unknown: ['Нет данных', 'mon-pill-muted']
+      unknown: ['Ожидает проверки', 'mon-pill-muted']
     };
     var list = el('div', 'mon-prob-list');
-    servicesData.forEach(function (grp) {
+    visibleGroups.forEach(function (grp) {
+      var cfg = (serviceTargetsData && serviceTargetsData[grp.group]) || null;
+      var effMode = (cfg && cfg.mode) || grp.mode || 'normal';
       var details = el('details', 'mon-svc-group');
-      details.open = grp.status !== 'ok';
+      details.open = (grp.group in svcOpenState) ? svcOpenState[grp.group] : (grp.status !== 'ok');
+      details.addEventListener('toggle', function () {
+        svcOpenState[grp.group] = details.open;
+      });
       var sum = el('summary', 'mon-prob-row');
       var m = stMeta[grp.status] || stMeta.unknown;
       var left = el('div', 'mon-title-row');
       left.appendChild(el('strong', null, grp.group));
       left.appendChild(el('span', 'mon-pill ' + m[1], m[0]));
-      left.appendChild(el('small', 'hint', 'режим: ' + (grp.mode || 'inherit')));
+      left.appendChild(el('small', 'hint', 'интервал: ' + (modeLabels[effMode] || effMode)));
       sum.appendChild(left);
       details.appendChild(sum);
 
+      // Объединяем живые результаты с только что добавленными (ещё не проверенными) адресами
+      var targetMap = Object.create(null);
+      var targetsToShow = [];
       (grp.targets || []).forEach(function (t) {
+        targetMap[t.url] = t;
+        targetsToShow.push(t);
+      });
+      if (cfg && cfg.targets) {
+        cfg.targets.forEach(function (ct) {
+          if (!targetMap[ct.url]) {
+            targetsToShow.push({ label: ct.label, url: ct.url, status: 'unknown', delay_ms: null });
+          }
+        });
+      }
+
+      targetsToShow.forEach(function (t) {
         var row = el('div', 'mon-svc-target');
         var tm = stMeta[t.status] || stMeta.unknown;
-        row.appendChild(el('span', 'node-name', t.label || t.url));
-        row.appendChild(el('span', 'mon-pill ' + tm[1], tm[0]));
-        row.appendChild(el('span', 'hint', (typeof t.delay_ms === 'number' && t.delay_ms > 0) ? (t.delay_ms + ' мс') : '-'));
+        var nameWrap = el('div', 'mon-prob-meta');
+        nameWrap.appendChild(el('span', 'node-name', t.label || t.url));
+        if (t.url && t.url !== t.label) {
+          nameWrap.appendChild(el('small', 'node-provider', t.url));
+        }
+        row.appendChild(nameWrap);
+
+        var right = el('div', 'mon-svc-target-right');
+        right.appendChild(el('span', 'mon-pill ' + tm[1], tm[0]));
+        right.appendChild(el('span', 'hint', (typeof t.delay_ms === 'number' && t.delay_ms > 0) ? (t.delay_ms + ' мс') : '-'));
+        var delBtn = el('button', 'small', 'Удалить');
+        delBtn.type = 'button';
+        delBtn.addEventListener('click', function () {
+          svcOpenState[grp.group] = true;
+          postServiceTarget({ action: 'remove', group: grp.group, url: t.url });
+        });
+        right.appendChild(delBtn);
+        row.appendChild(right);
         details.appendChild(row);
       });
+
+      if (cfg && cfg.disabled && cfg.disabled.length) {
+        var disRow = el('div', 'mon-svc-disabled');
+        disRow.appendChild(el('span', null, 'Скрыты встроенные: ' + cfg.disabled.join(', ')));
+        var resBtn = el('button', 'small', 'Вернуть');
+        resBtn.type = 'button';
+        resBtn.addEventListener('click', function () {
+          svcOpenState[grp.group] = true;
+          postServiceTarget({ action: 'restore_builtin', group: grp.group });
+        });
+        disRow.appendChild(resBtn);
+        details.appendChild(disRow);
+      }
+
+      // Панель редактирования конкретной группы (режим + быстрое добавление URL)
+      var ed = el('form', 'mon-svc-editor');
+      var modeSel = el('select', 'mon-select');
+      modeSel.setAttribute('aria-label', 'Интервал проверки группы ' + grp.group);
+      [['frequent', 'Часто (1 мин)'], ['normal', 'Обычно (5 мин)'], ['rare', 'Редко (15 мин)'], ['manual', 'Вручную']].forEach(function (opt) {
+        var o = el('option', null, opt[1]);
+        o.value = opt[0];
+        modeSel.appendChild(o);
+      });
+      modeSel.value = (effMode in modeLabels && effMode !== 'inherit') ? effMode : 'normal';
+      modeSel.addEventListener('change', function () {
+        svcOpenState[grp.group] = true;
+        postServiceTarget({ action: 'set_mode', group: grp.group, mode: modeSel.value });
+      });
+      ed.appendChild(modeSel);
+
+      var gUrl = el('input');
+      gUrl.type = 'text';
+      gUrl.placeholder = 'Добавить домен или URL в ' + grp.group + '…';
+      ed.appendChild(gUrl);
+
+      var gAddBtn = el('button', 'small', 'Добавить');
+      gAddBtn.type = 'submit';
+      ed.appendChild(gAddBtn);
+
+      ed.addEventListener('submit', function (ev) {
+        ev.preventDefault();
+        var u = gUrl.value.trim();
+        if (!u) { return; }
+        svcOpenState[grp.group] = true;
+        postServiceTarget({ action: 'add', group: grp.group, url: u }, function () {
+          gUrl.value = '';
+        });
+      });
+      details.appendChild(ed);
+
       list.appendChild(details);
     });
     c.appendChild(list);
     return c;
   }
 
-  function renderIncidents() {
+  function mountIncidentsTab() {
     var c = card();
     var controls = el('div', 'mon-controls');
     var search = el('input', 'mon-search');
@@ -732,15 +1022,21 @@ export function renderMonitoring() {
     search.value = viewState.incQuery;
     search.addEventListener('input', function () {
       viewState.incQuery = search.value;
-      draw();
+      updateIncList();
     });
     controls.appendChild(search);
 
     var stBtns = el('div', 'mon-status-btns');
+    var stBtnMap = {};
     [['all', 'Все'], ['active', 'Активные'], ['resolved', 'Закрытые']].forEach(function (item) {
-      var b = el('button', 'small' + (viewState.incStatus === item[0] ? ' mon-btn-active' : ''), item[1]);
+      var b = el('button', 'small', item[1]);
       b.type = 'button';
-      b.addEventListener('click', function () { viewState.incStatus = item[0]; draw(); });
+      b.addEventListener('click', function () {
+        viewState.incStatus = item[0];
+        updateIncButtons();
+        updateIncList();
+      });
+      stBtnMap[item[0]] = b;
       stBtns.appendChild(b);
     });
     controls.appendChild(stBtns);
@@ -753,75 +1049,142 @@ export function renderMonitoring() {
       sevSel.appendChild(o);
     });
     sevSel.value = viewState.incSeverity;
-    sevSel.addEventListener('change', function () { viewState.incSeverity = sevSel.value; draw(); });
+    sevSel.addEventListener('change', function () {
+      viewState.incSeverity = sevSel.value;
+      updateIncList();
+    });
     controls.appendChild(sevSel);
     c.appendChild(controls);
 
-    var filtered = filterIncidents(incidentsData, viewState);
-    if (!filtered.length) {
-      c.appendChild(el('p', 'hint', incidentsData.length ? 'По выбранным фильтрам инцидентов нет.' : 'Подтверждённых инцидентов пока нет.'));
-      return c;
+    var listSlot = el('div', 'mon-inc-slot');
+    c.appendChild(listSlot);
+
+    function updateIncButtons() {
+      Object.keys(stBtnMap).forEach(function (k) {
+        stBtnMap[k].className = 'small' + (viewState.incStatus === k ? ' mon-btn-active' : '');
+      });
     }
 
-    var list = el('div', 'mon-prob-list');
-    filtered.forEach(function (it) {
-      var active = it.resolved_at_s === null || it.resolved_at_s === undefined;
-      var row = el('div', 'mon-prob-row');
-      var info = el('div');
-      var headLine = el('div', 'mon-title-row');
-      headLine.appendChild(el('span', 'mon-pill ' + (active ? 'mon-pill-err' : 'mon-pill-ok'), active ? 'Активен' : 'Восстановлен'));
-      headLine.appendChild(el('span', 'mon-pill ' + (it.severity === 'crit' ? 'mon-pill-err' : 'mon-pill-warn'), it.severity === 'crit' ? 'Критично' : 'Внимание'));
-      headLine.appendChild(el('strong', null, it.summary || it.object_id || it.id));
-      info.appendChild(headLine);
-      var meta = 'Первая ошибка: ' + fmtTs(it.started_at_s) +
-        ' · Подтверждён: ' + fmtTs(it.confirmed_at_s) +
-        (active ? '' : (' · Восстановлен: ' + fmtTs(it.resolved_at_s))) +
-        (it.suppressed_count ? (' · Подавлено дочерних: ' + it.suppressed_count) : '');
-      info.appendChild(el('div', 'hint', meta));
-      row.appendChild(info);
-      list.appendChild(row);
-    });
-    c.appendChild(list);
-    return c;
+    function updateIncList() {
+      var filtered = filterIncidents(incidentsData, viewState);
+      if (!filtered.length) {
+        replaceChildren(listSlot, el('p', 'hint', incidentsData.length ? 'По выбранным фильтрам инцидентов нет.' : 'Подтверждённых инцидентов пока нет.'));
+        return;
+      }
+      var list = el('div', 'mon-prob-list');
+      filtered.forEach(function (it) {
+        var active = it.resolved_at_s === null || it.resolved_at_s === undefined;
+        var row = el('div', 'mon-prob-row');
+        var info = el('div');
+        var headLine = el('div', 'mon-title-row');
+        headLine.appendChild(el('span', 'mon-pill ' + (active ? 'mon-pill-err' : 'mon-pill-ok'), active ? 'Активен' : 'Восстановлен'));
+        headLine.appendChild(el('span', 'mon-pill ' + (it.severity === 'crit' ? 'mon-pill-err' : 'mon-pill-warn'), it.severity === 'crit' ? 'Критично' : 'Внимание'));
+        headLine.appendChild(el('strong', null, it.summary || it.object_id || it.id));
+        info.appendChild(headLine);
+        var meta = 'Первая ошибка: ' + fmtTs(it.started_at_s) +
+          ' · Подтверждён: ' + fmtTs(it.confirmed_at_s) +
+          (active ? '' : (' · Восстановлен: ' + fmtTs(it.resolved_at_s))) +
+          (it.suppressed_count ? (' · Подавлено дочерних: ' + it.suppressed_count) : '');
+        info.appendChild(el('div', 'hint', meta));
+        row.appendChild(info);
+        list.appendChild(row);
+      });
+      replaceChildren(listSlot, list);
+    }
+
+    var state = {
+      card: c,
+      refresh: function () {
+        updateIncButtons();
+        updateIncList();
+      }
+    };
+    state.refresh();
+    return state;
   }
 
-  function renderLogs() {
+  function mountLogsTab() {
     var c = card();
     var top = el('div', 'mon-head-row');
-    top.appendChild(el('h3', null, 'Журнал воркера (' + logsData.length + ')'));
+    var heading = el('h3', null, 'Журнал воркера');
+    top.appendChild(heading);
     var refBtn = el('button', 'small', 'Обновить');
     refBtn.type = 'button';
     refBtn.addEventListener('click', function () { loadAll(); });
     top.appendChild(refBtn);
     c.appendChild(top);
     var pre = el('pre', 'mon-log-box');
-    if (!logsData.length) {
-      pre.textContent = 'Записей журнала пока нет.';
-    } else {
-      pre.textContent = logsData.slice().reverse().map(function (entry) {
-        return '[' + fmtTs(entry.ts) + '] [' + String(entry.level || 'info').toUpperCase() + '] ' + (entry.message || '');
-      }).join('\n');
-    }
     c.appendChild(pre);
-    return c;
+
+    var state = {
+      card: c,
+      refresh: function () {
+        heading.textContent = 'Журнал воркера (' + logsData.length + ')';
+        var prevTop = pre.scrollTop;
+        if (!logsData.length) {
+          pre.textContent = 'Записей журнала пока нет.';
+        } else {
+          pre.textContent = logsData.slice().reverse().map(function (entry) {
+            return '[' + fmtTs(entry.ts) + '] [' + String(entry.level || 'info').toUpperCase() + '] ' + (entry.message || '');
+          }).join('\n');
+        }
+        pre.scrollTop = prevTop;
+      }
+    };
+    state.refresh();
+    return state;
   }
 
-  function draw() {
+  function syncView(tabChanged) {
     if (!alive()) { return; }
-    var activeFocus = document.activeElement && document.activeElement.classList.contains('mon-search');
-    var prevScroll = window.scrollY;
-    while (root.firstChild) { root.removeChild(root.firstChild); }
-    root.appendChild(renderHeader(statusData));
-    if (viewState.tab === 'nodes') { root.appendChild(renderNodes()); }
-    else if (viewState.tab === 'services') { root.appendChild(renderServices()); }
-    else if (viewState.tab === 'incidents') { root.appendChild(renderIncidents()); }
-    else if (viewState.tab === 'logs') { root.appendChild(renderLogs()); }
-    else { root.appendChild(renderOverview(statusData)); }
-    if (activeFocus) {
-      var inp = root.querySelector('.mon-search');
-      if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
+    if (!loaded) {
+      var loadingCard = card();
+      loadingCard.appendChild(el('h2', null, 'Мониторинг'));
+      loadingCard.appendChild(el('p', 'hint', 'Загрузка состояния мониторинга…'));
+      replaceChildren(headSlot, null);
+      replaceChildren(bodySlot, loadingCard);
+      return;
     }
-    if (prevScroll > 0) { window.scrollTo(0, prevScroll); }
+
+    updateHeader();
+
+    if (tabChanged || mountedTab !== viewState.tab) {
+      mountedTab = viewState.tab;
+      nodesView = null;
+      incidentsView = null;
+      logsView = null;
+      if (viewState.tab === 'nodes') {
+        nodesView = mountNodesTab();
+        replaceChildren(bodySlot, nodesView.wrap);
+      } else if (viewState.tab === 'services') {
+        replaceChildren(bodySlot, renderServices());
+      } else if (viewState.tab === 'incidents') {
+        incidentsView = mountIncidentsTab();
+        replaceChildren(bodySlot, incidentsView.card);
+      } else if (viewState.tab === 'logs') {
+        logsView = mountLogsTab();
+        replaceChildren(bodySlot, logsView.card);
+      } else {
+        replaceChildren(bodySlot, renderOverview(statusData));
+      }
+      return;
+    }
+
+    if (viewState.tab === 'nodes' && nodesView) {
+      nodesView.refresh();
+    } else if (viewState.tab === 'incidents' && incidentsView) {
+      incidentsView.refresh();
+    } else if (viewState.tab === 'logs' && logsView) {
+      logsView.refresh();
+    } else if (viewState.tab === 'services') {
+      var ae = document.activeElement;
+      if (ae && bodySlot.contains(ae) && (ae.tagName === 'INPUT' || ae.tagName === 'SELECT')) {
+        return;
+      }
+      replaceChildren(bodySlot, renderServices());
+    } else {
+      replaceChildren(bodySlot, renderOverview(statusData));
+    }
   }
 
   function schedulePoll() {
@@ -831,8 +1194,8 @@ export function renderMonitoring() {
     }, POLL_MS);
   }
 
-  function loadAll() {
-    Promise.all([
+  function fetchLegacyAll() {
+    return Promise.all([
       fetchJson('/api/v1/monitoring/status'),
       fetchJson('/api/v1/monitoring/nodes')['catch'](function () { return { nodes: [] }; }),
       fetchJson('/api/v1/monitoring/services')['catch'](function () { return { groups: [] }; }),
@@ -840,22 +1203,43 @@ export function renderMonitoring() {
       fetchJson('/api/v1/monitoring/incidents')['catch'](function () { return { incidents: [] }; }),
       fetchJson('/api/v1/monitoring/logs')['catch'](function () { return { logs: [] }; })
     ]).then(function (res) {
+      return {
+        status: res[0],
+        nodes: (res[1] && res[1].nodes) || [],
+        services: (res[2] && res[2].groups) || [],
+        switches: (res[3] && res[3].intents) || [],
+        incidents: (res[4] && res[4].incidents) || [],
+        logs: (res[5] && res[5].logs) || []
+      };
+    });
+  }
+
+  function loadAll() {
+    if (loadingNow) { return; }
+    loadingNow = true;
+    fetchJson('/api/v1/monitoring/summary')['catch'](function () {
+      return fetchLegacyAll();
+    }).then(function (data) {
+      loadingNow = false;
       if (!alive()) { return; }
-      statusData = res[0];
-      nodesData = (res[1] && res[1].nodes) || [];
-      servicesData = (res[2] && res[2].groups) || [];
-      switchesData = (res[3] && res[3].intents) || [];
-      incidentsData = (res[4] && res[4].incidents) || [];
-      logsData = (res[5] && res[5].logs) || [];
-      draw();
+      statusData = data && data.status ? data.status : null;
+      nodesData = (data && data.nodes) || [];
+      servicesData = (data && data.services) || [];
+      if (data && data.service_targets) { serviceTargetsData = data.service_targets; }
+      switchesData = (data && data.switches) || [];
+      incidentsData = (data && data.incidents) || [];
+      logsData = (data && data.logs) || [];
+      loaded = true;
+      syncView(false);
       schedulePoll();
     })['catch'](function (err) {
+      loadingNow = false;
       if (!alive()) { return; }
       showError('Не удалось загрузить состояние мониторинга: ' + (err && err.message ? err.message : err));
       schedulePoll();
     });
   }
 
-  draw();
+  syncView(true);
   loadAll();
 }
