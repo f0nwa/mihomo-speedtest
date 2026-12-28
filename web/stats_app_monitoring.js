@@ -509,35 +509,6 @@ export function renderMonitoring() {
     });
     box.appendChild(kpis);
 
-    var probs = nodesData.filter(function (n) { return nodeStatusGroup(n) === 'fail'; });
-    var probCard = card();
-    probCard.appendChild(el('h3', null, 'Текущие проблемы (' + probs.length + ')'));
-    if (!probs.length) {
-      probCard.appendChild(el('p', 'hint', st.state === 'waiting_first_snapshot'
-        ? 'Ожидаем первый снимок от Mihomo.'
-        : 'Проблемных нод по последнему пассивному снимку не обнаружено.'));
-    } else {
-      var ul = el('div', 'mon-prob-list');
-      probs.slice(0, 12).forEach(function (n) {
-        var row = el('div', 'mon-prob-row');
-        var meta = el('div', 'mon-prob-meta');
-        meta.appendChild(el('div', 'node-name', n.node_name));
-        meta.appendChild(el('small', 'node-provider', n.provider_name + (n.node_type ? ' · ' + n.node_type : '')));
-        row.appendChild(meta);
-        var btn = el('button', 'small', 'График');
-        btn.type = 'button';
-        btn.addEventListener('click', function () {
-          viewState.tab = 'nodes';
-          viewState.selectedNodeId = n.series_id;
-          syncView(true);
-        });
-        row.appendChild(btn);
-        ul.appendChild(row);
-      });
-      probCard.appendChild(ul);
-    }
-    box.appendChild(probCard);
-
     if (settingsData) {
       var setCard = card();
       setCard.appendChild(el('h3', null, 'Режим мониторинга и стратегия пула'));
@@ -603,6 +574,35 @@ export function renderMonitoring() {
       setCard.appendChild(grid);
       box.appendChild(setCard);
     }
+
+    var probs = nodesData.filter(function (n) { return nodeStatusGroup(n) === 'fail'; });
+    var probCard = card();
+    probCard.appendChild(el('h3', null, 'Текущие проблемы (' + probs.length + ')'));
+    if (!probs.length) {
+      probCard.appendChild(el('p', 'hint', st.state === 'waiting_first_snapshot'
+        ? 'Ожидаем первый снимок от Mihomo.'
+        : 'Проблемных нод по последнему пассивному снимку не обнаружено.'));
+    } else {
+      var ul = el('div', 'mon-prob-list');
+      probs.slice(0, 12).forEach(function (n) {
+        var row = el('div', 'mon-prob-row');
+        var meta = el('div', 'mon-prob-meta');
+        meta.appendChild(el('div', 'node-name', n.node_name));
+        meta.appendChild(el('small', 'node-provider', n.provider_name + (n.node_type ? ' · ' + n.node_type : '')));
+        row.appendChild(meta);
+        var btn = el('button', 'small', 'График');
+        btn.type = 'button';
+        btn.addEventListener('click', function () {
+          viewState.tab = 'nodes';
+          viewState.selectedNodeId = n.series_id;
+          syncView(true);
+        });
+        row.appendChild(btn);
+        ul.appendChild(row);
+      });
+      probCard.appendChild(ul);
+    }
+    box.appendChild(probCard);
 
     return box;
   }
