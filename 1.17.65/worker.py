@@ -44,11 +44,19 @@ from monitoring.services import (
     ServiceHistoryTracker,
     load_effective_service_plan,
     probe_proxy_delay,
-    resolve_group_leaf,
     resolve_group_interval,
+    resolve_group_route,
+    save_service_routes,
     save_services_snapshot,
 )
 from monitoring.storage import BlockStore, RawPoint
+from monitoring.notifications import (
+    ExternalNotifier,
+    NotificationEvent,
+    NotificationQueue,
+    load_notification_config,
+    save_notification_inbox,
+)
 from monitoring.subscriptions import SubscriptionTracker, save_subscriptions_snapshot
 from monitoring.switcher import SafeSelectorSwitcher, make_mihomo_selector_transport
 
@@ -176,7 +184,7 @@ class MonitoringWorker:
         rss_fn: Callable[[], int] = read_current_rss_kib,
         now_fn: Callable[[], float] = time.time,
         mono_fn: Callable[[], float] = time.monotonic,
-        service_probe_fn: Optional[Callable[[str, str, int], Tuple[bool, Optional[int]]]] = None,
+        service_probe_fn: Optional[Callable[[str, str, int], Tuple[Optional[bool], Optional[int]]]] = None,
     ) -> None:
         self.client = client
         self.config = config
@@ -215,6 +223,10 @@ class MonitoringWorker:
             tmp_dir=config.tmp_dir,
         )
         self.incident_engine = IncidentEngine()
+        self.notif_queue = NotificationQueue(now_fn=now_fn)
+        self._notifier = ExternalNotifier()
+        self._notif_cfg_mtime: float = -1.0
+        self._known_incident_states: Dict[str, Optional[int]] = {}
         self.service_tracker = ServiceHistoryTracker(max_slots=48, allow_direct=False)
         self.sub_tracker = SubscriptionTracker()
         self.coordinator = JobCoordinator(config.tmp_dir)
@@ -534,11 +546,15 @@ class MonitoringWorker:
                     if not nname:
                         continue
                     reg_entry = self._series_by_key.get(f"{prov_name}\x00{nname}") or {}
+                    if pnode.get("id") and pnode["id"] != reg_entry.get("last_node_id"):
+                        reg_entry = {}
+                    # Штатная проверка важнее общего alive, в который попадают и ручные пробы.
+                    alive = reg_entry.get("last_ok")
                     sub_nodes.append({
                         "name": nname,
                         "type": str(pnode.get("type") or ""),
-                        "last_ok": reg_entry.get("last_ok"),
-                        "last_delay_ms": reg_entry.get("last_delay_ms"),
+                        "alive": alive if alive is not None else pnode.get("alive"),
+                        "delay_ms": reg_entry.get("last_delay_ms"),
                     })
                 self.sub_tracker.update_from_snapshot(
                     prov_name,
@@ -566,9 +582,13 @@ class MonitoringWorker:
         except Exception as exc:
             self._log("warn", f"Ошибка проверки таймеров возврата Selector: {exc}")
 
-        # Сохранение подтверждённых инцидентов при изменении
+        # Сохранение подтверждённых инцидентов при изменении и отправка уведомлений
         if self.config.enable_incidents:
             self._persist_incidents_if_changed()
+            try:
+                self._dispatch_incident_notifications()
+            except Exception as exc:
+                self._log("warn", f"Ошибка обработки уведомлений: {exc}")
 
         # Ограничение памяти кэша дедупликации
         if self.collector.seen_count > self.config.max_seen_keys:
@@ -656,6 +676,65 @@ class MonitoringWorker:
             self._last_incidents_sig = sig
         except OSError as exc:
             self._log("error", f"Ошибка сохранения incidents.json: {exc}")
+
+    def _reload_notification_config_if_changed(self) -> None:
+        cfg_path = os.path.join(self.config.data_dir, "notifications_config.json")
+        try:
+            mt = os.path.getmtime(cfg_path) if os.path.isfile(cfg_path) else 0.0
+        except OSError:
+            mt = 0.0
+        if mt == self._notif_cfg_mtime:
+            return
+        self._notif_cfg_mtime = mt
+        qh, tg, wh = load_notification_config(self.config.data_dir)
+        self.notif_queue.quiet_hours = qh
+        self._notifier = ExternalNotifier(telegram=tg, webhook=wh)
+
+    def _dispatch_incident_notifications(self) -> None:
+        self._reload_notification_config_if_changed()
+        changed_inbox = False
+        for inc in self.incident_engine.list_incidents():
+            prev_res = self._known_incident_states.get(inc.incident_id, -1)
+            if prev_res == -1:
+                self._known_incident_states[inc.incident_id] = inc.resolved_at_s
+                if inc.resolved_at_s is None:
+                    ev = NotificationEvent(
+                        event_id=inc.incident_id,
+                        transition="opened",
+                        object_id=inc.object_id,
+                        scope=inc.scope,
+                        severity=inc.severity,
+                        ts_s=inc.confirmed_at_s,
+                        title=inc.summary or inc.object_id,
+                        body="; ".join(inc.evidence),
+                    )
+                    accepted, st = self.notif_queue.enqueue(ev)
+                    if accepted:
+                        changed_inbox = True
+                        if st == "ready":
+                            self._notifier.dispatch(ev)
+            elif prev_res is None and inc.resolved_at_s is not None:
+                self._known_incident_states[inc.incident_id] = inc.resolved_at_s
+                ev = NotificationEvent(
+                    event_id=inc.incident_id,
+                    transition="resolved",
+                    object_id=inc.object_id,
+                    scope=inc.scope,
+                    severity="info",
+                    ts_s=inc.resolved_at_s,
+                    title=f"Восстановлено: {inc.summary or inc.object_id}",
+                    body="; ".join(inc.evidence),
+                )
+                accepted, st = self.notif_queue.enqueue(ev)
+                if accepted:
+                    changed_inbox = True
+                    if st == "ready":
+                        self._notifier.dispatch(ev)
+        if changed_inbox:
+            try:
+                save_notification_inbox(self.config.data_dir, self.notif_queue.unread_inbox())
+            except OSError as exc:
+                self._log("error", f"Ошибка сохранения notifications_inbox.json: {exc}")
 
     def _persist_subscriptions_if_changed(self) -> None:
         summary = self.sub_tracker.compare_subscriptions()
@@ -748,13 +827,22 @@ class MonitoringWorker:
                 return
 
             primary_routes: Dict[str, str] = {}
+            group_routes: Dict[str, Dict[str, str]] = {}
             active_groups: List[str] = []
             ts_int = int(now_s)
 
             for group_name in sorted(plan.keys()):
                 gcfg = plan[group_name]
                 targets = gcfg["targets"]
-                leaf = resolve_group_leaf(proxies_map, group_name)
+                leaf, non_proxy = resolve_group_route(proxies_map, group_name)
+                if leaf:
+                    group_routes[group_name] = {"kind": "proxy", "route": leaf}
+                elif non_proxy in ("REJECT", "REJECT-DROP"):
+                    group_routes[group_name] = {"kind": "reject", "route": non_proxy}
+                elif non_proxy:
+                    group_routes[group_name] = {"kind": "direct", "route": non_proxy}
+                else:
+                    group_routes[group_name] = {"kind": "missing", "route": ""}
                 if not leaf or not targets:
                     self.service_tracker.remove_group(group_name)
                     continue
@@ -771,16 +859,18 @@ class MonitoringWorker:
                 for label, url in targets:
                     if self._stop_event.is_set() or self.coordinator.is_cancelled(acq.lease.job_id):
                         break
-                    ok, delay_ms = self._service_probe_fn(leaf, url, self.config.service_probe_timeout_ms)
+                    # /proxies знает группу, но может не содержать ноду её провайдера.
+                    # В истории по-прежнему разделяем результаты по выбранным нодам.
+                    ok, delay_ms = self._service_probe_fn(group_name, url, self.config.service_probe_timeout_ms)
                     self.service_tracker.record_sample(
                         group_name,
                         url,
                         route=leaf,
                         ts_s=ts_int,
-                        status=("ok" if ok else "fail"),
+                        status="unknown" if ok is None else ("ok" if ok else "fail"),
                         delay_ms=delay_ms,
                     )
-                    if self.config.enable_incidents:
+                    if self.config.enable_incidents and ok is not None:
                         self.incident_engine.observe(
                             object_id=f"service:{group_name}:{label}",
                             kind="service",
@@ -791,6 +881,11 @@ class MonitoringWorker:
                         )
                 self._group_last_check_mono[group_name] = mono_s
 
+            if group_routes:
+                try:
+                    save_service_routes(self.config.tmp_dir, group_routes)
+                except OSError as exc:
+                    self._log("warn", f"Ошибка сохранения service_routes.json: {exc}")
             if active_groups or targets_changed:
                 try:
                     save_services_snapshot(

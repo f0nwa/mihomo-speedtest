@@ -687,35 +687,181 @@ def load_service_checks(tsv_path: str) -> Dict[str, List[Tuple[str, str]]]:
     return out
 
 
+def resolve_group_route(
+    proxies_map: Dict[str, Any],
+    group_name: str,
+    *,
+    max_depth: int = 12,
+) -> Tuple[Optional[str], Optional[str]]:
+    """Разрешает цепочку `now` группы до конечной прокси-ноды или встроенного выхода.
+
+    Возвращает `(leaf, non_proxy)`:
+    - `(leaf, None)` если группа ведёт к прокси-ноде;
+    - `(None, terminal)` если цепочка оканчивается на `DIRECT`/`REJECT`/и т.п.;
+    - `(None, None)` если группа не найдена, пуста или содержит цикл.
+    """
+    if not isinstance(proxies_map, dict) or group_name not in proxies_map:
+        return None, None
+    cur = group_name
+    seen: Set[str] = set()
+    for _ in range(max_depth):
+        if cur in seen:
+            return None, None
+        seen.add(cur)
+        entry = proxies_map.get(cur)
+        if not isinstance(entry, dict):
+            return None, None
+        now = entry.get("now")
+        if not isinstance(now, str) or not now:
+            if cur == group_name:
+                return None, None
+            upper_cur = cur.upper()
+            if upper_cur in _BUILTIN_NON_PROXY:
+                return None, upper_cur
+            return cur, None
+        upper_now = now.upper()
+        if upper_now in _BUILTIN_NON_PROXY:
+            return None, upper_now
+        if now not in proxies_map:
+            return now, None
+        cur = now
+    return None, None
+
+
 def resolve_group_leaf(proxies_map: Dict[str, Any], group_name: str, *, max_depth: int = 12) -> Optional[str]:
     """Разрешает цепочку `now` группы до конечной прокси-ноды.
 
     Возвращает None, если группа не найдена, ведёт в DIRECT/REJECT или содержит цикл.
     """
-    if not isinstance(proxies_map, dict) or group_name not in proxies_map:
-        return None
-    cur = group_name
-    seen: Set[str] = set()
-    for _ in range(max_depth):
-        if cur in seen:
-            return None
-        seen.add(cur)
-        entry = proxies_map.get(cur)
-        if not isinstance(entry, dict):
-            return None
-        now = entry.get("now")
-        if not isinstance(now, str) or not now:
-            if cur == group_name:
-                return None
-            if cur.upper() in _BUILTIN_NON_PROXY:
-                return None
-            return cur
-        if now.upper() in _BUILTIN_NON_PROXY:
-            return None
-        if now not in proxies_map:
-            return now
-        cur = now
-    return None
+    leaf, _ = resolve_group_route(proxies_map, group_name, max_depth=max_depth)
+    return leaf
+
+
+def load_service_icons(
+    tsv_path: Optional[str],
+    config_yaml: Optional[str] = None,
+) -> Dict[str, str]:
+    """Возвращает карту `{group_title: icon_url}` из services.default.tsv и config.yaml.
+
+    Иконки из `proxy-groups:` в `config.yaml` имеют приоритет над встроенными из TSV.
+    """
+    icons: Dict[str, str] = {}
+    if tsv_path and os.path.isfile(tsv_path):
+        id_to_title: Dict[str, str] = {}
+        icon_by_id: Dict[str, str] = {}
+        try:
+            with open(tsv_path, "r", encoding="utf-8", errors="replace") as fh:
+                for raw in fh:
+                    line = raw.strip()
+                    if not line or line.startswith("#"):
+                        continue
+                    parts = line.split("\t")
+                    if parts[0] == "svc" and len(parts) >= 3:
+                        id_to_title[parts[1].strip()] = parts[2].strip()
+                    elif parts[0] == "icon" and len(parts) >= 3:
+                        url = parts[2].strip()
+                        if url.startswith(("http://", "https://")):
+                            icon_by_id[parts[1].strip()] = url
+        except OSError:
+            pass
+        for sid, url in icon_by_id.items():
+            title = id_to_title.get(sid)
+            if title:
+                icons[title] = url
+
+    if config_yaml and os.path.isfile(config_yaml):
+        section = ""
+        current_group = ""
+        try:
+            with open(config_yaml, "r", encoding="utf-8", errors="replace") as fh:
+                for raw in fh:
+                    line = raw.rstrip("\r\n")
+                    stripped = line.strip()
+                    if not stripped or stripped.startswith("#"):
+                        continue
+                    if not line[0].isspace():
+                        section = stripped.split(":", 1)[0].strip()
+                        current_group = ""
+                        continue
+                    if section != "proxy-groups":
+                        continue
+                    if stripped.startswith("- name:") or (stripped.startswith("name:") and not current_group):
+                        val = stripped.split(":", 1)[1].strip()
+                        if " #" in val:
+                            val = val.split(" #", 1)[0].rstrip()
+                        current_group = val.strip("'\"")
+                        continue
+                    if stripped.startswith("- "):
+                        # Другой элемент списка (например, flow-запись или новый блок без name в первой строке)
+                        current_group = ""
+                        if "name:" in stripped and "icon:" in stripped:
+                            inner = stripped[2:].strip().strip("{}")
+                            parts_map: Dict[str, str] = {}
+                            for chunk in inner.split(","):
+                                if ":" in chunk:
+                                    k, v = chunk.split(":", 1)
+                                    parts_map[k.strip()] = v.strip().strip("'\"")
+                            gname = parts_map.get("name", "")
+                            iurl = parts_map.get("icon", "")
+                            if gname and iurl.startswith(("http://", "https://")):
+                                icons[gname] = iurl
+                        continue
+                    if current_group and stripped.startswith("icon:"):
+                        val = stripped.split(":", 1)[1].strip()
+                        if " #" in val:
+                            val = val.split(" #", 1)[0].rstrip()
+                        url = val.strip("'\"")
+                        if url.startswith(("http://", "https://")):
+                            icons[current_group] = url
+        except OSError:
+            pass
+
+    return icons
+
+
+def save_service_routes(runtime_dir: str, routes: Dict[str, Dict[str, str]]) -> str:
+    """Атомарно сохраняет текущие маршруты групп сервисов в runtime_dir (в RAM /tmp)."""
+    os.makedirs(runtime_dir, exist_ok=True)
+    target = os.path.join(runtime_dir, "service_routes.json")
+    fd, tmp_path = tempfile.mkstemp(prefix=".mst-svcr-", suffix=".tmp", dir=runtime_dir)
+    try:
+        payload = json.dumps(routes, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(payload)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, target)
+    finally:
+        if os.path.exists(tmp_path):
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+    return target
+
+
+def load_service_routes(runtime_dir: Optional[str]) -> Dict[str, Dict[str, str]]:
+    """Читает карту маршрутов групп сервисов из runtime_dir/service_routes.json."""
+    if not runtime_dir:
+        return {}
+    path = os.path.join(runtime_dir, "service_routes.json")
+    if not os.path.isfile(path):
+        return {}
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            raw = json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    out: Dict[str, Dict[str, str]] = {}
+    for gname, item in raw.items():
+        if isinstance(gname, str) and isinstance(item, dict):
+            out[gname] = {
+                "kind": str(item.get("kind") or ""),
+                "route": str(item.get("route") or ""),
+            }
+    return out
 
 
 class _UnixHTTPConnection(http.client.HTTPConnection):
@@ -730,25 +876,46 @@ class _UnixHTTPConnection(http.client.HTTPConnection):
         self.sock = sock
 
 
+def provider_by_node(payload: Dict[str, Any]) -> Dict[str, Optional[str]]:
+    """Сопоставляет ноды с провайдерами. При совпадении имён выбирать наугад нельзя."""
+    owners: Dict[str, Optional[str]] = {}
+    providers = payload.get("providers")
+    if not isinstance(providers, dict):
+        return owners
+    for name, provider in providers.items():
+        if not name or not isinstance(provider, dict) or provider.get("vehicleType") == "Compatible":
+            continue
+        for node in provider.get("proxies") or []:
+            key = node.get("name") if isinstance(node, dict) else None
+            if isinstance(key, str) and key:
+                owners[key] = name if key not in owners else None
+    return owners
+
+
 def probe_proxy_delay(
     ctrl_cfg: ControllerConfig,
     proxy_name: str,
     url: str,
     *,
+    provider: Optional[str] = None,
     timeout_ms: int = 4000,
     max_bytes: int = 64 * 1024,
-) -> Tuple[bool, Optional[int]]:
-    """Выполняет активную проверку адреса через локальный /proxies/{name}/delay Mihomo."""
+) -> Tuple[Optional[bool], Optional[int]]:
+    """Проверяет один маршрут. None означает отсутствие результата от контроллера."""
     if not proxy_name or proxy_name.upper() in _BUILTIN_NON_PROXY:
-        return False, None
+        return None, None
     if not ctrl_cfg.unix_socket and ctrl_cfg.host.lower() not in LOOPBACK_HOSTS:
-        return False, None
+        return None, None
 
     t_ms = max(500, min(15000, int(timeout_ms)))
     sock_timeout = (t_ms / 1000.0) + 1.5
     quoted_name = urllib.parse.quote(proxy_name, safe="")
     qs = urllib.parse.urlencode({"url": url, "timeout": str(t_ms)})
-    path = f"/proxies/{quoted_name}/delay?{qs}"
+    if provider:
+        quoted_provider = urllib.parse.quote(provider, safe="")
+        path = f"/providers/proxies/{quoted_provider}/{quoted_name}/healthcheck?{qs}"
+    else:
+        path = f"/proxies/{quoted_name}/delay?{qs}"
 
     headers = {"Accept": "application/json", "Connection": "close"}
     if ctrl_cfg.secret:
@@ -763,15 +930,17 @@ def probe_proxy_delay(
         conn.request("GET", path, headers=headers)
         resp = conn.getresponse()
         raw = resp.read(max_bytes + 1)
-        if resp.status != 200 or len(raw) > max_bytes:
+        if resp.status in (503, 504):
             return False, None
+        if resp.status != 200 or len(raw) > max_bytes:
+            return None, None
         data = json.loads(raw.decode("utf-8"))
         delay = data.get("delay") if isinstance(data, dict) else None
-        if isinstance(delay, (int, float)) and delay > 0:
-            return True, int(delay)
-        return False, None
+        if isinstance(delay, int) and not isinstance(delay, bool) and delay >= 0:
+            return (True, delay) if delay else (False, None)
+        return None, None
     except (OSError, http.client.HTTPException, ValueError):
-        return False, None
+        return None, None
     finally:
         if conn is not None:
             try:
