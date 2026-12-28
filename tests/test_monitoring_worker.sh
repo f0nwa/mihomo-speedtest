@@ -374,6 +374,14 @@ class MonitoringWorkerTests(unittest.TestCase):
         self.assertEqual(groups[0]["targets"][0]["delay_ms"], 120)
         self.assertIn("Node #1", groups[0]["targets"][0]["routes"])
 
+        routes_path = os.path.join(cfg.tmp_dir, "service_routes.json")
+        self.assertTrue(os.path.isfile(routes_path))
+        with open(routes_path, "r", encoding="utf-8") as fh:
+            routes_map = json.load(fh)
+        self.assertEqual(routes_map["AI"]["kind"], "proxy")
+        self.assertEqual(routes_map["Discord"]["kind"], "direct")
+        self.assertEqual(routes_map["Discord"]["route"], "DIRECT")
+
         inc_path = os.path.join(cfg.data_dir, "incidents", "incidents.json")
         self.assertTrue(os.path.isfile(inc_path))
         with open(inc_path, "r", encoding="utf-8") as fh:

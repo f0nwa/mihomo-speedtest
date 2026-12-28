@@ -145,6 +145,59 @@ class ServiceHistoryTests(unittest.TestCase):
             self.assertNotIn("https://archive.org", other_urls)
             self.assertFalse(any("crashlytics" in u for u in other_urls))
 
+    def test_resolve_group_route_icons_and_routes_storage(self):
+        import os
+        import tempfile
+        from monitoring.services import (
+            load_service_icons,
+            load_service_routes,
+            resolve_group_route,
+            save_service_routes,
+        )
+
+        proxies = {
+            "AI": {"now": "Fast"},
+            "Fast": {"now": "DE-01"},
+            "Discord": {"now": "DIRECT"},
+            "Ads": {"now": "REJECT"},
+            "LoopA": {"now": "LoopB"},
+            "LoopB": {"now": "LoopA"},
+        }
+        self.assertEqual(resolve_group_route(proxies, "AI"), ("DE-01", None))
+        self.assertEqual(resolve_group_route(proxies, "Discord"), (None, "DIRECT"))
+        self.assertEqual(resolve_group_route(proxies, "Ads"), (None, "REJECT"))
+        self.assertEqual(resolve_group_route(proxies, "LoopA"), (None, None))
+        self.assertEqual(resolve_group_route(proxies, "Missing"), (None, None))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tsv = os.path.join(tmp, "services.tsv")
+            with open(tsv, "w", encoding="utf-8") as fh:
+                fh.write(
+                    "svc\tai\tAI\tplatforms\n"
+                    "icon\tai\thttps://example.org/ai-default.png\n"
+                    "svc\tdiscord\tDiscord\tsocial\n"
+                    "icon\tdiscord\thttps://example.org/discord.png\n"
+                )
+            cfg = os.path.join(tmp, "config.yaml")
+            with open(cfg, "w", encoding="utf-8") as fh:
+                fh.write(
+                    "proxy-groups:\n"
+                    "  - name: AI\n"
+                    "    icon: https://example.org/ai-custom.png\n"
+                    "  - name: CustomGroup\n"
+                    "    icon: 'https://example.org/custom.svg'\n"
+                )
+            icons = load_service_icons(tsv, cfg)
+            self.assertEqual(icons["AI"], "https://example.org/ai-custom.png")
+            self.assertEqual(icons["Discord"], "https://example.org/discord.png")
+            self.assertEqual(icons["CustomGroup"], "https://example.org/custom.svg")
+
+            save_service_routes(tmp, {"AI": {"kind": "proxy", "route": "DE-01"}, "Discord": {"kind": "direct", "route": "DIRECT"}})
+            loaded = load_service_routes(tmp)
+            self.assertEqual(loaded["AI"]["kind"], "proxy")
+            self.assertEqual(loaded["Discord"]["kind"], "direct")
+            self.assertEqual(loaded["Discord"]["route"], "DIRECT")
+
 
 suite = unittest.defaultTestLoader.loadTestsFromTestCase(ServiceHistoryTests)
 result = unittest.TextTestRunner(verbosity=2).run(suite)

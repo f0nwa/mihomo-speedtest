@@ -1059,6 +1059,7 @@ button.small.mon-btn-active{background:var(--accent);color:var(--accent-ink,#0b1
 .mon-node-link:hover{text-decoration:underline}
 .mon-svc-group{border:1px solid var(--line);border-radius:8px;overflow:hidden}
 .mon-svc-group>summary{list-style:none;cursor:pointer;border:0;border-radius:0}
+.mon-svc-icon{flex:0 0 20px;width:20px;height:20px}
 .mon-svc-target{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:7px 12px;border-top:1px solid var(--line);flex-wrap:wrap}
 .mon-svc-target-right{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .mon-svc-editor{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 12px;border-top:1px solid var(--line);background:var(--bg,#0e151b)}

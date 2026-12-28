@@ -44,8 +44,9 @@ from monitoring.services import (
     ServiceHistoryTracker,
     load_effective_service_plan,
     probe_proxy_delay,
-    resolve_group_leaf,
     resolve_group_interval,
+    resolve_group_route,
+    save_service_routes,
     save_services_snapshot,
 )
 from monitoring.storage import BlockStore, RawPoint
@@ -826,13 +827,22 @@ class MonitoringWorker:
                 return
 
             primary_routes: Dict[str, str] = {}
+            group_routes: Dict[str, Dict[str, str]] = {}
             active_groups: List[str] = []
             ts_int = int(now_s)
 
             for group_name in sorted(plan.keys()):
                 gcfg = plan[group_name]
                 targets = gcfg["targets"]
-                leaf = resolve_group_leaf(proxies_map, group_name)
+                leaf, non_proxy = resolve_group_route(proxies_map, group_name)
+                if leaf:
+                    group_routes[group_name] = {"kind": "proxy", "route": leaf}
+                elif non_proxy in ("REJECT", "REJECT-DROP"):
+                    group_routes[group_name] = {"kind": "reject", "route": non_proxy}
+                elif non_proxy:
+                    group_routes[group_name] = {"kind": "direct", "route": non_proxy}
+                else:
+                    group_routes[group_name] = {"kind": "missing", "route": ""}
                 if not leaf or not targets:
                     self.service_tracker.remove_group(group_name)
                     continue
@@ -871,6 +881,11 @@ class MonitoringWorker:
                         )
                 self._group_last_check_mono[group_name] = mono_s
 
+            if group_routes:
+                try:
+                    save_service_routes(self.config.tmp_dir, group_routes)
+                except OSError as exc:
+                    self._log("warn", f"Ошибка сохранения service_routes.json: {exc}")
             if active_groups or targets_changed:
                 try:
                     save_services_snapshot(

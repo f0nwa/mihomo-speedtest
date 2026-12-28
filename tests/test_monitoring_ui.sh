@@ -33,6 +33,8 @@ grep -q '/api/v1/monitoring/control' "$JS" || fail "нет управления 
 grep -q '/api/v1/monitoring/status' "$ROOT/web/stats_app_stats.js" || fail "в Статистике нет полосы состояния мониторинга"
 grep -q '/monitoring?node=' "$ROOT/web/stats_app_stats.js" || fail "в Статистике нет перехода к ноде в мониторинге"
 grep -q "xk-mode node-tabs" "$JS" || fail "вкладки Мониторинга должны использовать стиль .xk-mode.node-tabs"
+grep -q "mon-svc-icon" "$JS" || fail "в списке сервисов должны отображаться иконки .mon-svc-icon"
+grep -q "DIRECT (не проверяется)" "$JS" || fail "для DIRECT-групп должен быть явный статус"
 ! grep -q "el('button', 'primary'" "$JS" || fail "вместо primary использовать submit"
 ! grep -q "el('button', 'secondary'" "$JS" || fail "вместо secondary использовать theme-btn или small"
 
@@ -61,6 +63,13 @@ eq(M.subscriptionStatus(sub).cls, 'mon-pill-err', 'архив исключён �
 sub.nodes[0].last_ok = true;
 sub.alive_count = 1;
 eq(M.subscriptionStatus(sub).cls, 'mon-pill-ok', 'живая подписка');
+
+// Различение состояний сервисных групп: проксируемые, DIRECT, REJECT и ожидание проверки
+eq(M.resolveServiceGroupStatus({ status: 'ok' }, { route_kind: 'direct' }), 'ok', 'live status wins');
+eq(M.resolveServiceGroupStatus(null, { route_kind: 'direct' }), 'direct', 'direct route');
+eq(M.resolveServiceGroupStatus(null, { route_kind: 'reject' }), 'reject', 'reject route');
+eq(M.resolveServiceGroupStatus(null, { route_kind: 'proxy' }), 'unknown', 'proxy waiting');
+eq(M.resolveServiceGroupStatus(null, null), 'unknown', 'no route info');
 
 // Различение состояний: выключен, ожидание первого снимка, пауза, ошибка, устарело, работает
 eq(M.describeState({ running: false, state: 'stopped' }).code, 'stopped', 'stopped');
