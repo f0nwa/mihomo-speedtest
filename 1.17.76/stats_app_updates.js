@@ -16,41 +16,49 @@ var updatesBadgeOn = false;
 
 export function updatesBadgeVisible() { return updatesBadgeOn; }
 
-function applyUpdatesBadge() {
-  var marks = document.querySelectorAll('[data-badge="updates"]');
-  for (var i = 0; i < marks.length; i++) { marks[i].hidden = !updatesBadgeOn; }
+var badgeTime = 0;
+var badgeRequest = null;
+
+export function resetUpdatesBadge() {
+  badgeRequest = null;
+  badgeTime = 0;
+  updatesBadgeOn = false;
+  applyUpdatesBadge();
 }
 
-export function refreshUpdatesBadge() {
-  // Компоненты (mihomo/zashboard/xkeen) - отдельный запрос: его сбой не
-  // должен скрывать бейдж обновления проекта.
-  var componentsReq = fetchJson('/api/components/status')['catch'](function () { return null; });
-  fetchJson('/api/updates/status').then(function (data) {
-    return componentsReq.then(function (comp) { return [data, comp]; });
-  }).then(function (pair) {
-    var data = pair[0];
-    var lc = data && data.last_check;
-    // 'missing' - тоже "есть что поставить": релиз, добавляющий только
-    // новые файлы (без единого изменённого), иначе не показал бы бейдж/
-    // кнопку "Обновить" вовсе (баг, найденный при редизайне раздела).
-    var available = !!(lc && lc.ok && lc.plan && lc.plan.files &&
+// Плитка может появиться как до, так и после ответа для меню.
+export function applyUpdatesBadge() {
+  var marks = document.querySelectorAll('[data-badge="updates"]');
+  for (var i = 0; i < marks.length; i++) { marks[i].hidden = !updatesBadgeOn; }
+  var tile = document.getElementById('kpiUpdateTile');
+  if (!tile || !badgeTime) { return; }
+  tile.classList.toggle('kpi-danger', updatesBadgeOn);
+  tile.classList.toggle('kpi-ok', !updatesBadgeOn);
+  var value = document.getElementById('kpiUpdateTileValue');
+  if (value) { value.textContent = updatesBadgeOn ? 'ЕСТЬ ОБНОВЛЕНИЕ' : 'АКТУАЛЬНО'; }
+}
+
+export function refreshUpdatesBadge(force) {
+  if (!force && (badgeRequest || Date.now() - badgeTime < 300000)) { return; }
+  // Не сохраняем журналы и планы. Запоздалый ответ после выхода или
+  // ручной проверки не должен заменить более свежий результат.
+  var request = {};
+  badgeRequest = request;
+  Promise.all([
+    fetchJson('/api/updates/status'),
+    fetchJson('/api/components/status')['catch'](function () { return null; })
+  ]).then(function (pair) {
+    if (request !== badgeRequest) { return; }
+    var lc = pair[0] && pair[0].last_check;
+    updatesBadgeOn = !!(lc && lc.ok && lc.plan && lc.plan.files &&
       lc.plan.files.some(function (f) {
         return f.state === 'new' || f.state === 'modified' || f.state === 'changed' || f.state === 'missing';
       })) || componentsAvailable(pair[1]);
-    updatesBadgeOn = available;
+    badgeTime = Date.now();
     applyUpdatesBadge();
-    // KPI-плитка "ОБНОВЛЕНИЕ" на /stats (buildKpiRow) - тот же расчёт
-    // available, что и у бейджа выше, без второго независимого правила
-    // (см. комментарий про 'missing' - тот баг уже случился один раз
-    // из-за двух копий одной и той же проверки).
-    var kpiTile = document.getElementById('kpiUpdateTile');
-    if (kpiTile) {
-      kpiTile.classList.toggle('kpi-danger', available);
-      kpiTile.classList.toggle('kpi-ok', !available);
-      var kpiValue = document.getElementById('kpiUpdateTileValue');
-      if (kpiValue) { kpiValue.textContent = available ? 'ЕСТЬ ОБНОВЛЕНИЕ' : 'АКТУАЛЬНО'; }
-    }
-  })['catch'](function () { /* бейдж/плитка - необязательная подсказка, сетевая ошибка не должна ломать страницу */ });
+  })['catch'](function () { /* Необязательная подсказка. */ }).then(function () {
+    if (request === badgeRequest) { badgeRequest = null; }
+  });
 }
 
 var UPDATE_JOB_POLL_MS = 2000;
@@ -357,7 +365,7 @@ export function renderUpdates() {
     // при актуальной версии и после неудачной проверки кнопки нет вовсе.
     checkBtn.addEventListener('click', function () {
       checkBtn.disabled = true; updateBtn.disabled = true;
-      fetchJson('/api/updates/check', { method: 'POST' }).then(function () { if (alive()) { renderUpdates(); } refreshUpdatesBadge(); })
+      fetchJson('/api/updates/check', { method: 'POST' }).then(function () { if (alive()) { renderUpdates(); } refreshUpdatesBadge(true); })
         ['catch'](function (err) {
           showFormMessage(summary, 'Не удалось проверить: ' + err.message, 'err');
           checkBtn.disabled = false; updateBtn.disabled = false;
@@ -386,7 +394,7 @@ export function renderUpdates() {
     row.appendChild(checkBtn); if (available) { row.appendChild(updateBtn); }
     summary.appendChild(row);
     app.appendChild(summary);
-    app.appendChild(buildComponentsCard(refreshUpdatesBadge));
+    app.appendChild(buildComponentsCard(function () { refreshUpdatesBadge(true); }));
     var configCard = buildConfigSchemaCard(data.config_schema);
     if (configCard) { app.appendChild(configCard); }
     if (settings && settings.values) { app.appendChild(buildUpdateSettingsCard(settings.values)); }

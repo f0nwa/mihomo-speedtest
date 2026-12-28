@@ -18,7 +18,56 @@ export function setUnauthorizedHandler(fn) { onUnauthorized = fn; }
 // "раздел всё ещё тот же" - ответ сервера, пришедший после ухода из
 // раздела, не должен перерисовывать уже открытый другой.
 var viewSeq = 0;
-export function nextView() { viewSeq += 1; }
+export function nextView() {
+  viewSeq += 1;
+  document.querySelector('.nav-shell').classList.remove('refreshing');
+}
+
+// Только снимки для чтения. Замена объекта отсоединяет незавершённые
+// запросы старой сессии или предыдущего состояния после команды.
+export var readings = {};
+var pendingReads = new Map();
+export function invalidateStats() {
+  pendingReads.delete('/api/stats');
+  readings.statsDirty = true;
+}
+
+export function resetReadings() {
+  readings = {};
+  pendingReads.clear();
+}
+
+// Быстрый возврат в раздел использует ещё не завершившееся чтение.
+// После ответа остаётся только снимок, отобранный самим разделом.
+export function fetchReading(url) {
+  if (pendingReads.has(url)) { return pendingReads.get(url); }
+  var request = fetchJson(url, { strictJson: true });
+  pendingReads.set(url, request);
+  function release() {
+    if (pendingReads.get(url) === request) { pendingReads.delete(url); }
+  }
+  request.then(release, release);
+  return request;
+}
+
+export function showRefresh(active) {
+  document.querySelector('.nav-shell').classList.toggle('refreshing', active);
+  var old = app.querySelector('.refresh-warning');
+  if (old) { old.remove(); }
+}
+
+export function warnRefresh(time, retry) {
+  showRefresh(false);
+  var warning = el('div', 'refresh-warning', time
+    ? 'Не удалось обновить данные. Показаны данные на ' + new Date(time).toLocaleTimeString('ru-RU') + '. '
+    : 'Не удалось загрузить данные. ');
+  warning.setAttribute('role', 'alert');
+  var button = el('button', 'small', 'Повторить');
+  button.type = 'button';
+  button.addEventListener('click', retry);
+  warning.appendChild(button);
+  app.insertBefore(warning, app.firstChild);
+}
 export function viewGuard() {
   var seq = viewSeq;
   return function () { return seq === viewSeq; };
@@ -62,10 +111,16 @@ export function fetchJson(url, opts) {
   }
   var requestOpts = {};
   Object.keys(opts).forEach(function (key) { requestOpts[key] = opts[key]; });
+  delete requestOpts.strictJson;
   requestOpts.headers = headers;
   requestOpts.credentials = 'same-origin';
+  var owner = session.auth;
   return fetch(url, requestOpts).then(function (r) {
-    return r.json()['catch'](function () { return {}; }).then(function (data) {
+    return r.json()['catch'](function (err) {
+      if (r.ok && opts.strictJson) { throw err; }
+      return {};
+    }).then(function (data) {
+      if (owner !== session.auth) { throw new Error('Сессия изменилась'); }
       if (!r.ok) {
         var error = new Error(data && data.error ? data.error : ('HTTP ' + r.status));
         error.status = r.status;
@@ -77,6 +132,10 @@ export function fetchJson(url, opts) {
           return new Promise(function () {});
         }
         throw error;
+      }
+      if (method !== 'GET' && method !== 'HEAD') {
+        if (url === '/api/run') { invalidateStats(); }
+        else { resetReadings(); }
       }
       return data;
     });

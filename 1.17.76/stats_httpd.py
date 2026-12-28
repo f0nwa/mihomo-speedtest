@@ -733,6 +733,128 @@ def progress_path():
     return os.environ.get("STATS_PROGRESS") or os.path.join(
         os.environ.get("TMPROOT", "/tmp"), "mihomo-speedtest-progress.json")
 
+
+# ----- локальное чтение статусов без запуска Shell-CGI -----
+_FAST_GROUP_RE = re.compile(r"^[ \t]*path:[ \t]*[^ \t]*/?fast\.yaml[ \t]*$")
+
+
+def _pid_is_alive(pid):
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def _parse_positive_pid(raw):
+    if not raw or not raw.isascii() or not raw.isdigit():
+        return None
+    pid = int(raw)
+    return pid if pid > 0 else None
+
+
+def _lock_pid_alive(lock_dir):
+    text = _read_text(os.path.join(lock_dir, "pid"))
+    if text is None:
+        return False
+    pid = _parse_positive_pid(text.strip())
+    return pid is not None and _pid_is_alive(pid)
+
+
+def _read_json_or_none(path):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def read_run_status():
+    """Читает состояние замера из LOCK/pid и LOCK.start без запуска stats_run.sh."""
+    lock_dir = os.environ.get("LOCK") or os.path.join(
+        os.environ.get("TMPROOT", "/tmp"), "mst.lock"
+    )
+    running = _lock_pid_alive(lock_dir)
+    if not running:
+        try:
+            target = os.readlink(lock_dir + ".start")
+        except OSError:
+            target = ""
+        pid = _parse_positive_pid(target)
+        if pid is not None and _pid_is_alive(pid):
+            running = True
+    return {"running": running, "started": False}
+
+
+def read_components_status():
+    """Читает состояние компонентов и задания без запуска stats_components.sh."""
+    rt = os.environ.get("STATS_UPDATE_RUNTIME_DIR") or "/tmp/mihomo-speedtest-update"
+    lock_dir = os.environ.get("CONFIGEDIT_LOCK") or os.path.join(
+        os.environ.get("TMPROOT", "/tmp"), "mst-configedit.lock"
+    )
+    components = _read_json_or_none(os.path.join(rt, "components.json"))
+    job = _read_json_or_none(os.path.join(rt, "components-job.json"))
+    log = _read_text(os.path.join(rt, "components-job.log"))
+    if isinstance(job, dict) and job.get("state") == "running":
+        if not _lock_pid_alive(lock_dir):
+            job = dict(job)
+            job["state"] = "error"
+            if job.get("error") is None:
+                job["error"] = "задание прервано"
+    return {"components": components, "job": job, "log": log}
+
+
+def read_updates_status():
+    """Читает состояние обновлений и config_schema без запуска stats_update.sh."""
+    rt = os.environ.get("STATS_UPDATE_RUNTIME_DIR") or "/tmp/mihomo-speedtest-update"
+    state_dir = os.environ.get("UPDATE_STATE_DIR") or os.path.join(
+        os.environ.get("DIR", "/opt/etc/mihomo-speedtest"), ".update"
+    )
+    config_path = os.environ.get("CONFIG") or os.path.join(
+        os.environ.get("MIHOMO_DIR", "/opt/etc/mihomo"), "config.yaml"
+    )
+
+    applied = 1
+    applied_raw = _read_text(os.path.join(state_dir, "config-schema-version"))
+    if applied_raw is not None:
+        first = applied_raw.splitlines()[0].strip() if applied_raw.splitlines() else ""
+        if first.isascii() and first.isdigit():
+            applied = int(first)
+
+    available = None
+    manifest_raw = _read_text(os.path.join(state_dir, "installed-manifest.txt"))
+    if manifest_raw is not None:
+        for line in manifest_raw.splitlines():
+            s = line.strip()
+            if s.startswith("CONFIG_SCHEMA_VERSION="):
+                val = s.split("=", 1)[1].strip()
+                if val.isascii() and val.isdigit():
+                    available = int(val)
+                break
+
+    template = False
+    cfg_raw = _read_text(config_path)
+    if cfg_raw is not None:
+        for line in cfg_raw.splitlines():
+            if _FAST_GROUP_RE.match(line):
+                template = True
+                break
+
+    return {
+        "last_check": _read_json_or_none(os.path.join(rt, "last-check.json")),
+        "job": _read_json_or_none(os.path.join(rt, "job.json")),
+        "log": _read_text(os.path.join(rt, "job.log")),
+        "config_schema": {
+            "applied": applied,
+            "available": available,
+            "template": template,
+        },
+    }
+
 # API на скриптах: URL -> (скрипт в каталоге приложения, доп. переменные).
 # MST_CGI_TIMEOUT - таймаут скрипта в секундах (по умолчанию 30).
 API_ROUTES = {
@@ -1758,6 +1880,18 @@ def make_handler(docroot, state_dir=None, runtime_dir=None, app_dir=None):
 
             if rel is not None and rel.startswith("api/v1/monitoring/"):
                 self._handle_monitoring(rel)
+                return
+
+            if rel == "api/run" and self.command in ("GET", "HEAD"):
+                self._send_json(200, read_run_status())
+                return
+
+            if rel == "api/components/status" and self.command in ("GET", "HEAD"):
+                self._send_json(200, read_components_status())
+                return
+
+            if rel == "api/updates/status" and self.command in ("GET", "HEAD"):
+                self._send_json(200, read_updates_status())
                 return
 
             if rel in API_ROUTES:

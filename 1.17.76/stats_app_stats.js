@@ -1,8 +1,8 @@
 // Раздел «Статистика» (/stats): KPI, кнопка запуска, живой прогресс,
 // лента доступности по нодам и таблица доступности нод.
 
-import { app, bytesToMbit, card, clearApp, el, fetchJson, fmtMbit, setLoading, showError, showNotYetMoved, statusLabel, viewGuard } from './app-core.js';
-import { refreshUpdatesBadge } from './app-updates.js';
+import { app, bytesToMbit, card, clearApp, el, fetchJson, fetchReading, fmtMbit, invalidateStats, readings, showRefresh, warnRefresh, setLoading, showError, showNotYetMoved, statusLabel, viewGuard } from './app-core.js';
+import { applyUpdatesBadge } from './app-updates.js';
 import { describeState } from './app-monitoring.js';
 
 // ----- строка состояния прогона с кнопкой "Запустить сейчас" -----
@@ -151,7 +151,9 @@ function renderRunBar(container, onRunning, lastRun, runsCount) {
     m.appendChild(el('b', null, value));
     return m;
   }
-  if (runsCount !== undefined) {
+  var metaLast = metaItem('Последний прогон: ', '');
+  var metaCount = metaItem('Прогонов в истории: ', '');
+  function setMeta(lastRun, runsCount) {
     var lastRunText = 'ещё не было';
     if (lastRun && lastRun.iso) {
       lastRunText = lastRun.iso;
@@ -168,8 +170,13 @@ function renderRunBar(container, onRunning, lastRun, runsCount) {
         lastRunText += ' (' + desc + ')';
       }
     }
-    row.appendChild(metaItem('Последний прогон: ', lastRunText));
-    row.appendChild(metaItem('Прогонов в истории: ', String(runsCount)));
+    metaLast.lastChild.textContent = lastRunText;
+    metaCount.lastChild.textContent = String(runsCount);
+  }
+  if (runsCount !== undefined) {
+    setMeta(lastRun, runsCount);
+    row.appendChild(metaLast);
+    row.appendChild(metaCount);
   }
   var btn = el('button', 'submit', '\u25B6 Запустить сейчас');
   btn.type = 'button';
@@ -206,6 +213,7 @@ function renderRunBar(container, onRunning, lastRun, runsCount) {
   }
 
   runBar = {
+    setMeta: setMeta,
     showDetails: function () { detailsBtn.hidden = false; },
     progress: function (tested, total, measuring) {
       if (!running) { setRunning(true); }
@@ -220,24 +228,27 @@ function renderRunBar(container, onRunning, lastRun, runsCount) {
   };
 
   var alive = viewGuard();
+  var generation = statsGeneration;
 
+  btn.disabled = true;
   fetchJson('/api/run').then(function (d) {
-    if (!alive()) { return; }
+    if (!alive() || generation !== statsGeneration) { return; }
     setRunning(!!d.running);
     if (d.running && onRunning) { onRunning(); }
   })['catch'](function (err) {
-    if (!alive()) { return; }
+    if (!alive() || generation !== statsGeneration) { return; }
     stateText.textContent = 'Не удалось узнать статус: ' + err.message;
+    btn.disabled = false;
   });
 
   btn.addEventListener('click', function () {
     btn.disabled = true;
     fetchJson('/api/run', { method: 'POST' }).then(function (d) {
-      if (!alive()) { return; }
+      if (!alive() || generation !== statsGeneration) { return; }
       setRunning(!!d.running, d.started ? 'Прогон запущен' : (d.running ? 'Прогон уже шёл, новый не запускался' : null));
       if (d.running && onRunning) { onRunning(); }
     })['catch'](function (err) {
-      if (!alive()) { return; }
+      if (!alive() || generation !== statsGeneration) { return; }
       setRunning(false, 'Не удалось запустить: ' + err.message);
     });
   });
@@ -258,9 +269,35 @@ var PROGRESS_POLL_MS = 2000;
 var progressPollTimer = null;
 var progressCardEl = null;
 var seenLiveProgress = false;
+var timelineResize = null;
+var statsGeneration = 0;
+var refreshStats = null;
+
+export function resetStatsFilters() {
+  stabilityQuery = '';
+  nodeSelection = { provider: '', protocol: '' };
+  lastStatsScrollY = 0;
+}
+
+function detachTimeline() {
+  if (timelineResize) { window.removeEventListener('resize', timelineResize); }
+  timelineResize = null;
+}
 
 export function stopProgressPolling() {
-  if (progressPollTimer) { clearInterval(progressPollTimer); progressPollTimer = null; }
+  statsGeneration++;
+  if (refreshStats) {
+    document.removeEventListener('visibilitychange', refreshStats);
+    refreshStats = null;
+  }
+  if (progressPollTimer && readings.stats) { invalidateStats(); }
+  nodeProviders = {};
+  nodeSources = {};
+  detachTimeline();
+  runBar = null;
+  statsSearch = null;
+  selectStatsTab = null;
+  if (progressPollTimer) { clearTimeout(progressPollTimer); progressPollTimer = null; }
   progressCardEl = null;
   seenLiveProgress = false;
 }
@@ -314,8 +351,9 @@ function updateProgressCard(progress) {
 
 function progressPollTick() {
   var alive = viewGuard();
-  fetchJson('/api/progress').then(function (data) {
-    if (!alive()) { return; }
+  var generation = statsGeneration;
+  var progress = fetchJson('/api/progress').then(function (data) {
+    if (!alive() || generation !== statsGeneration) { return; }
     // {} - прогона ещё не было (файла progress.json нет) - трактуем как
     // "прогресса ещё нет", а не как ошибку.
     // До начала нового замера /api/progress может отдавать завершённый
@@ -324,13 +362,18 @@ function progressPollTick() {
     updateProgressCard(seenLiveProgress && data && typeof data.tested === 'number' ? data : null);
   })['catch'](function () { /* временная сетевая заминка - опрос продолжится следующим тиком */ });
 
-  fetchJson('/api/run').then(function (d) {
-    if (!alive()) { return; }
-    if (!d.running) {
-      stopProgressPolling();
+  var state = fetchJson('/api/run').then(function (d) {
+    if (!alive() || generation !== statsGeneration) { return; }
+    if (d.running === false) {
+      invalidateStats();
       renderStats();
     }
   })['catch'](function () { /* см. выше */ });
+  Promise.all([progress, state]).then(function () {
+    if (alive() && generation === statsGeneration) {
+      progressPollTimer = setTimeout(progressPollTick, PROGRESS_POLL_MS);
+    }
+  });
 }
 
 function startProgressPolling(container, insertBefore) {
@@ -343,8 +386,7 @@ function startProgressPolling(container, insertBefore) {
     if (runBar) { runBar.showDetails(); }
   }
   if (progressPollTimer) { return; }
-  progressPollTick();
-  progressPollTimer = setInterval(progressPollTick, PROGRESS_POLL_MS);
+  progressPollTimer = setTimeout(progressPollTick, 0);
 }
 
 // ----- раздел "Статистика" (/api/stats) -----
@@ -556,6 +598,7 @@ function buildUptimeTimeline(nodes, runsSeries, cap) {
     if (!wrap.isConnected) { window.removeEventListener('resize', onResize); return; }
     drawAll();
   };
+  timelineResize = onResize;
   window.addEventListener('resize', onResize);
 
   wrap.updateNodes = function (nextNodes) {
@@ -819,6 +862,19 @@ function buildStabilityTable(rows) {
 
 // Выбор сохраняется при переходе между разделами и после завершения замера.
 var nodeView = 'summary';
+var statsSearch = null;
+var selectStatsTab = null;
+
+// Адрес уже изменён через pushState или popstate. Пока идёт первый
+// запрос, запоминаем последнюю выбранную вкладку для её отрисовки.
+export function switchStatsView(path) {
+  var key = nodeViewFromPath(path);
+  if (!key || statsSearch === null || statsSearch !== location.search) { return false; }
+  nodeView = key;
+  if (selectStatsTab) { selectStatsTab(key); }
+  if (refreshStats) { refreshStats(); }
+  return true;
+}
 
 var NODE_VIEW_PATHS = {
   summary: '/stats',
@@ -886,7 +942,10 @@ function buildNodeTabs(views, onSelect) {
     view.tab = tab;
     tabs.appendChild(tab);
   });
-  select(views.find(function (view) { return view.key === nodeView; }), false);
+  selectStatsTab = function (key) {
+    select(views.find(function (view) { return view.key === key; }), false);
+  };
+  selectStatsTab(nodeView);
   return tabs;
 }
 
@@ -995,45 +1054,110 @@ function buildMonitoringStatusBar(monStatus) {
 export function renderStats() {
   stopProgressPolling();
   var fromPath = typeof location !== 'undefined' ? nodeViewFromPath(location.pathname) : null;
-  if (fromPath) { nodeView = fromPath; }
-  setLoading();
+  if (fromPath) { nodeView = fromPath; statsSearch = location.search; }
   var alive = viewGuard();
-  Promise.all([
-    fetchJson('/api/stats'),
-    fetchJson('/api/node-providers')['catch'](function () { return {}; }),
-    fetchJson('/api/v1/monitoring/status')['catch'](function () { return null; })
-  ]).then(function (responses) {
-    if (!alive()) { return; }
-    var data = responses[0];
-    nodeProviders = responses[1].providers || {};
-    nodeSources = responses[1].sources || {};
-    var monStatus = responses[2];
-    clearApp();
+  var generation = statsGeneration;
+  var cache = readings;
+  var nodeCard, kpi, monitor;
+  var refreshing = false;
 
-    // {} - stats.json ещё нет - трактуем как "прогонов ещё не было", а не
-    // как ошибку.
+  function paint(data, providers, status, redrawNodes) {
     var runsCount = data.runs && typeof data.runs.count === 'number' ? data.runs.count : 0;
-
-    var nodeCard = card('Статистика нод');
-    nodeCard.classList.add('node-stats');
-    renderRunBar(app, function () { startProgressPolling(app, nodeCard); }, data.last_run || null, runsCount);
-    app.appendChild(buildKpiRow(runsCount, data.last_run));
-    if (monStatus) { app.appendChild(buildMonitoringStatusBar(monStatus)); }
-    refreshUpdatesBadge();
-    app.appendChild(nodeCard);
-    renderNodeStats(nodeCard, data);
-    if (lastStatsScrollY > 0) {
-      var targetY = lastStatsScrollY;
+    var lastRun = data.last_run || null;
+    var first = !nodeCard;
+    if (first) {
+      clearApp();
+      renderRunBar(app, function () { startProgressPolling(app, nodeCard); }, lastRun, runsCount);
+      nodeCard = card('Статистика нод');
+      nodeCard.classList.add('node-stats');
+      app.appendChild(nodeCard);
+    } else {
+      runBar.setMeta(lastRun, runsCount);
+    }
+    if (first || redrawNodes) {
+      if (kpi) { kpi.remove(); }
+      kpi = buildKpiRow(runsCount, lastRun);
+      app.insertBefore(kpi, monitor || nodeCard);
+      applyUpdatesBadge();
+      nodeProviders = providers.providers || {};
+      nodeSources = providers.sources || {};
+      var input = nodeCard.querySelector('.stability-search input');
+      var focused = input && input === document.activeElement;
+      var start = focused && input.selectionStart, end = focused && input.selectionEnd;
+      var scroll = nodeCard.querySelector('.table-scroll');
+      var left = scroll && scroll.scrollLeft;
+      if (!first) {
+        detachTimeline();
+        selectStatsTab = null;
+        nodeCard.replaceChildren(el('h2', null, 'Статистика нод'));
+      }
+      renderNodeStats(nodeCard, data);
+      input = nodeCard.querySelector('.stability-search input');
+      if (focused && input) { input.focus({ preventScroll: true }); input.setSelectionRange(start, end); }
+      scroll = nodeCard.querySelector('.table-scroll');
+      if (left && scroll) { scroll.scrollLeft = left; }
+    }
+    if (status) {
+      if (monitor) { monitor.remove(); }
+      monitor = buildMonitoringStatusBar(status);
+      app.insertBefore(monitor, nodeCard);
+    }
+    if (first && lastStatsScrollY > 0) {
+      window.scrollTo(0, lastStatsScrollY);
       lastStatsScrollY = 0;
-      window.scrollTo(0, targetY);
     }
-  })['catch'](function (err) {
-    if (!alive()) { return; }
-    if (err.message === 'not_implemented') {
-      showNotYetMoved('Раздел статистики ещё переезжает на новый интерфейс.');
-      renderRunBar(app, function () { startProgressPolling(app, null); });
-      return;
-    }
-    showError('Не удалось загрузить статистику: ', err);
-  });
+  }
+
+  function refresh() {
+    if (refreshing || !alive() || generation !== statsGeneration) { return; }
+    var now = Date.now();
+    var statsDue = cache.statsDirty || !cache.stats || now - cache.statsTime >= 60000;
+    var providersDue = !cache.providers || now - cache.providersTime >= 300000;
+    var statusDue = !cache.status || now - cache.statusTime >= 15000;
+    if (!statsDue && !providersDue && !statusDue) { return; }
+    refreshing = true;
+    if (cache.stats) { showRefresh(true); }
+    Promise.all([
+      statsDue ? fetchReading('/api/stats') : cache.stats,
+      providersDue ? fetchReading('/api/node-providers')['catch'](function () { return null; }) : cache.providers,
+      statusDue ? fetchReading('/api/v1/monitoring/status')['catch'](function () { return null; }) : cache.status
+    ]).then(function (responses) {
+      refreshing = false;
+      if (!alive() || generation !== statsGeneration) { return; }
+      if (cache !== readings) { renderStats(); return; }
+      showRefresh(false);
+      var data = responses[0], providers = responses[1], status = responses[2];
+      if (!data || typeof data !== 'object' || Array.isArray(data)) { throw new Error('Некорректная статистика'); }
+      var updated = Date.now();
+      paint(data, providers || cache.providers || {}, status || cache.status, statsDue || providersDue);
+      if (statsDue) { cache.stats = data; cache.statsTime = updated; cache.statsDirty = false; }
+      if (providersDue && providers) {
+        cache.providers = { providers: providers.providers, sources: providers.sources };
+        cache.providersTime = updated;
+      }
+      if (statusDue && status) { cache.status = status; cache.statusTime = updated; }
+      if (providersDue && !providers && cache.providers) { warnRefresh(cache.providersTime, refresh); }
+      else if (statusDue && !status && cache.status) { warnRefresh(cache.statusTime, refresh); }
+    })['catch'](function (err) {
+      refreshing = false;
+      if (!alive() || generation !== statsGeneration) { return; }
+      if (cache.stats) { warnRefresh(cache.statsTime, refresh); return; }
+      statsSearch = null;
+      if (err.message === 'not_implemented') {
+        showNotYetMoved('Раздел статистики ещё переезжает на новый интерфейс.');
+        renderRunBar(app, function () { startProgressPolling(app, null); });
+        return;
+      }
+      showError('Не удалось загрузить статистику: ', err);
+    });
+  }
+
+  refreshStats = function () {
+    if (!document.hidden && cache.stats && !progressPollTimer &&
+        (cache.statsDirty || Date.now() - cache.statsTime >= 60000)) { refresh(); }
+  };
+  document.addEventListener('visibilitychange', refreshStats);
+  if (cache.stats) { paint(cache.stats, cache.providers || {}, cache.status, true); }
+  else { setLoading(); }
+  refresh();
 }
