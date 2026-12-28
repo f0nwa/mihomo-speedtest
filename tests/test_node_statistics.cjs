@@ -135,3 +135,21 @@ assert.equal(f.alive.attrs['aria-pressed'], 'true');
 assert.equal(selection.length, 4);
 assert.ok(f.reset.hidden);
 console.log('test_node_statistics: OK (статусы, счётчики, раскрытие и сброс)');
+
+// Переход по внешнему адресу выбирает ту же панель без клика и смены URL.
+c.location = {pathname:'/stats', search:''};
+c.history = {replaceState() { assert.fail('повторная запись URL'); }};
+assert.equal(c.switchStatsView('/stats/nodes'), false);
+c.statsSearch = '';
+views = mount();
+assert.equal(c.switchStatsView('/stats/nodes'), true);
+check(views, 'nodes');
+assert.equal(c.switchStatsView('/stats/availability'), true);
+check(views, 'uptime');
+assert.equal(c.switchStatsView('/monitoring'), false);
+c.location.search = '?node=other';
+assert.equal(c.switchStatsView('/stats'), false);
+c.location.search = '';
+c.stopProgressPolling();
+assert.equal(c.switchStatsView('/stats'), false);
+console.log('test_node_statistics: OK (переходы без повторного открытия)');

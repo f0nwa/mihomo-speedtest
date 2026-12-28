@@ -8,9 +8,9 @@
 // configDirty()/leaveConfig() (app-config.js) и экспортируемые функции.
 
 import { app, card, clearApp, el, fetchJson, logoutBtn, mainNav, nextView, session, setLoading, setUnauthorizedHandler, showError, showFormMessage } from './app-core.js';
-import { renderStats, stopProgressPolling } from './app-stats.js';
+import { renderStats, stopProgressPolling, switchStatsView } from './app-stats.js';
 import { renderSettings, renderSettingsAccess, renderSettingsMonitoring, renderSettingsNotifications } from './app-settings.js';
-import { refreshUpdatesBadge, renderUpdates, stopUpdateJobPolling, updatesBadgeVisible } from './app-updates.js';
+import { refreshUpdatesBadge, resetUpdatesBadge, renderUpdates, stopUpdateJobPolling, updatesBadgeVisible } from './app-updates.js';
 import { renderLog, renderMonitoringLog, stopLogPolling } from './app-log.js';
 import { configDirty, leaveConfig, renderConfig } from './app-config.js';
 import { renderXkeen, stopXkeenPolling, xkeenDirty } from './app-xkeen.js';
@@ -214,6 +214,7 @@ function stopAllViews() {
 }
 
 function render(path) {
+  if (switchStatsView(path)) { return; }
   nextView();
   stopAllViews();
   if (path === '/updates') { renderUpdates(); }
@@ -289,7 +290,7 @@ function setAuthenticatedUi(authenticated) {
   // auth-mode (экран входа без шапки) включает только renderAuthForm().
   document.body.classList.remove('auth-mode');
   mainNav.hidden = !authenticated;
-  if (!authenticated) { setSubNavHidden(true); }
+  if (!authenticated) { resetUpdatesBadge(); setSubNavHidden(true); }
   logoutBtn.hidden = !authenticated;
   if (authenticated) { startSystemFooterPolling(); } else { stopSystemFooterPolling(); }
 }
