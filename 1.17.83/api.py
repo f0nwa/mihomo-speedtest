@@ -510,7 +510,7 @@ def read_service_targets(
         load_service_routes,
     )
 
-    plan = load_effective_service_plan(services_tsv, data_dir)
+    plan = load_effective_service_plan(services_tsv, data_dir, config_yaml=config_yaml)
     icons = load_service_icons(services_tsv, config_yaml)
     routes = load_service_routes(runtime_dir)
     out_groups: Dict[str, Dict[str, Any]] = {}
@@ -522,6 +522,7 @@ def read_service_targets(
             "icon": icons.get(gname, ""),
             "route_kind": rinfo.get("kind", ""),
             "route": rinfo.get("route", ""),
+            "route_chain": list(rinfo.get("chain") or []),
             "targets": [
                 {"label": lbl, "url": url, "builtin": url in bset}
                 for lbl, url in gcfg["targets"]
@@ -680,7 +681,7 @@ def find_group_alternatives(
         max_cands = int(prof_spec.candidates_per_outage)
     max_cands = max(1, min(15, max_cands))
 
-    plan = load_effective_service_plan(services_tsv, data_dir)
+    plan = load_effective_service_plan(services_tsv, data_dir, config_yaml=config_yaml)
     gcfg = plan.get(group_name) or {}
     targets = gcfg.get("targets") or []
     urls = [u for _, u in targets]

@@ -12,6 +12,7 @@
 from collections import deque
 from dataclasses import dataclass
 import fcntl
+import gc
 import json
 import os
 import resource
@@ -45,7 +46,7 @@ from monitoring.services import (
     load_effective_service_plan,
     probe_proxy_delay,
     resolve_group_interval,
-    resolve_group_route,
+    resolve_group_route_chain,
     save_service_routes,
     save_services_snapshot,
 )
@@ -266,6 +267,9 @@ class MonitoringWorker:
         self._pending_queue_size: int = 0
         self._memory_guard_active: bool = False
         self._memory_throttled_count: int = 0
+        self._memory_consecutive_skips = 0
+        self._memory_restarts = 0
+        self._next_memory_restart = 0.0
         self._logs: Deque[Dict[str, object]] = deque(maxlen=config.log_maxlen)
 
     def _log(self, level: str, message: str) -> None:
@@ -291,7 +295,7 @@ class MonitoringWorker:
         except (OSError, ValueError, TypeError):
             self._log("warn", "Не удалось прочитать series_registry.json, начат заново")
 
-    def _save_registry(self) -> None:
+    def _save_registry(self) -> bool:
         try:
             _atomic_write_json(
                 self.registry_path,
@@ -303,6 +307,8 @@ class MonitoringWorker:
             )
         except OSError as exc:
             self._log("error", f"Ошибка сохранения series_registry.json: {exc}")
+            return False
+        return True
 
     def _get_or_create_series(
         self,
@@ -365,15 +371,20 @@ class MonitoringWorker:
         if rss_kib > self.config.max_rss_kib:
             self._memory_guard_active = True
             self._memory_throttled_count += 1
-            self.collector.prune_seen(max(1000, self.config.max_seen_keys // 2))
-            self.raw_store.flush()
+            self._memory_consecutive_skips += 1
+            self.collector.prune_seen(min(1000, self.config.max_seen_keys))
+            result = self.raw_store.flush()
+            gc.collect()
+            if not result.ok:
+                self._log("error", f"Буфер не сохранён, перезапуск отложен: {result.error}")
             self._log(
                 "warn",
                 f"Превышен лимит памяти RSS ({rss_kib} > {self.config.max_rss_kib} КиБ), "
-                "буфер сброшен, цикл пропущен",
+                f"пропущено опросов подряд: {self._memory_consecutive_skips}",
             )
             return True
         self._memory_guard_active = False
+        self._memory_consecutive_skips = 0
         if self.collector.seen_count > self.config.max_seen_keys:
             self.collector.prune_seen(self.config.max_seen_keys)
         return False
@@ -784,7 +795,9 @@ class MonitoringWorker:
             cur_mtime = 0.0
         targets_changed = cur_mtime != self._service_targets_mtime
 
-        plan = load_effective_service_plan(tsv_path, self.config.data_dir)
+        mihomo_dir = os.environ.get("MIHOMO_DIR", "/opt/etc/mihomo")
+        config_yaml = os.environ.get("CONFIG", os.path.join(mihomo_dir, "config.yaml"))
+        plan = load_effective_service_plan(tsv_path, self.config.data_dir, config_yaml=config_yaml)
         if not plan:
             self._service_targets_mtime = cur_mtime
             self._last_service_check_mono = mono_s
@@ -827,22 +840,22 @@ class MonitoringWorker:
                 return
 
             primary_routes: Dict[str, str] = {}
-            group_routes: Dict[str, Dict[str, str]] = {}
+            group_routes: Dict[str, Dict[str, Any]] = {}
             active_groups: List[str] = []
             ts_int = int(now_s)
 
             for group_name in sorted(plan.keys()):
                 gcfg = plan[group_name]
                 targets = gcfg["targets"]
-                leaf, non_proxy = resolve_group_route(proxies_map, group_name)
+                leaf, non_proxy, chain = resolve_group_route_chain(proxies_map, group_name)
                 if leaf:
-                    group_routes[group_name] = {"kind": "proxy", "route": leaf}
+                    group_routes[group_name] = {"kind": "proxy", "route": leaf, "chain": chain}
                 elif non_proxy in ("REJECT", "REJECT-DROP"):
-                    group_routes[group_name] = {"kind": "reject", "route": non_proxy}
+                    group_routes[group_name] = {"kind": "reject", "route": non_proxy, "chain": chain}
                 elif non_proxy:
-                    group_routes[group_name] = {"kind": "direct", "route": non_proxy}
+                    group_routes[group_name] = {"kind": "direct", "route": non_proxy, "chain": chain}
                 else:
-                    group_routes[group_name] = {"kind": "missing", "route": ""}
+                    group_routes[group_name] = {"kind": "missing", "route": "", "chain": []}
                 if not leaf or not targets:
                     self.service_tracker.remove_group(group_name)
                     continue
@@ -899,7 +912,27 @@ class MonitoringWorker:
         finally:
             self.coordinator.release(acq.lease.job_id)
 
-    def run_loop(self, *, max_ticks: Optional[int] = None) -> None:
+    def _recover_memory(self, restart: Callable[[], None]) -> None:
+        # Даже при слишком низком лимите не повторяем перезапуск до успешного опроса.
+        if (self._paused or self._stop_event.is_set() or self._memory_consecutive_skips < 2
+                or self._mono() < self._next_memory_restart
+                or (self._memory_restarts and self._last_success_ts is None)
+                or self.raw_store.status()["buffer_points"]
+                or self._rss_fn() <= self.config.max_rss_kib):
+            return
+        self._next_memory_restart = self._mono() + 900
+        if not self._save_registry():
+            return
+        self._log("warn", "Память не освободилась, перезапускаю воркер мониторинга")
+        self._write_heartbeat()
+        if not self._stop_event.is_set():
+            try:
+                restart()
+            except OSError as exc:
+                self._log("error", f"Не удалось перезапустить воркер: {exc}")
+
+    def run_loop(self, *, max_ticks: Optional[int] = None,
+                 restart_fn: Optional[Callable[[], None]] = None) -> None:
         """Запускает основной цикл воркера под блокировкой одного экземпляра."""
         self.lock.acquire()
         self._log("info", "Воркер мониторинга запущен")
@@ -920,6 +953,8 @@ class MonitoringWorker:
                 finally:
                     self._pending_queue_size = 0
 
+                if restart_fn is not None and self._memory_guard_active:
+                    self._recover_memory(restart_fn)
                 ticks += 1
                 if max_ticks is not None and ticks >= max_ticks:
                     break
@@ -964,6 +999,8 @@ class MonitoringWorker:
             "profile": self._active_profile,
             "memory_guard_active": self._memory_guard_active,
             "memory_throttled_count": self._memory_throttled_count,
+            "memory_consecutive_skips": self._memory_consecutive_skips,
+            "memory_restarts": self._memory_restarts,
             "storage": self.raw_store.status(),
         }
 
@@ -1054,8 +1091,19 @@ def main() -> int:
     )
     worker = MonitoringWorker(client, wcfg)
     install_signal_handlers(worker)
+    # exec сохраняет PID init-скрипта. Новый интерпретатор заново берёт flock.
+    marker = os.environ.pop("MST_MONITOR_RESTARTS", "")
+    if marker.isdigit() and len(marker) <= 9:
+        worker._memory_restarts = int(marker)
+        worker._next_memory_restart = time.monotonic() + 900
+        worker._log("warn", "Воркер автоматически перезапущен из-за превышения лимита памяти")
+
+    def restart_worker() -> None:
+        env = dict(os.environ, MST_MONITOR_RESTARTS=str(worker._memory_restarts + 1))
+        os.execve(sys.executable, [sys.executable, "-B", os.path.abspath(__file__)], env)
+
     try:
-        worker.run_loop()
+        worker.run_loop(restart_fn=restart_worker)
     except AlreadyRunningError as exc:
         sys.stderr.write(f"{exc}\n")
         return 1
