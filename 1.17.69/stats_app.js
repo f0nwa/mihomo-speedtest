@@ -9,34 +9,110 @@
 
 import { app, card, clearApp, el, fetchJson, logoutBtn, mainNav, nextView, session, setLoading, setUnauthorizedHandler, showError, showFormMessage } from './app-core.js';
 import { renderStats, stopProgressPolling } from './app-stats.js';
-import { renderSettings } from './app-settings.js';
-import { refreshUpdatesBadge, renderUpdates, stopUpdateJobPolling } from './app-updates.js';
-import { renderLog, stopLogPolling } from './app-log.js';
+import { renderSettings, renderSettingsAccess, renderSettingsMonitoring, renderSettingsNotifications } from './app-settings.js';
+import { refreshUpdatesBadge, renderUpdates, stopUpdateJobPolling, updatesBadgeVisible } from './app-updates.js';
+import { renderLog, renderMonitoringLog, stopLogPolling } from './app-log.js';
 import { configDirty, leaveConfig, renderConfig } from './app-config.js';
 import { renderXkeen, stopXkeenPolling, xkeenDirty } from './app-xkeen.js';
 import { filesDirty, renderFiles, stopFiles } from './app-files.js';
 import { renderDiag, stopDiagPolling } from './app-diag.js';
 import { renderMonitoring, stopMonitoringPolling } from './app-monitoring.js';
 
-var ROUTE_TITLES = {
-  '/': 'Статистика',
-  '/stats': 'Статистика',
-  '/monitoring': 'Мониторинг',
-  '/diag': 'Диагностика',
-  '/settings': 'Настройки',
-  '/config': 'Конфиг',
-  '/xkeen': 'XKeen',
-  '/files': 'Файлы',
-  '/log': 'Журнал',
-  '/updates': 'Обновления'
+// Меню в два уровня по образцу Oh My Boot (internal/control/nav.go): разделы в
+// шапке (#mainNav, ссылки с data-section в stats_index.html), у раздела с
+// несколькими страницами под шапкой появляется строка #subNav. Ссылка
+// раздела ведёт на его первую страницу. Настройки и служебное собраны
+// в последнем разделе «Система» (docs/plans/13-разделы-панели.md).
+export var NAV_LAYOUT = [
+  { id: 'stats', title: 'Статистика', pages: [
+    { path: '/stats', label: 'Статистика', also: ['/'] }
+  ] },
+  { id: 'monitoring', title: 'Мониторинг', pages: [
+    { path: '/monitoring', label: 'Наблюдение', title: 'Мониторинг' },
+    { path: '/monitoring/diag', label: 'Диагностика' }
+  ] },
+  { id: 'config', title: 'Конфиг', pages: [
+    { path: '/config', label: 'Конфиг' },
+    { path: '/files', label: 'Файлы' }
+  ] },
+  { id: 'xkeen', title: 'XKeen', pages: [
+    { path: '/xkeen', label: 'XKeen' }
+  ] },
+  { id: 'log', title: 'Журнал', pages: [
+    { path: '/log', label: 'Замеры', title: 'Журнал замеров' },
+    { path: '/log/monitoring', label: 'Мониторинг', title: 'Журнал мониторинга' }
+  ] },
+  { id: 'system', title: 'Система', pages: [
+    { path: '/settings', label: 'Быстрый пул' },
+    { path: '/settings/monitoring', label: 'Мониторинг' },
+    { path: '/settings/notifications', label: 'Уведомления' },
+    { path: '/updates', label: 'Обновления', badge: 'updates' },
+    { path: '/settings/access', label: 'Доступ' }
+  ] }
+];
+
+// Старые адреса (закладки, ссылки из уведомлений) открывают новые страницы.
+export var PATH_ALIASES = {
+  '/diag': '/monitoring/diag'
 };
 
+export function canonicalPath(path) {
+  var p = String(path || '/');
+  if (p.length > 1 && p.charAt(p.length - 1) === '/') { p = p.slice(0, -1); }
+  return PATH_ALIASES[p] || p;
+}
+
+// Раздел и страница для адреса. Неизвестный адрес показывает статистику,
+// как и раньше (render() уходит в renderStats()).
+export function findNavPage(path) {
+  var p = canonicalPath(path);
+  for (var i = 0; i < NAV_LAYOUT.length; i++) {
+    var pages = NAV_LAYOUT[i].pages;
+    for (var j = 0; j < pages.length; j++) {
+      if (pages[j].path === p || (pages[j].also && pages[j].also.indexOf(p) >= 0)) {
+        return { section: NAV_LAYOUT[i], page: pages[j] };
+      }
+    }
+  }
+  return { section: NAV_LAYOUT[0], page: NAV_LAYOUT[0].pages[0] };
+}
+
+var subNav = document.getElementById('subNav');
+
+function renderSubNav(section, page) {
+  if (!subNav) { return null; }
+  while (subNav.firstChild) { subNav.removeChild(subNav.firstChild); }
+  if (section.pages.length < 2) {
+    subNav.hidden = true;
+    return null;
+  }
+  var active = null;
+  section.pages.forEach(function (pg) {
+    var a = el('a', null, pg.label);
+    a.href = pg.path;
+    a.setAttribute('data-link', '');
+    if (pg === page) {
+      a.setAttribute('aria-current', 'page');
+      active = a;
+    }
+    if (pg.badge === 'updates') {
+      var dot = el('span', 'nav-badge');
+      dot.setAttribute('data-badge', 'updates');
+      dot.hidden = !updatesBadgeVisible();
+      a.appendChild(dot);
+    }
+    subNav.appendChild(a);
+  });
+  subNav.hidden = mainNav.hidden;
+  return active;
+}
+
 function updateActiveNav(path) {
-  var links = document.querySelectorAll('nav a[data-link]');
+  var found = findNavPage(path);
+  var links = mainNav.querySelectorAll('a[data-section]');
   var activeLink = null;
   for (var i = 0; i < links.length; i++) {
-    var href = links[i].getAttribute('href');
-    var isActive = href === path || (path === '/' && href === '/stats');
+    var isActive = links[i].getAttribute('data-section') === found.section.id;
     links[i].classList.toggle('active', isActive);
     if (isActive) {
       links[i].setAttribute('aria-current', 'page');
@@ -45,26 +121,42 @@ function updateActiveNav(path) {
       links[i].removeAttribute('aria-current');
     }
   }
-  var title = ROUTE_TITLES[path] || 'Статистика';
-  document.title = title + ' · Mihomo-Speedtest';
-  revealNavLink(activeLink);
+  var activeSub = renderSubNav(found.section, found.page);
+  document.title = (found.page.title || found.page.label) + ' · Mihomo-Speedtest';
+  revealNavLink(mainNav, activeLink);
+  revealNavLink(subNav, activeSub);
 }
 
-function revealNavLink(link) {
-  if (!link || mainNav.scrollWidth <= mainNav.clientWidth) { return; }
-  var box = mainNav.getBoundingClientRect();
+function revealNavLink(bar, link) {
+  if (!bar || !link || bar.scrollWidth <= bar.clientWidth) { return; }
+  var box = bar.getBoundingClientRect();
   var item = link.getBoundingClientRect();
-  if (item.left < box.left) { mainNav.scrollLeft += item.left - box.left - 12; }
-  else if (item.right > box.right) { mainNav.scrollLeft += item.right - box.right + 12; }
+  if (item.left < box.left) { bar.scrollLeft += item.left - box.left - 12; }
+  else if (item.right > box.right) { bar.scrollLeft += item.right - box.right + 12; }
 }
 
 window.addEventListener('resize', function () {
-  if (!mainNav.hidden) { revealNavLink(mainNav.querySelector('[aria-current="page"]')); }
+  if (!mainNav.hidden) {
+    revealNavLink(mainNav, mainNav.querySelector('[aria-current="page"]'));
+    revealNavLink(subNav, subNav && subNav.querySelector('[aria-current="page"]'));
+  }
 });
+
+// Показать страницу по текущему адресу: старый адрес заменяется новым без
+// лишней записи в истории (кнопка «Назад» не вернёт на /diag).
+function showPath(path) {
+  var canon = canonicalPath(path);
+  if (canon !== location.pathname) {
+    history.replaceState(null, '', canon + location.search);
+  }
+  render(canon);
+  updateActiveNav(canon);
+}
 
 function navigate(path) {
   var nextUrl = new URL(path, location.origin);
-  if (nextUrl.pathname === location.pathname && nextUrl.search === location.search) { return; }
+  var canon = canonicalPath(nextUrl.pathname);
+  if (canon === location.pathname && nextUrl.search === location.search) { return; }
   // Несохранённые правки на вкладке "Конфиг".
   if (configDirty() &&
       !window.confirm('В редакторе конфига есть несохранённые изменения. Уйти со страницы?')) { return; }
@@ -72,9 +164,9 @@ function navigate(path) {
       !window.confirm('В списках XKeen есть несохранённые изменения. Уйти со страницы?')) { return; }
   if (filesDirty() &&
       !window.confirm('В файловом менеджере есть несохранённые изменения. Уйти со страницы?')) { return; }
-  history.pushState(null, '', nextUrl.pathname + nextUrl.search);
-  render(nextUrl.pathname);
-  updateActiveNav(nextUrl.pathname);
+  history.pushState(null, '', canon + nextUrl.search);
+  render(canon);
+  updateActiveNav(canon);
 }
 
 document.addEventListener('click', function (e) {
@@ -89,8 +181,7 @@ document.addEventListener('click', function (e) {
 
 window.addEventListener('popstate', function () {
   if (session.auth) {
-    render(location.pathname);
-    updateActiveNav(location.pathname);
+    showPath(location.pathname);
   } else {
     loadAuth();
   }
@@ -112,11 +203,15 @@ function render(path) {
   stopAllViews();
   if (path === '/updates') { renderUpdates(); }
   else if (path === '/settings') { renderSettings(); }
+  else if (path === '/settings/monitoring') { renderSettingsMonitoring(); }
+  else if (path === '/settings/notifications') { renderSettingsNotifications(); }
+  else if (path === '/settings/access') { renderSettingsAccess(); }
   else if (path === '/log') { renderLog(); }
+  else if (path === '/log/monitoring') { renderMonitoringLog(); }
   else if (path === '/config') { renderConfig(); }
   else if (path === '/xkeen') { renderXkeen(); }
   else if (path === '/files') { renderFiles(); }
-  else if (path === '/diag') { renderDiag(); }
+  else if (path === '/monitoring/diag') { renderDiag(); }
   else if (path === '/monitoring') { renderMonitoring(); }
   else { renderStats(); }
   if (path !== '/updates') { refreshUpdatesBadge(); }
@@ -179,6 +274,7 @@ function setAuthenticatedUi(authenticated) {
   // auth-mode (экран входа без шапки) включает только renderAuthForm().
   document.body.classList.remove('auth-mode');
   mainNav.hidden = !authenticated;
+  if (!authenticated && subNav) { subNav.hidden = true; }
   logoutBtn.hidden = !authenticated;
   if (authenticated) { startSystemFooterPolling(); } else { stopSystemFooterPolling(); }
 }
@@ -295,8 +391,7 @@ function loadAuth() {
         history.replaceState(null, '', '/stats');
         path = '/stats';
       }
-      render(path);
-      updateActiveNav(path);
+      showPath(path);
     } else if (data.mode === 'setup') {
       session.auth = null;
       if (location.pathname !== '/setup') { history.replaceState(null, '', '/setup'); }
