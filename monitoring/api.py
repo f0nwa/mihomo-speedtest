@@ -733,6 +733,102 @@ def find_group_alternatives(
     }
 
 
+def read_notifications(*, data_dir: str) -> Dict[str, Any]:
+    """Возвращает публичные настройки уведомлений (без секретов) и внутреннюю ленту."""
+    from monitoring.notifications import load_notification_inbox, public_notification_config
+
+    return {
+        "api_version": API_VERSION,
+        "config": public_notification_config(data_dir),
+        "inbox": load_notification_inbox(data_dir),
+    }
+
+
+def update_notifications(body: Dict[str, Any], *, data_dir: str) -> Tuple[int, Dict[str, Any]]:
+    """Сохраняет настройки тихих часов, Telegram и Webhook без раскрытия секретов."""
+    from monitoring.notifications import (
+        QuietHours,
+        TelegramConfig,
+        WebhookConfig,
+        load_notification_config,
+        public_notification_config,
+        save_notification_config,
+    )
+
+    cur_qh, cur_tg, cur_wh = load_notification_config(data_dir)
+
+    qh_in = body.get("quiet_hours") if isinstance(body.get("quiet_hours"), dict) else {}
+    new_qh = QuietHours(
+        enabled=bool(qh_in.get("enabled", cur_qh.enabled)),
+        start_hour=int(qh_in.get("start_hour", cur_qh.start_hour)) % 24,
+        end_hour=int(qh_in.get("end_hour", cur_qh.end_hour)) % 24,
+    )
+
+    tg_in = body.get("telegram") if isinstance(body.get("telegram"), dict) else {}
+    new_token = cur_tg.bot_token
+    if tg_in.get("clear_token"):
+        new_token = ""
+    elif isinstance(tg_in.get("bot_token"), str) and tg_in["bot_token"].strip():
+        new_token = tg_in["bot_token"].strip()
+    new_tg = TelegramConfig(
+        enabled=bool(tg_in.get("enabled", cur_tg.enabled)),
+        bot_token=new_token,
+        chat_id=str(tg_in.get("chat_id", cur_tg.chat_id)).strip(),
+    )
+
+    wh_in = body.get("webhook") if isinstance(body.get("webhook"), dict) else {}
+    new_url = cur_wh.url
+    if wh_in.get("clear_url"):
+        new_url = ""
+    elif isinstance(wh_in.get("url"), str) and wh_in["url"].strip():
+        u = wh_in["url"].strip()
+        if not (u.startswith("http://") or u.startswith("https://")):
+            return 400, {"api_version": API_VERSION, "ok": False, "error": "Webhook URL должен начинаться с http:// или https://"}
+        new_url = u
+    new_sec = cur_wh.secret_header
+    if wh_in.get("clear_secret"):
+        new_sec = ""
+    elif isinstance(wh_in.get("secret_header"), str) and wh_in["secret_header"].strip():
+        new_sec = wh_in["secret_header"].strip()
+    new_wh = WebhookConfig(
+        enabled=bool(wh_in.get("enabled", cur_wh.enabled)),
+        url=new_url,
+        secret_header=new_sec,
+    )
+
+    try:
+        save_notification_config(data_dir, quiet_hours=new_qh, telegram=new_tg, webhook=new_wh)
+    except OSError as exc:
+        return 503, {"api_version": API_VERSION, "ok": False, "error": str(exc)}
+
+    return 200, {
+        "api_version": API_VERSION,
+        "ok": True,
+        "config": public_notification_config(data_dir),
+    }
+
+
+def send_test_notification(body: Dict[str, Any], *, data_dir: str) -> Tuple[int, Dict[str, Any]]:
+    """Отправляет тестовое уведомление ТОЛЬКО при явном действии пользователя."""
+    from monitoring.notifications import ExternalNotifier, load_notification_config
+
+    channel = str(body.get("channel") or "").strip().lower()
+    explicit = body.get("explicit_action") is True
+    if channel not in ("telegram", "webhook"):
+        return 400, {"api_version": API_VERSION, "ok": False, "error": "Укажите канал telegram или webhook"}
+    _, tg, wh = load_notification_config(data_dir)
+    notifier = ExternalNotifier(telegram=tg, webhook=wh)
+    res = notifier.send_test(channel, explicit_action=explicit)
+    code = 200 if res.ok else 400
+    return code, {
+        "api_version": API_VERSION,
+        "ok": res.ok,
+        "sent": res.sent,
+        "channel": res.channel,
+        "reason": res.reason,
+    }
+
+
 def read_summary(
     *,
     data_dir: str,

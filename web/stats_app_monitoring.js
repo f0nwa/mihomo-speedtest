@@ -1455,6 +1455,7 @@ export function renderMonitoring() {
   }
 
   function mountIncidentsTab() {
+    var wrap = el('div', 'mon-inc-wrap');
     var c = card();
     var controls = el('div', 'mon-controls');
     var search = el('input', 'mon-search');
@@ -1534,12 +1535,175 @@ export function renderMonitoring() {
     }
 
     var state = {
-      card: c,
+      card: wrap,
       refresh: function () {
         updateIncButtons();
         updateIncList();
       }
     };
+    wrap.appendChild(c);
+
+    // Карточка настроек уведомлений (Telegram / Webhook / тихие часы) - монтируется один раз
+    var nCard = card();
+    nCard.classList.add('mon-notif-card');
+    var nDet = el('details');
+    var nSum = el('summary', 'mon-head-row');
+    nSum.appendChild(el('strong', null, 'Уведомления (Telegram, Webhook, тихие часы)'));
+    var nStatusPill = el('span', 'mon-pill mon-pill-muted', 'Загрузка…');
+    nSum.appendChild(nStatusPill);
+    nDet.appendChild(nSum);
+
+    var nBody = el('div', 'mon-notif-form');
+    var msgLine = el('p', 'hint', '');
+
+    // Тихие часы
+    var qSec = el('div', 'mon-notif-sec');
+    var qCheckLbl = el('label', 'cx-check-row');
+    var qCheck = el('input');
+    qCheck.type = 'checkbox';
+    qCheckLbl.appendChild(qCheck);
+    qCheckLbl.appendChild(el('span', null, 'Тихие часы (откладывать несрочные уведомления в сводку)'));
+    qSec.appendChild(qCheckLbl);
+    var qRow = el('div', 'mon-notif-row');
+    qRow.appendChild(el('span', 'hint', 'С часа (0-23):'));
+    var qStart = el('input');
+    qStart.type = 'number'; qStart.min = '0'; qStart.max = '23'; qStart.value = '23';
+    qRow.appendChild(qStart);
+    qRow.appendChild(el('span', 'hint', 'До часа (0-23):'));
+    var qEnd = el('input');
+    qEnd.type = 'number'; qEnd.min = '0'; qEnd.max = '23'; qEnd.value = '7';
+    qRow.appendChild(qEnd);
+    qSec.appendChild(qRow);
+    nBody.appendChild(qSec);
+
+    // Telegram
+    var tgSec = el('div', 'mon-notif-sec');
+    var tgCheckLbl = el('label', 'cx-check-row');
+    var tgCheck = el('input');
+    tgCheck.type = 'checkbox';
+    tgCheckLbl.appendChild(tgCheck);
+    tgCheckLbl.appendChild(el('span', null, 'Telegram (выключен по умолчанию)'));
+    tgSec.appendChild(tgCheckLbl);
+    var tgRow = el('div', 'mon-notif-row');
+    var tgToken = el('input');
+    tgToken.type = 'password';
+    tgToken.placeholder = 'Bot Token (123456:ABC…)';
+    tgRow.appendChild(tgToken);
+    var tgChat = el('input');
+    tgChat.type = 'text';
+    tgChat.placeholder = 'Chat ID (например, 123456789)';
+    tgRow.appendChild(tgChat);
+    var tgTestBtn = el('button', 'small', 'Тест Telegram');
+    tgTestBtn.type = 'button';
+    tgRow.appendChild(tgTestBtn);
+    tgSec.appendChild(tgRow);
+    nBody.appendChild(tgSec);
+
+    // Webhook
+    var whSec = el('div', 'mon-notif-sec');
+    var whCheckLbl = el('label', 'cx-check-row');
+    var whCheck = el('input');
+    whCheck.type = 'checkbox';
+    whCheckLbl.appendChild(whCheck);
+    whCheckLbl.appendChild(el('span', null, 'Webhook (выключен по умолчанию)'));
+    whSec.appendChild(whCheckLbl);
+    var whRow = el('div', 'mon-notif-row');
+    var whUrl = el('input');
+    whUrl.type = 'url';
+    whUrl.placeholder = 'https://example.com/webhook';
+    whRow.appendChild(whUrl);
+    var whSecInp = el('input');
+    whSecInp.type = 'password';
+    whSecInp.placeholder = 'X-Webhook-Secret (необязательно)';
+    whRow.appendChild(whSecInp);
+    var whTestBtn = el('button', 'small', 'Тест Webhook');
+    whTestBtn.type = 'button';
+    whRow.appendChild(whTestBtn);
+    whSec.appendChild(whRow);
+    nBody.appendChild(whSec);
+
+    var saveRow = el('div', 'mon-actions');
+    var saveBtn = el('button', 'submit', 'Сохранить настройки уведомлений');
+    saveBtn.type = 'button';
+    saveRow.appendChild(saveBtn);
+    nBody.appendChild(saveRow);
+    nBody.appendChild(msgLine);
+    nDet.appendChild(nBody);
+    nCard.appendChild(nDet);
+    wrap.appendChild(nCard);
+
+    function applyNotifConfig(cfg) {
+      if (!cfg) { return; }
+      var qh = cfg.quiet_hours || {};
+      var tg = cfg.telegram || {};
+      var wh = cfg.webhook || {};
+      qCheck.checked = !!qh.enabled;
+      qStart.value = String(qh.start_hour !== undefined ? qh.start_hour : 23);
+      qEnd.value = String(qh.end_hour !== undefined ? qh.end_hour : 7);
+      tgCheck.checked = !!tg.enabled;
+      tgChat.value = tg.chat_id || '';
+      tgToken.value = '';
+      tgToken.placeholder = tg.token_configured ? 'Токен сохранён (оставьте пустым, чтобы не менять)' : 'Bot Token (123456:ABC…)';
+      whCheck.checked = !!wh.enabled;
+      whUrl.value = '';
+      whUrl.placeholder = wh.url_configured ? 'URL сохранён (оставьте пустым, чтобы не менять)' : 'https://example.com/webhook';
+      whSecInp.value = '';
+      whSecInp.placeholder = wh.secret_configured ? 'Секрет сохранён (оставьте пустым)' : 'X-Webhook-Secret (необязательно)';
+
+      var activeCh = [];
+      if (tg.enabled) { activeCh.push('Telegram'); }
+      if (wh.enabled) { activeCh.push('Webhook'); }
+      nStatusPill.textContent = activeCh.length ? ('Активны: ' + activeCh.join(', ')) : 'Внешние каналы выключены';
+      nStatusPill.className = 'mon-pill ' + (activeCh.length ? 'mon-pill-ok' : 'mon-pill-muted');
+    }
+
+    fetchJson('/api/v1/monitoring/notifications').then(function (resp) {
+      if (!alive()) { return; }
+      applyNotifConfig(resp && resp.config);
+    })['catch'](function () {
+      if (alive()) { nStatusPill.textContent = 'Недоступно'; }
+    });
+
+    saveBtn.addEventListener('click', function () {
+      saveBtn.disabled = true;
+      msgLine.textContent = 'Сохранение…';
+      fetchJson('/api/v1/monitoring/notifications', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          quiet_hours: { enabled: qCheck.checked, start_hour: Number(qStart.value), end_hour: Number(qEnd.value) },
+          telegram: { enabled: tgCheck.checked, bot_token: tgToken.value, chat_id: tgChat.value },
+          webhook: { enabled: whCheck.checked, url: whUrl.value, secret_header: whSecInp.value }
+        })
+      }).then(function (resp) {
+        saveBtn.disabled = false;
+        if (!alive()) { return; }
+        applyNotifConfig(resp && resp.config);
+        msgLine.textContent = 'Настройки сохранены и подхвачены воркером.';
+      })['catch'](function (err) {
+        saveBtn.disabled = false;
+        if (alive()) { msgLine.textContent = 'Ошибка сохранения: ' + (err && err.message ? err.message : err); }
+      });
+    });
+
+    function runTestChannel(ch) {
+      msgLine.textContent = 'Отправка тестового сообщения (' + ch + ')…';
+      fetchJson('/api/v1/monitoring/notifications/test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ channel: ch, explicit_action: true })
+      }).then(function (resp) {
+        if (!alive()) { return; }
+        msgLine.textContent = (resp && resp.ok)
+          ? ('Тест ' + ch + ' доставлен (' + (resp.reason || 'OK') + ').')
+          : ('Тест ' + ch + ' не доставлен: ' + ((resp && resp.reason) || 'проверьте настройки и сохраните их'));
+      })['catch'](function (err) {
+        if (alive()) { msgLine.textContent = 'Ошибка теста ' + ch + ': ' + (err && err.message ? err.message : err); }
+      });
+    }
+    tgTestBtn.addEventListener('click', function () { runTestChannel('telegram'); });
+    whTestBtn.addEventListener('click', function () { runTestChannel('webhook'); });
+
     state.refresh();
     return state;
   }

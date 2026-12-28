@@ -49,6 +49,13 @@ from monitoring.services import (
     save_services_snapshot,
 )
 from monitoring.storage import BlockStore, RawPoint
+from monitoring.notifications import (
+    ExternalNotifier,
+    NotificationEvent,
+    NotificationQueue,
+    load_notification_config,
+    save_notification_inbox,
+)
 from monitoring.subscriptions import SubscriptionTracker, save_subscriptions_snapshot
 from monitoring.switcher import SafeSelectorSwitcher, make_mihomo_selector_transport
 
@@ -215,6 +222,10 @@ class MonitoringWorker:
             tmp_dir=config.tmp_dir,
         )
         self.incident_engine = IncidentEngine()
+        self.notif_queue = NotificationQueue(now_fn=now_fn)
+        self._notifier = ExternalNotifier()
+        self._notif_cfg_mtime: float = -1.0
+        self._known_incident_states: Dict[str, Optional[int]] = {}
         self.service_tracker = ServiceHistoryTracker(max_slots=48, allow_direct=False)
         self.sub_tracker = SubscriptionTracker()
         self.coordinator = JobCoordinator(config.tmp_dir)
@@ -566,9 +577,13 @@ class MonitoringWorker:
         except Exception as exc:
             self._log("warn", f"Ошибка проверки таймеров возврата Selector: {exc}")
 
-        # Сохранение подтверждённых инцидентов при изменении
+        # Сохранение подтверждённых инцидентов при изменении и отправка уведомлений
         if self.config.enable_incidents:
             self._persist_incidents_if_changed()
+            try:
+                self._dispatch_incident_notifications()
+            except Exception as exc:
+                self._log("warn", f"Ошибка обработки уведомлений: {exc}")
 
         # Ограничение памяти кэша дедупликации
         if self.collector.seen_count > self.config.max_seen_keys:
@@ -656,6 +671,65 @@ class MonitoringWorker:
             self._last_incidents_sig = sig
         except OSError as exc:
             self._log("error", f"Ошибка сохранения incidents.json: {exc}")
+
+    def _reload_notification_config_if_changed(self) -> None:
+        cfg_path = os.path.join(self.config.data_dir, "notifications_config.json")
+        try:
+            mt = os.path.getmtime(cfg_path) if os.path.isfile(cfg_path) else 0.0
+        except OSError:
+            mt = 0.0
+        if mt == self._notif_cfg_mtime:
+            return
+        self._notif_cfg_mtime = mt
+        qh, tg, wh = load_notification_config(self.config.data_dir)
+        self.notif_queue.quiet_hours = qh
+        self._notifier = ExternalNotifier(telegram=tg, webhook=wh)
+
+    def _dispatch_incident_notifications(self) -> None:
+        self._reload_notification_config_if_changed()
+        changed_inbox = False
+        for inc in self.incident_engine.list_incidents():
+            prev_res = self._known_incident_states.get(inc.incident_id, -1)
+            if prev_res == -1:
+                self._known_incident_states[inc.incident_id] = inc.resolved_at_s
+                if inc.resolved_at_s is None:
+                    ev = NotificationEvent(
+                        event_id=inc.incident_id,
+                        transition="opened",
+                        object_id=inc.object_id,
+                        scope=inc.scope,
+                        severity=inc.severity,
+                        ts_s=inc.confirmed_at_s,
+                        title=inc.summary or inc.object_id,
+                        body="; ".join(inc.evidence),
+                    )
+                    accepted, st = self.notif_queue.enqueue(ev)
+                    if accepted:
+                        changed_inbox = True
+                        if st == "ready":
+                            self._notifier.dispatch(ev)
+            elif prev_res is None and inc.resolved_at_s is not None:
+                self._known_incident_states[inc.incident_id] = inc.resolved_at_s
+                ev = NotificationEvent(
+                    event_id=inc.incident_id,
+                    transition="resolved",
+                    object_id=inc.object_id,
+                    scope=inc.scope,
+                    severity="info",
+                    ts_s=inc.resolved_at_s,
+                    title=f"Восстановлено: {inc.summary or inc.object_id}",
+                    body="; ".join(inc.evidence),
+                )
+                accepted, st = self.notif_queue.enqueue(ev)
+                if accepted:
+                    changed_inbox = True
+                    if st == "ready":
+                        self._notifier.dispatch(ev)
+        if changed_inbox:
+            try:
+                save_notification_inbox(self.config.data_dir, self.notif_queue.unread_inbox())
+            except OSError as exc:
+                self._log("error", f"Ошибка сохранения notifications_inbox.json: {exc}")
 
     def _persist_subscriptions_if_changed(self) -> None:
         summary = self.sub_tracker.compare_subscriptions()

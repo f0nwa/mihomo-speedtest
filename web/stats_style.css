@@ -1094,6 +1094,12 @@ button.small.mon-btn-active{background:var(--accent);color:var(--accent-ink,#0b1
 .mon-star-btn.on{color:#fbbf24}
 .mon-star-btn:hover{color:#fbbf24}
 .mon-row-actions{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.mon-notif-card{margin-top:14px}
+.mon-notif-form{display:grid;gap:12px;margin-top:10px}
+.mon-notif-sec{border:1px solid var(--line);border-radius:8px;padding:10px 12px;background:var(--bg,#0e151b);display:grid;gap:8px}
+.mon-notif-row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.mon-notif-row input[type="text"],.mon-notif-row input[type="password"],.mon-notif-row input[type="url"]{flex:1 1 200px;min-width:0}
+.mon-notif-row input[type="number"]{width:84px}
 @media (max-width:660px){
   .mon-actions button,.mon-periods button,.mon-status-btns button{min-height:44px}
   .mon-search,.mon-select{flex:1 1 100%}
