@@ -33,6 +33,7 @@ from monitoring.passive_parser import (
     PassiveCollector,
     detect_generation_change,
 )
+from monitoring.quality import NodeMetrics, compute_node_rating, detect_degradation
 from monitoring.retention import (
     IncidentStore,
     RetentionPolicy,
@@ -48,6 +49,15 @@ from monitoring.services import (
     save_services_snapshot,
 )
 from monitoring.storage import BlockStore, RawPoint
+from monitoring.notifications import (
+    ExternalNotifier,
+    NotificationEvent,
+    NotificationQueue,
+    load_notification_config,
+    save_notification_inbox,
+)
+from monitoring.subscriptions import SubscriptionTracker, save_subscriptions_snapshot
+from monitoring.switcher import SafeSelectorSwitcher, make_mihomo_selector_transport
 
 
 NS_PER_SEC = 1_000_000_000
@@ -212,11 +222,17 @@ class MonitoringWorker:
             tmp_dir=config.tmp_dir,
         )
         self.incident_engine = IncidentEngine()
+        self.notif_queue = NotificationQueue(now_fn=now_fn)
+        self._notifier = ExternalNotifier()
+        self._notif_cfg_mtime: float = -1.0
+        self._known_incident_states: Dict[str, Optional[int]] = {}
         self.service_tracker = ServiceHistoryTracker(max_slots=48, allow_direct=False)
+        self.sub_tracker = SubscriptionTracker()
         self.coordinator = JobCoordinator(config.tmp_dir)
         self.collector = PassiveCollector()
 
         self._series_by_key: Dict[str, Dict[str, object]] = {}
+        self._node_window: Dict[str, Deque[Tuple[int, bool, int]]] = {}
         self._next_series_id: int = 1
         self._provider_ids: Dict[str, List[str]] = {}
         self._provider_gen: Dict[str, int] = {}
@@ -236,6 +252,7 @@ class MonitoringWorker:
         self._active_service_interval_s: float = float(config.service_check_interval_s)
         self._active_profile: str = "balanced"
         self._last_incidents_sig: str = ""
+        self._last_subs_sig: str = ""
         self._last_service_skip_logged: bool = False
         self._last_poll_ts: Optional[float] = None
         self._last_success_ts: Optional[float] = None
@@ -452,6 +469,7 @@ class MonitoringWorker:
                 self._api_error_count += 1
                 self._last_error = str(exc)
                 self._log("warn", f"Ошибка чтения провайдера {prov_name}: {exc}")
+                self.sub_tracker.record_api_error(prov_name, str(exc))
                 continue
             except ControllerError as exc:
                 self._last_error = str(exc)
@@ -504,6 +522,8 @@ class MonitoringWorker:
                     entry["last_ok"] = ev.ok
                     entry["last_delay_ms"] = ev.delay_ms
                     entry["quality"] = ev.quality
+                if ev.quality == "verified":
+                    self._update_node_quality(f"{ev.provider_name}\x00{ev.node_name}", entry, ts_s, ev.ok, ev.delay_ms)
                 if self.config.enable_incidents and ev.quality == "verified":
                     self.incident_engine.observe(
                         object_id=f"node:{ev.provider_name}:{ev.node_name}",
@@ -515,9 +535,35 @@ class MonitoringWorker:
                     )
                 new_points_in_tick += 1
 
+            # Обновляем сравнение подписок и квот для HTTP-провайдеров (без доп. запросов)
+            if str(payload.get("vehicleType") or "") == "HTTP":
+                sub_nodes: List[Dict[str, object]] = []
+                for pnode in proxies:
+                    if not isinstance(pnode, dict):
+                        continue
+                    nname = str(pnode.get("name") or "")
+                    if not nname:
+                        continue
+                    reg_entry = self._series_by_key.get(f"{prov_name}\x00{nname}") or {}
+                    sub_nodes.append({
+                        "name": nname,
+                        "type": str(pnode.get("type") or ""),
+                        "last_ok": reg_entry.get("last_ok"),
+                        "last_delay_ms": reg_entry.get("last_delay_ms"),
+                    })
+                self.sub_tracker.update_from_snapshot(
+                    prov_name,
+                    vehicle_type="HTTP",
+                    nodes=sub_nodes,
+                    subscription_info=payload.get("subscriptionInfo") if isinstance(payload.get("subscriptionInfo"), dict) else None,
+                )
+
         if had_provider_ok or not names:
             self._last_success_ts = now_s
         self._points_collected += new_points_in_tick
+
+        # Сохраняем снимок подписок и квот при изменении
+        self._persist_subscriptions_if_changed()
 
         # Периодическая активная проверка проксируемых сервисов под координатором
         try:
@@ -525,9 +571,19 @@ class MonitoringWorker:
         except Exception as exc:
             self._log("error", f"Ошибка проверки сервисов: {exc}")
 
-        # Сохранение подтверждённых инцидентов при изменении
+        # Автовозврат временных переключений Selector по таймеру
+        try:
+            self._evaluate_due_switches()
+        except Exception as exc:
+            self._log("warn", f"Ошибка проверки таймеров возврата Selector: {exc}")
+
+        # Сохранение подтверждённых инцидентов при изменении и отправка уведомлений
         if self.config.enable_incidents:
             self._persist_incidents_if_changed()
+            try:
+                self._dispatch_incident_notifications()
+            except Exception as exc:
+                self._log("warn", f"Ошибка обработки уведомлений: {exc}")
 
         # Ограничение памяти кэша дедупликации
         if self.collector.seen_count > self.config.max_seen_keys:
@@ -553,6 +609,58 @@ class MonitoringWorker:
         self._write_heartbeat()
         return self.status()
 
+    def _update_node_quality(
+        self,
+        key: str,
+        entry: Dict[str, object],
+        ts_s: int,
+        ok: bool,
+        delay_ms: int,
+    ) -> None:
+        win = self._node_window.get(key)
+        if win is None:
+            win = deque(maxlen=60)
+            self._node_window[key] = win
+        win.append((ts_s, ok, int(delay_ms or 0)))
+        n = len(win)
+        ok_cnt = sum(1 for _, is_ok, _ in win if is_ok)
+        uptime_pct = round((ok_cnt / float(n)) * 100.0, 2)
+        err_pct = round(((n - ok_cnt) / float(n)) * 100.0, 2)
+        ok_delays = sorted(d for _, is_ok, d in win if is_ok and d > 0)
+        med = float(ok_delays[len(ok_delays) // 2]) if ok_delays else None
+        p95 = float(ok_delays[min(len(ok_delays) - 1, int(len(ok_delays) * 0.95))]) if ok_delays else None
+        res = compute_node_rating(
+            NodeMetrics(
+                sample_count=n,
+                uptime_pct=uptime_pct,
+                coverage_pct=100.0,
+                median_ms=med,
+                p95_ms=p95,
+                error_rate_pct=err_pct,
+            ),
+            min_samples=10,
+        )
+        entry["rating_score"] = res.score
+        entry["rating_status"] = res.status
+        entry["uptime_pct"] = uptime_pct
+        degraded = False
+        if n >= 12:
+            half = n // 2
+            base_slice = list(win)[:half]
+            cur_slice = list(win)[half:]
+            b_ok = [d for _, o, d in base_slice if o and d > 0]
+            c_ok = [d for _, o, d in cur_slice if o and d > 0]
+            b_med = float(sorted(b_ok)[len(b_ok) // 2]) if b_ok else None
+            c_med = float(sorted(c_ok)[len(c_ok) // 2]) if c_ok else None
+            b_up = (sum(1 for _, o, _ in base_slice if o) / float(len(base_slice))) * 100.0
+            c_up = (sum(1 for _, o, _ in cur_slice if o) / float(len(cur_slice))) * 100.0
+            deg = detect_degradation(
+                NodeMetrics(sample_count=len(base_slice), uptime_pct=b_up, coverage_pct=100.0, median_ms=b_med),
+                NodeMetrics(sample_count=len(cur_slice), uptime_pct=c_up, coverage_pct=100.0, median_ms=c_med),
+            )
+            degraded = deg.degraded
+        entry["degraded"] = degraded
+
     def _persist_incidents_if_changed(self) -> None:
         dicts = [inc.to_dict() for inc in self.incident_engine.list_incidents()]
         sig = json.dumps(dicts, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
@@ -563,6 +671,98 @@ class MonitoringWorker:
             self._last_incidents_sig = sig
         except OSError as exc:
             self._log("error", f"Ошибка сохранения incidents.json: {exc}")
+
+    def _reload_notification_config_if_changed(self) -> None:
+        cfg_path = os.path.join(self.config.data_dir, "notifications_config.json")
+        try:
+            mt = os.path.getmtime(cfg_path) if os.path.isfile(cfg_path) else 0.0
+        except OSError:
+            mt = 0.0
+        if mt == self._notif_cfg_mtime:
+            return
+        self._notif_cfg_mtime = mt
+        qh, tg, wh = load_notification_config(self.config.data_dir)
+        self.notif_queue.quiet_hours = qh
+        self._notifier = ExternalNotifier(telegram=tg, webhook=wh)
+
+    def _dispatch_incident_notifications(self) -> None:
+        self._reload_notification_config_if_changed()
+        changed_inbox = False
+        for inc in self.incident_engine.list_incidents():
+            prev_res = self._known_incident_states.get(inc.incident_id, -1)
+            if prev_res == -1:
+                self._known_incident_states[inc.incident_id] = inc.resolved_at_s
+                if inc.resolved_at_s is None:
+                    ev = NotificationEvent(
+                        event_id=inc.incident_id,
+                        transition="opened",
+                        object_id=inc.object_id,
+                        scope=inc.scope,
+                        severity=inc.severity,
+                        ts_s=inc.confirmed_at_s,
+                        title=inc.summary or inc.object_id,
+                        body="; ".join(inc.evidence),
+                    )
+                    accepted, st = self.notif_queue.enqueue(ev)
+                    if accepted:
+                        changed_inbox = True
+                        if st == "ready":
+                            self._notifier.dispatch(ev)
+            elif prev_res is None and inc.resolved_at_s is not None:
+                self._known_incident_states[inc.incident_id] = inc.resolved_at_s
+                ev = NotificationEvent(
+                    event_id=inc.incident_id,
+                    transition="resolved",
+                    object_id=inc.object_id,
+                    scope=inc.scope,
+                    severity="info",
+                    ts_s=inc.resolved_at_s,
+                    title=f"Восстановлено: {inc.summary or inc.object_id}",
+                    body="; ".join(inc.evidence),
+                )
+                accepted, st = self.notif_queue.enqueue(ev)
+                if accepted:
+                    changed_inbox = True
+                    if st == "ready":
+                        self._notifier.dispatch(ev)
+        if changed_inbox:
+            try:
+                save_notification_inbox(self.config.data_dir, self.notif_queue.unread_inbox())
+            except OSError as exc:
+                self._log("error", f"Ошибка сохранения notifications_inbox.json: {exc}")
+
+    def _persist_subscriptions_if_changed(self) -> None:
+        summary = self.sub_tracker.compare_subscriptions()
+        if not summary:
+            return
+        sig = json.dumps(summary, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        if sig == self._last_subs_sig:
+            return
+        try:
+            save_subscriptions_snapshot(self.config.data_dir, summary)
+            self._last_subs_sig = sig
+        except OSError as exc:
+            self._log("error", f"Ошибка сохранения subscriptions_state.json: {exc}")
+
+    def _evaluate_due_switches(self) -> None:
+        intents_path = os.path.join(self.config.data_dir, "switch_intents.json")
+        if not os.path.isfile(intents_path):
+            return
+        get_px, put_sel = make_mihomo_selector_transport(self.client.config)
+        switcher = SafeSelectorSwitcher(
+            self.config.data_dir,
+            get_proxies_fn=get_px,
+            put_selector_fn=put_sel,
+            now_fn=self._now,
+        )
+        outcomes = switcher.evaluate_due_reverts()
+        for out in outcomes:
+            if out.intent is None:
+                continue
+            if out.ok:
+                self._log("info", f"Автовозврат группы {out.intent.group} -> {out.intent.previous_now}")
+            else:
+                self._log("warn", f"Конфликт автовозврата {out.intent.group}: {out.reason}")
 
     def _run_service_checks(self, now_s: float, mono_s: float) -> None:
         tsv_path = self.config.services_tsv_path
