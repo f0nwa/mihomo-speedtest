@@ -214,6 +214,8 @@ def read_worker_status(
         "skipped_ticks": hb.get("skipped_ticks", 0) if hb else 0,
         "rss_kib": hb.get("rss_kib") if hb else None,
         "max_rss_kib": hb.get("max_rss_kib") if hb else None,
+        "poll_interval_s": hb.get("poll_interval_s", 60) if hb else int(os.environ.get("MONITORING_POLL_INTERVAL", "60")),
+        "flush_interval_s": hb.get("flush_interval_s", 1800) if hb else int(os.environ.get("MONITORING_FLUSH_INTERVAL", "1800")),
         "storage": hb.get("storage") if hb else None,
     }
 
@@ -375,6 +377,28 @@ def read_pool_strategy(*, env_path: str) -> Dict[str, Any]:
         "selected": load_selected_strategy(env_path),
         "available": list(STRATEGIES),
         "legacy_availability_preserved": True,
+    }
+
+
+def read_summary(
+    *,
+    data_dir: str,
+    runtime_dir: str,
+    env_path: str,
+) -> Dict[str, Any]:
+    """Возвращает сводку для раздела /monitoring за один HTTP-запрос."""
+    return {
+        "api_version": API_VERSION,
+        "status": read_worker_status(
+            data_dir=data_dir,
+            runtime_dir=runtime_dir,
+            env_path=env_path,
+        ),
+        "nodes": read_nodes(data_dir=data_dir)["nodes"],
+        "services": read_services(data_dir=data_dir)["groups"],
+        "switches": read_switches(data_dir=data_dir)["intents"],
+        "incidents": read_incidents(data_dir=data_dir)["incidents"],
+        "logs": read_logs(runtime_dir=runtime_dir)["logs"],
     }
 
 
