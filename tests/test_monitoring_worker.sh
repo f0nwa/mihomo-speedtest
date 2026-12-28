@@ -47,6 +47,15 @@ class FakeController:
                     return
                 if self.path == "/version":
                     body = json.dumps({"version": "v1.19.34"}).encode("utf-8")
+                elif self.path == "/proxies":
+                    body = json.dumps({
+                        "proxies": {
+                            "AI": {"type": "Selector", "now": "FastPool"},
+                            "Discord": {"type": "Selector", "now": "DIRECT"},
+                            "FastPool": {"type": "URLTest", "now": "Node-1"},
+                            "Node-1": {"type": "Vless"},
+                        }
+                    }).encode("utf-8")
                 elif self.path == "/providers/proxies/sub_a":
                     # Каждые тики выдаём новые отметки времени
                     base_sec = 1766793600 + tick * 60
@@ -240,6 +249,65 @@ class MonitoringWorkerTests(unittest.TestCase):
         self.assertEqual(calls[0], 2)
         self.assertGreaterEqual(worker.status()["skipped_ticks"], 4)
         self.assertEqual(worker.status()["queue_size"], 0)
+
+    def test_worker_checks_proxied_services_and_records_incidents(self):
+        tsv_path = os.path.join(TEST_ROOT, "services.tsv")
+        with open(tsv_path, "w", encoding="utf-8") as fh:
+            fh.write(
+                "svc\tai\tAI\tplatforms\n"
+                "check\tai\thttps://chatgpt.com\n"
+                "check\tai\thttps://claude.ai\n"
+                "svc\tdiscord\tDiscord\tsocial\n"
+                "check\tdiscord\thttps://discord.com\n"
+            )
+
+        now_v = [1766793600.0]
+        mono_v = [100.0]
+        probed = []
+
+        def fake_probe(proxy_name, url, timeout_ms):
+            probed.append((proxy_name, url))
+            if "claude.ai" in url:
+                return False, None
+            return True, 120
+
+        cfg = self._cfg(
+            "svc_inc",
+            services_tsv_path=tsv_path,
+            service_check_interval_s=60.0,
+        )
+        worker = MonitoringWorker(
+            self.client,
+            cfg,
+            now_fn=lambda: now_v[0],
+            mono_fn=lambda: mono_v[0],
+            service_probe_fn=fake_probe,
+        )
+        # 3 цикла с шагом 60 с -> claude.ai падает 3 раза подряд -> подтверждается инцидент
+        for i in range(3):
+            self.fake.tick = i
+            now_v[0] = 1766793600.0 + i * 60.0
+            mono_v[0] = 100.0 + i * 60.0
+            worker.run_once()
+
+        # Discord ведёт в DIRECT и не должен опрашиваться
+        self.assertTrue(all(u != "https://discord.com" for _, u in probed))
+        self.assertTrue(any(p == "Node-1" and u == "https://chatgpt.com" for p, u in probed))
+
+        svc_path = os.path.join(cfg.data_dir, "services_state.json")
+        self.assertTrue(os.path.isfile(svc_path))
+        with open(svc_path, "r", encoding="utf-8") as fh:
+            groups = json.load(fh)
+        self.assertEqual(len(groups), 1)
+        self.assertEqual(groups[0]["group"], "AI")
+        self.assertEqual(groups[0]["status"], "partial")
+
+        inc_path = os.path.join(cfg.data_dir, "incidents", "incidents.json")
+        self.assertTrue(os.path.isfile(inc_path))
+        with open(inc_path, "r", encoding="utf-8") as fh:
+            incs = json.load(fh)
+        self.assertGreaterEqual(len(incs), 1)
+        self.assertTrue(any("claude.ai" in str(it.get("object_id", "")) for it in incs))
 
 
 suite = unittest.defaultTestLoader.loadTestsFromTestCase(MonitoringWorkerTests)

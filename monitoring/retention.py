@@ -467,6 +467,16 @@ class IncidentStore:
         by_id[record.incident_id] = record
         self._save_all(list(by_id.values()))
 
+    def save_dicts(self, records: Sequence[Dict[str, object]]) -> None:
+        """Атомарно сохраняет расширенные словари инцидентов (CorrelatedIncident)."""
+        ordered = sorted(
+            records,
+            key=lambda r: (int(r.get("started_at_s", 0)), str(r.get("id", ""))),
+            reverse=True,
+        )
+        payload = json.dumps(ordered, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        _atomic_write_bytes(self.path, payload, self.tmp_dir)
+
     def prune(self, now_s: int, retention_days: int) -> int:
         """Удаляет только закрытые инциденты старше `retention_days`."""
         cutoff = int(now_s) - int(retention_days) * SEC_PER_DAY
