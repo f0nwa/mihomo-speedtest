@@ -220,7 +220,7 @@ function parseUrlIntent() {
     var params = new URLSearchParams(location.search || '');
     var tab = params.get('tab');
     var node = params.get('node');
-    if (tab && (tab === 'overview' || tab === 'nodes' || tab === 'services' || tab === 'subscriptions' || tab === 'incidents' || tab === 'logs')) {
+    if (tab && (tab === 'overview' || tab === 'nodes' || tab === 'services' || tab === 'subscriptions' || tab === 'incidents' || tab === 'tools' || tab === 'logs')) {
       viewState.tab = tab;
     }
     if (node) {
@@ -280,6 +280,7 @@ export function renderMonitoring() {
   // Ссылки на живые узлы текущей вкладки для точечного обновления без сброса DOM
   var nodesView = null;
   var incidentsView = null;
+  var toolsView = null;
   var logsView = null;
   var svcOpenState = Object.create(null);
 
@@ -377,6 +378,7 @@ export function renderMonitoring() {
       ['services', 'Сервисы (' + servicesData.length + ')'],
       ['subscriptions', 'Подписки (' + subscriptionsData.length + ')'],
       ['incidents', 'Инциденты (' + incidentsData.length + ')'],
+      ['tools', 'Инструменты'],
       ['logs', 'Журнал']
     ].forEach(function (item) {
       var b = el('button', viewState.tab === item[0] ? 'active' : '', item[1]);
@@ -1708,6 +1710,214 @@ export function renderMonitoring() {
     return state;
   }
 
+  function mountToolsTab() {
+    var wrap = el('div', 'mon-tools-wrap');
+
+    // 1. Локальные сетевые инструменты (с роутера)
+    var tCard = card();
+    tCard.appendChild(el('h3', null, 'Локальные сетевые инструменты (с роутера)'));
+    tCard.appendChild(el('p', 'hint', 'Выполняются напрямую с роутера (router_local), отдельно от фонового uptime.'));
+    var tForm = el('form', 'mon-svc-add-bar');
+    var tSel = el('select', 'mon-select');
+    tSel.setAttribute('aria-label', 'Сетевой инструмент');
+    [
+      ['ping', 'Ping'],
+      ['dns', 'DNS'],
+      ['tcp', 'TCP (host:port)'],
+      ['tls', 'TLS-сертификат'],
+      ['http', 'HTTP'],
+      ['traceroute', 'Traceroute']
+    ].forEach(function (it) {
+      var o = el('option', null, it[1]);
+      o.value = it[0];
+      tSel.appendChild(o);
+    });
+    tForm.appendChild(tSel);
+
+    var tTarget = el('input');
+    tTarget.type = 'text';
+    tTarget.placeholder = '1.1.1.1, google.com или https://example.com';
+    tForm.appendChild(tTarget);
+
+    var tRunBtn = el('button', 'submit', 'Запустить');
+    tRunBtn.type = 'submit';
+    tForm.appendChild(tRunBtn);
+    tCard.appendChild(tForm);
+
+    var tOut = el('pre', 'mon-log-box', 'Выберите инструмент и цель, затем нажмите «Запустить».');
+    tCard.appendChild(tOut);
+
+    tForm.addEventListener('submit', function (ev) {
+      ev.preventDefault();
+      var target = tTarget.value.trim();
+      if (!target) { return; }
+      tRunBtn.disabled = true;
+      tOut.textContent = 'Выполняется ' + tSel.value + ' ' + target + '…';
+      fetchJson('/api/v1/monitoring/tool-run', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tool: tSel.value, target: target })
+      }).then(function (resp) {
+        tRunBtn.disabled = false;
+        if (!alive()) { return; }
+        var r = (resp && resp.result) || {};
+        tOut.textContent =
+          'Инструмент: ' + (r.tool || tSel.value) + ' · Цель: ' + (r.target || target) + '\n' +
+          'Место проверки: ' + (r.probe_location || 'router_local') + ' · Статус: ' + (r.status || '-') +
+          (r.delay_ms ? (' · Задержка: ' + r.delay_ms + ' мс') : '') + '\n\n' +
+          (r.detail || '');
+      })['catch'](function (err) {
+        tRunBtn.disabled = false;
+        if (alive()) { tOut.textContent = 'Ошибка: ' + (err && err.message ? err.message : err); }
+      });
+    });
+    wrap.appendChild(tCard);
+
+    // 2. Свои мониторы (HTTP, Ping, TCP, Keyword, DNS, TLS)
+    var mCard = card();
+    mCard.appendChild(el('h3', null, 'Свои мониторы (HTTP, Ping, TCP, Keyword, DNS, TLS)'));
+    mCard.appendChild(el('p', 'hint', 'Формат строк: «http https://example.com», «tcp 1.1.1.1:443», «tls google.com», «dns cloudflare.com», «ping 8.8.8.8».'));
+    var mListSlot = el('div', 'mon-prob-list');
+    mCard.appendChild(mListSlot);
+
+    var mArea = el('textarea', 'mon-cmon-textarea');
+    mArea.placeholder = 'http https://example.com\ntcp 1.1.1.1:443\ntls google.com';
+    mCard.appendChild(mArea);
+
+    var mActions = el('div', 'mon-actions');
+    var mAddBtn = el('button', 'submit', 'Добавить строки');
+    mAddBtn.type = 'button';
+    mActions.appendChild(mAddBtn);
+    var mMsg = el('span', 'hint', '');
+    mActions.appendChild(mMsg);
+    mCard.appendChild(mActions);
+
+    var probeOutById = Object.create(null);
+
+    function drawMonitors(list) {
+      while (mListSlot.firstChild) { mListSlot.removeChild(mListSlot.firstChild); }
+      if (!list || !list.length) {
+        mListSlot.appendChild(el('p', 'hint', 'Пользовательских мониторов пока нет.'));
+        return;
+      }
+      list.forEach(function (mon) {
+        var row = el('div', 'mon-prob-row');
+        var meta = el('div', 'mon-prob-meta');
+        meta.appendChild(el('div', 'node-name', String(mon.kind || '').toUpperCase() + ' · ' + (mon.target || '')));
+        var subLine = 'маршрут: ' + (mon.route || 'router_local');
+        var pr = probeOutById[mon.id];
+        if (pr) {
+          subLine += ' · ' + pr.status + (pr.delay_ms ? (' (' + pr.delay_ms + ' мс)') : '') + (pr.detail ? (' - ' + pr.detail) : '');
+        }
+        meta.appendChild(el('small', 'node-provider', subLine));
+        row.appendChild(meta);
+
+        var rBtns = el('div', 'mon-row-actions');
+        var runBtn = el('button', 'small', 'Проверить');
+        runBtn.type = 'button';
+        runBtn.addEventListener('click', function () {
+          runBtn.disabled = true;
+          fetchJson('/api/v1/monitoring/custom-monitors', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'run', id: mon.id })
+          }).then(function (resp) {
+            runBtn.disabled = false;
+            if (!alive()) { return; }
+            if (resp && resp.result) { probeOutById[mon.id] = resp.result; }
+            drawMonitors(list);
+          })['catch'](function (err) {
+            runBtn.disabled = false;
+            if (alive()) { mMsg.textContent = 'Ошибка проверки: ' + (err && err.message ? err.message : err); }
+          });
+        });
+        rBtns.appendChild(runBtn);
+
+        var delBtn = el('button', 'small', 'Удалить');
+        delBtn.type = 'button';
+        delBtn.addEventListener('click', function () {
+          fetchJson('/api/v1/monitoring/custom-monitors', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'delete', id: mon.id })
+          }).then(function (resp) {
+            if (!alive()) { return; }
+            drawMonitors((resp && resp.monitors) || []);
+          })['catch'](function (err) {
+            if (alive()) { mMsg.textContent = 'Ошибка удаления: ' + (err && err.message ? err.message : err); }
+          });
+        });
+        rBtns.appendChild(delBtn);
+        row.appendChild(rBtns);
+        mListSlot.appendChild(row);
+      });
+    }
+
+    fetchJson('/api/v1/monitoring/custom-monitors').then(function (resp) {
+      if (alive()) { drawMonitors((resp && resp.monitors) || []); }
+    })['catch'](function () {
+      if (alive()) { drawMonitors([]); }
+    });
+
+    mAddBtn.addEventListener('click', function () {
+      var text = mArea.value.trim();
+      if (!text) { return; }
+      mAddBtn.disabled = true;
+      mMsg.textContent = 'Импорт…';
+      fetchJson('/api/v1/monitoring/custom-monitors', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'import', text: text, replace: false })
+      }).then(function (resp) {
+        mAddBtn.disabled = false;
+        if (!alive()) { return; }
+        mArea.value = '';
+        mMsg.textContent = 'Добавлено.';
+        drawMonitors((resp && resp.monitors) || []);
+      })['catch'](function (err) {
+        mAddBtn.disabled = false;
+        if (alive()) { mMsg.textContent = 'Ошибка импорта: ' + (err && err.message ? err.message : err); }
+      });
+    });
+    wrap.appendChild(mCard);
+
+    // 3. Комплексный диагностический отчёт без секретов
+    var rCard = card();
+    rCard.appendChild(el('h3', null, 'Экспорт диагностического отчёта'));
+    rCard.appendChild(el('p', 'hint', 'Выгружает состояние воркера, сервисов, подписок и инцидентов в JSON. Все токены, пароли, secret и URL подписок автоматически удаляются.'));
+    var rActions = el('div', 'mon-actions');
+    var expBtn = el('button', 'theme-btn', 'Скачать отчёт (JSON)');
+    expBtn.type = 'button';
+    var expMsg = el('span', 'hint', '');
+    expBtn.addEventListener('click', function () {
+      expBtn.disabled = true;
+      expMsg.textContent = 'Сборка отчёта…';
+      fetchJson('/api/v1/monitoring/report').then(function (rep) {
+        expBtn.disabled = false;
+        if (!alive()) { return; }
+        var blob = new Blob([JSON.stringify(rep, null, 2)], { type: 'application/json;charset=utf-8' });
+        var url = URL.createObjectURL(blob);
+        var a = document.createElement('a');
+        a.href = url;
+        a.download = 'mihomo-monitoring-report.json';
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+        expMsg.textContent = 'Отчёт скачан.';
+      })['catch'](function (err) {
+        expBtn.disabled = false;
+        if (alive()) { expMsg.textContent = 'Ошибка экспорта: ' + (err && err.message ? err.message : err); }
+      });
+    });
+    rActions.appendChild(expBtn);
+    rActions.appendChild(expMsg);
+    rCard.appendChild(rActions);
+    wrap.appendChild(rCard);
+
+    return { card: wrap, refresh: function () {} };
+  }
+
   function mountLogsTab() {
     var c = card();
     var top = el('div', 'mon-head-row');
@@ -1757,6 +1967,7 @@ export function renderMonitoring() {
       mountedTab = viewState.tab;
       nodesView = null;
       incidentsView = null;
+      toolsView = null;
       logsView = null;
       if (viewState.tab === 'nodes') {
         nodesView = mountNodesTab();
@@ -1768,6 +1979,9 @@ export function renderMonitoring() {
       } else if (viewState.tab === 'incidents') {
         incidentsView = mountIncidentsTab();
         replaceChildren(bodySlot, incidentsView.card);
+      } else if (viewState.tab === 'tools') {
+        toolsView = mountToolsTab();
+        replaceChildren(bodySlot, toolsView.card);
       } else if (viewState.tab === 'logs') {
         logsView = mountLogsTab();
         replaceChildren(bodySlot, logsView.card);
@@ -1781,6 +1995,8 @@ export function renderMonitoring() {
       nodesView.refresh();
     } else if (viewState.tab === 'incidents' && incidentsView) {
       incidentsView.refresh();
+    } else if (viewState.tab === 'tools' && toolsView) {
+      toolsView.refresh();
     } else if (viewState.tab === 'logs' && logsView) {
       logsView.refresh();
     } else if (viewState.tab === 'services') {

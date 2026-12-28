@@ -829,6 +829,135 @@ def send_test_notification(body: Dict[str, Any], *, data_dir: str) -> Tuple[int,
     }
 
 
+def read_custom_monitors(*, data_dir: str) -> Dict[str, Any]:
+    """Возвращает сохранённые пользовательские мониторы."""
+    from monitoring.custom_monitors import CustomMonitorStore
+
+    mons = CustomMonitorStore(data_dir).load_all() if os.path.isdir(data_dir) else []
+    return {
+        "api_version": API_VERSION,
+        "count": len(mons),
+        "monitors": [m.to_dict() for m in mons],
+    }
+
+
+def mutate_custom_monitors(body: Dict[str, Any], *, data_dir: str) -> Tuple[int, Dict[str, Any]]:
+    """Импорт, удаление или разовая проверка пользовательских мониторов."""
+    from monitoring.custom_monitors import CustomMonitorStore, run_monitor_probe
+
+    action = str(body.get("action") or "").strip().lower()
+    store = CustomMonitorStore(data_dir)
+
+    if action == "import":
+        text = str(body.get("text") or "")
+        replace = bool(body.get("replace", False))
+        ok, errors, final_list = store.import_text(
+            text,
+            default_route="router_local",
+            allow_local_targets=False,
+            allow_direct=False,
+            replace=replace,
+        )
+        if not ok:
+            return 400, {
+                "api_version": API_VERSION,
+                "ok": False,
+                "error": "; ".join(f"строка {ln}: {msg}" for ln, msg in errors[:5]),
+                "errors": [{"line": ln, "message": msg} for ln, msg in errors],
+            }
+        return 200, {
+            "api_version": API_VERSION,
+            "ok": True,
+            "count": len(final_list),
+            "monitors": [m.to_dict() for m in final_list],
+        }
+
+    if action == "delete":
+        mid = str(body.get("id") or "").strip()
+        cur = store.load_all()
+        nxt = [m for m in cur if m.monitor_id != mid]
+        store.save_all(nxt)
+        return 200, {
+            "api_version": API_VERSION,
+            "ok": True,
+            "count": len(nxt),
+            "monitors": [m.to_dict() for m in nxt],
+        }
+
+    if action == "run":
+        mid = str(body.get("id") or "").strip()
+        mon = next((m for m in store.load_all() if m.monitor_id == mid), None)
+        if mon is None:
+            return 404, {"api_version": API_VERSION, "ok": False, "error": "Монитор не найден"}
+        res = run_monitor_probe(mon)
+        return 200, {
+            "api_version": API_VERSION,
+            "ok": True,
+            "result": {
+                "monitor_id": res.monitor_id,
+                "status": res.status,
+                "delay_ms": res.delay_ms,
+                "probe_location": res.probe_location,
+                "detail": res.detail,
+            },
+        }
+
+    return 400, {"api_version": API_VERSION, "ok": False, "error": f"Неизвестное действие: {action}"}
+
+
+def execute_local_tool(body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+    """Запускает локальный сетевой инструмент (ping/dns/tcp/tls/http/traceroute)."""
+    from monitoring.tools_report import run_local_tool
+
+    tool = str(body.get("tool") or "").strip().lower()
+    target = str(body.get("target") or "").strip()
+    if not tool or not target:
+        return 400, {"api_version": API_VERSION, "ok": False, "error": "Укажите инструмент и цель"}
+    res = run_local_tool(tool, target, timeout_s=8.0)
+    return 200, {
+        "api_version": API_VERSION,
+        "ok": res.status == "ok",
+        "result": res.to_dict(),
+    }
+
+
+def read_diagnostic_report(
+    *,
+    data_dir: str,
+    runtime_dir: str,
+    env_path: str,
+    config_yaml: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Собирает комплексный диагностический отчёт с полным удалением секретов."""
+    from monitoring.mihomo_client import load_controller_config
+    from monitoring.notifications import load_notification_config
+    from monitoring.tools_report import build_diagnostic_report
+
+    secrets: List[str] = []
+    try:
+        _, tg, wh = load_notification_config(data_dir)
+        for s in (tg.bot_token, wh.url, wh.secret_header):
+            if s:
+                secrets.append(s)
+    except Exception:
+        pass
+    try:
+        if config_yaml and os.path.isfile(config_yaml):
+            cfg = load_controller_config(config_yaml)
+            if cfg.secret:
+                secrets.append(cfg.secret)
+    except Exception:
+        pass
+
+    return build_diagnostic_report(
+        worker_status=read_worker_status(data_dir=data_dir, runtime_dir=runtime_dir, env_path=env_path),
+        subscriptions=read_subscriptions(data_dir=data_dir)["subscriptions"],
+        services=read_services(data_dir=data_dir)["groups"],
+        incidents=read_incidents(data_dir=data_dir)["incidents"],
+        known_secrets=secrets,
+    )
+
+
 def read_summary(
     *,
     data_dir: str,

@@ -1100,6 +1100,8 @@ button.small.mon-btn-active{background:var(--accent);color:var(--accent-ink,#0b1
 .mon-notif-row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 .mon-notif-row input[type="text"],.mon-notif-row input[type="password"],.mon-notif-row input[type="url"]{flex:1 1 200px;min-width:0}
 .mon-notif-row input[type="number"]{width:84px}
+.mon-tools-wrap{display:flex;flex-direction:column;gap:14px}
+.mon-cmon-textarea{width:100%;min-height:84px;font-family:var(--mono,ui-monospace,monospace);font-size:12.5px}
 @media (max-width:660px){
   .mon-actions button,.mon-periods button,.mon-status-btns button{min-height:44px}
   .mon-search,.mon-select{flex:1 1 100%}
