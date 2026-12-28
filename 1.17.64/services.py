@@ -730,25 +730,46 @@ class _UnixHTTPConnection(http.client.HTTPConnection):
         self.sock = sock
 
 
+def provider_by_node(payload: Dict[str, Any]) -> Dict[str, Optional[str]]:
+    """Сопоставляет ноды с провайдерами. При совпадении имён выбирать наугад нельзя."""
+    owners: Dict[str, Optional[str]] = {}
+    providers = payload.get("providers")
+    if not isinstance(providers, dict):
+        return owners
+    for name, provider in providers.items():
+        if not name or not isinstance(provider, dict) or provider.get("vehicleType") == "Compatible":
+            continue
+        for node in provider.get("proxies") or []:
+            key = node.get("name") if isinstance(node, dict) else None
+            if isinstance(key, str) and key:
+                owners[key] = name if key not in owners else None
+    return owners
+
+
 def probe_proxy_delay(
     ctrl_cfg: ControllerConfig,
     proxy_name: str,
     url: str,
     *,
+    provider: Optional[str] = None,
     timeout_ms: int = 4000,
     max_bytes: int = 64 * 1024,
-) -> Tuple[bool, Optional[int]]:
-    """Выполняет активную проверку адреса через локальный /proxies/{name}/delay Mihomo."""
+) -> Tuple[Optional[bool], Optional[int]]:
+    """Проверяет один маршрут. None означает отсутствие результата от контроллера."""
     if not proxy_name or proxy_name.upper() in _BUILTIN_NON_PROXY:
-        return False, None
+        return None, None
     if not ctrl_cfg.unix_socket and ctrl_cfg.host.lower() not in LOOPBACK_HOSTS:
-        return False, None
+        return None, None
 
     t_ms = max(500, min(15000, int(timeout_ms)))
     sock_timeout = (t_ms / 1000.0) + 1.5
     quoted_name = urllib.parse.quote(proxy_name, safe="")
     qs = urllib.parse.urlencode({"url": url, "timeout": str(t_ms)})
-    path = f"/proxies/{quoted_name}/delay?{qs}"
+    if provider:
+        quoted_provider = urllib.parse.quote(provider, safe="")
+        path = f"/providers/proxies/{quoted_provider}/{quoted_name}/healthcheck?{qs}"
+    else:
+        path = f"/proxies/{quoted_name}/delay?{qs}"
 
     headers = {"Accept": "application/json", "Connection": "close"}
     if ctrl_cfg.secret:
@@ -763,15 +784,17 @@ def probe_proxy_delay(
         conn.request("GET", path, headers=headers)
         resp = conn.getresponse()
         raw = resp.read(max_bytes + 1)
-        if resp.status != 200 or len(raw) > max_bytes:
+        if resp.status in (503, 504):
             return False, None
+        if resp.status != 200 or len(raw) > max_bytes:
+            return None, None
         data = json.loads(raw.decode("utf-8"))
         delay = data.get("delay") if isinstance(data, dict) else None
-        if isinstance(delay, (int, float)) and delay > 0:
-            return True, int(delay)
-        return False, None
+        if isinstance(delay, int) and not isinstance(delay, bool) and delay >= 0:
+            return (True, delay) if delay else (False, None)
+        return None, None
     except (OSError, http.client.HTTPException, ValueError):
-        return False, None
+        return None, None
     finally:
         if conn is not None:
             try:

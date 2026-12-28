@@ -1433,6 +1433,97 @@ def make_handler(docroot, state_dir=None, runtime_dir=None, app_dir=None):
                 self._send_json(sc, pl)
                 return
 
+            if sub == "custom-monitors":
+                if self.command == "POST":
+                    body = self._read_json()
+                    if body is None:
+                        return
+                    sc, pl = monitoring_api.mutate_custom_monitors(body, data_dir=paths["data_dir"])
+                    self._send_json(sc, pl)
+                    return
+                if self.command in ("GET", "HEAD"):
+                    self._send_json(200, monitoring_api.read_custom_monitors(data_dir=paths["data_dir"]))
+                    return
+                self._send_json_with_headers(
+                    405, {"error": "method_not_allowed"}, (("Allow", "GET, HEAD, POST"),)
+                )
+                return
+
+            if sub == "tool-run":
+                if self.command != "POST":
+                    self._send_json_with_headers(
+                        405, {"error": "method_not_allowed"}, (("Allow", "POST"),)
+                    )
+                    return
+                body = self._read_json()
+                if body is None:
+                    return
+                sc, pl = monitoring_api.execute_local_tool(body)
+                self._send_json(sc, pl)
+                return
+
+            if sub == "report":
+                if self.command not in ("GET", "HEAD"):
+                    self._send_json_with_headers(
+                        405, {"error": "method_not_allowed"}, (("Allow", "GET, HEAD"),)
+                    )
+                    return
+                self._send_json(
+                    200,
+                    monitoring_api.read_diagnostic_report(
+                        data_dir=paths["data_dir"],
+                        runtime_dir=paths["runtime_dir"],
+                        env_path=paths["env_path"],
+                        config_yaml=paths.get("config_yaml"),
+                    ),
+                )
+                return
+
+            if sub == "notifications/test":
+                if self.command != "POST":
+                    self._send_json_with_headers(
+                        405, {"error": "method_not_allowed"}, (("Allow", "POST"),)
+                    )
+                    return
+                body = self._read_json()
+                if body is None:
+                    return
+                sc, pl = monitoring_api.send_test_notification(body, data_dir=paths["data_dir"])
+                self._send_json(sc, pl)
+                return
+
+            if sub == "notifications":
+                if self.command == "POST":
+                    body = self._read_json()
+                    if body is None:
+                        return
+                    sc, pl = monitoring_api.update_notifications(body, data_dir=paths["data_dir"])
+                    self._send_json(sc, pl)
+                    return
+                if self.command in ("GET", "HEAD"):
+                    self._send_json(200, monitoring_api.read_notifications(data_dir=paths["data_dir"]))
+                    return
+                self._send_json_with_headers(
+                    405, {"error": "method_not_allowed"}, (("Allow", "GET, HEAD, POST"),)
+                )
+                return
+
+            if sub == "node-prefs":
+                if self.command == "POST":
+                    body = self._read_json()
+                    if body is None:
+                        return
+                    sc, pl = monitoring_api.update_node_prefs(body, data_dir=paths["data_dir"])
+                    self._send_json(sc, pl)
+                    return
+                if self.command in ("GET", "HEAD"):
+                    self._send_json(200, monitoring_api.read_node_prefs(data_dir=paths["data_dir"]))
+                    return
+                self._send_json_with_headers(
+                    405, {"error": "method_not_allowed"}, (("Allow", "GET, HEAD, POST"),)
+                )
+                return
+
             if sub == "settings":
                 if self.command == "POST":
                     body = self._read_json()

@@ -15,6 +15,8 @@
 from collections import deque
 from dataclasses import dataclass, field
 import json
+import os
+import tempfile
 import time
 import urllib.request
 from typing import Callable, Deque, Dict, List, Optional, Sequence, Set, Tuple
@@ -347,3 +349,125 @@ class ExternalNotifier:
             if res.channel == channel:
                 return res
         return DeliveryResult(channel, False, False, "channel_disabled")
+
+
+def _atomic_write_private_json(path: str, data: object) -> None:
+    parent = os.path.dirname(os.path.abspath(path))
+    os.makedirs(parent, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(prefix=".mst-notif-", suffix=".tmp", dir=parent)
+    try:
+        try:
+            os.fchmod(fd, 0o600)
+        except OSError:
+            pass
+        payload = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(payload)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, path)
+    finally:
+        if os.path.exists(tmp_path):
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+
+
+def load_notification_config(data_dir: str) -> Tuple[QuietHours, TelegramConfig, WebhookConfig]:
+    """Читает notifications_config.json (по умолчанию все внешние каналы выключены)."""
+    path = os.path.join(data_dir, "notifications_config.json")
+    if not os.path.isfile(path):
+        return QuietHours(enabled=False), TelegramConfig(enabled=False), WebhookConfig(enabled=False)
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            raw = json.load(fh)
+    except (OSError, ValueError):
+        return QuietHours(enabled=False), TelegramConfig(enabled=False), WebhookConfig(enabled=False)
+    if not isinstance(raw, dict):
+        return QuietHours(enabled=False), TelegramConfig(enabled=False), WebhookConfig(enabled=False)
+
+    qh_raw = raw.get("quiet_hours") if isinstance(raw.get("quiet_hours"), dict) else {}
+    qh = QuietHours(
+        enabled=bool(qh_raw.get("enabled", False)),
+        start_hour=int(qh_raw.get("start_hour", 23)) % 24,
+        end_hour=int(qh_raw.get("end_hour", 7)) % 24,
+    )
+    tg_raw = raw.get("telegram") if isinstance(raw.get("telegram"), dict) else {}
+    tg = TelegramConfig(
+        enabled=bool(tg_raw.get("enabled", False)),
+        bot_token=str(tg_raw.get("bot_token") or ""),
+        chat_id=str(tg_raw.get("chat_id") or ""),
+    )
+    wh_raw = raw.get("webhook") if isinstance(raw.get("webhook"), dict) else {}
+    wh = WebhookConfig(
+        enabled=bool(wh_raw.get("enabled", False)),
+        url=str(wh_raw.get("url") or ""),
+        secret_header=str(wh_raw.get("secret_header") or ""),
+    )
+    return qh, tg, wh
+
+
+def save_notification_config(
+    data_dir: str,
+    *,
+    quiet_hours: QuietHours,
+    telegram: TelegramConfig,
+    webhook: WebhookConfig,
+) -> str:
+    """Атомарно сохраняет notifications_config.json с правами 0600."""
+    path = os.path.join(data_dir, "notifications_config.json")
+    _atomic_write_private_json(
+        path,
+        {
+            "version": 1,
+            "quiet_hours": {
+                "enabled": quiet_hours.enabled,
+                "start_hour": quiet_hours.start_hour,
+                "end_hour": quiet_hours.end_hour,
+            },
+            "telegram": {
+                "enabled": telegram.enabled,
+                "bot_token": telegram.bot_token,
+                "chat_id": telegram.chat_id,
+            },
+            "webhook": {
+                "enabled": webhook.enabled,
+                "url": webhook.url,
+                "secret_header": webhook.secret_header,
+            },
+        },
+    )
+    return path
+
+
+def public_notification_config(data_dir: str) -> Dict[str, object]:
+    """Возвращает публичное представление настроек уведомлений без секретов."""
+    qh, tg, wh = load_notification_config(data_dir)
+    return {
+        "quiet_hours": {
+            "enabled": qh.enabled,
+            "start_hour": qh.start_hour,
+            "end_hour": qh.end_hour,
+        },
+        "telegram": tg.public_dict(),
+        "webhook": wh.public_dict(),
+    }
+
+
+def load_notification_inbox(data_dir: str) -> List[Dict[str, object]]:
+    path = os.path.join(data_dir, "notifications_inbox.json")
+    if not os.path.isfile(path):
+        return []
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            raw = json.load(fh)
+        return raw if isinstance(raw, list) else []
+    except (OSError, ValueError):
+        return []
+
+
+def save_notification_inbox(data_dir: str, events: Sequence[Dict[str, object]]) -> str:
+    path = os.path.join(data_dir, "notifications_inbox.json")
+    _atomic_write_private_json(path, list(events)[-100:])
+    return path
