@@ -304,6 +304,15 @@ class MonitoringWorkerTests(unittest.TestCase):
         self.assertGreaterEqual(len(incs), 1)
         self.assertTrue(any("claude.ai" in str(it.get("object_id", "")) for it in incs))
 
+        # HTTP-подписка sub_a также сохранена в subscriptions_state.json
+        subs_path = os.path.join(cfg.data_dir, "subscriptions_state.json")
+        self.assertTrue(os.path.isfile(subs_path))
+        with open(subs_path, "r", encoding="utf-8") as fh:
+            subs = json.load(fh)
+        self.assertEqual(len(subs), 1)
+        self.assertEqual(subs[0]["name"], "sub_a")
+        self.assertEqual(subs[0]["active_count"], 1)
+
 
 suite = unittest.defaultTestLoader.loadTestsFromTestCase(MonitoringWorkerTests)
 result = unittest.TextTestRunner(verbosity=2).run(suite)

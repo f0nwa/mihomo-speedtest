@@ -688,6 +688,7 @@ def read_summary(
         "service_targets": read_service_targets(data_dir=data_dir, services_tsv=services_tsv)["groups"],
         "service_suggestions_count": suggs_count,
         "settings": read_monitoring_settings(env_path=env_path),
+        "subscriptions": read_subscriptions(data_dir=data_dir)["subscriptions"],
         "switches": read_switches(data_dir=data_dir)["intents"],
         "incidents": read_incidents(data_dir=data_dir)["incidents"],
         "logs": read_logs(runtime_dir=runtime_dir)["logs"],

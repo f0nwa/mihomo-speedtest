@@ -210,7 +210,7 @@ function parseUrlIntent() {
     var params = new URLSearchParams(location.search || '');
     var tab = params.get('tab');
     var node = params.get('node');
-    if (tab && (tab === 'overview' || tab === 'nodes' || tab === 'services' || tab === 'incidents' || tab === 'logs')) {
+    if (tab && (tab === 'overview' || tab === 'nodes' || tab === 'services' || tab === 'subscriptions' || tab === 'incidents' || tab === 'logs')) {
       viewState.tab = tab;
     }
     if (node) {
@@ -252,6 +252,7 @@ export function renderMonitoring() {
   var servicesData = [];
   var serviceTargetsData = {};
   var settingsData = null;
+  var subscriptionsData = [];
   var switchesData = [];
   var incidentsData = [];
   var logsData = [];
@@ -364,6 +365,7 @@ export function renderMonitoring() {
       ['overview', 'Обзор'],
       ['nodes', 'Ноды (' + nodesData.length + ')'],
       ['services', 'Сервисы (' + servicesData.length + ')'],
+      ['subscriptions', 'Подписки (' + subscriptionsData.length + ')'],
       ['incidents', 'Инциденты (' + incidentsData.length + ')'],
       ['logs', 'Журнал']
     ].forEach(function (item) {
@@ -1283,6 +1285,108 @@ export function renderMonitoring() {
     return c;
   }
 
+  function fmtBytes(b) {
+    if (b === null || b === undefined || !isFinite(b)) { return '-'; }
+    var gb = b / (1024 * 1024 * 1024);
+    if (gb >= 1024) { return (gb / 1024).toFixed(2) + ' ТБ'; }
+    if (gb >= 1) { return gb.toFixed(1) + ' ГБ'; }
+    return Math.round(b / (1024 * 1024)) + ' МБ';
+  }
+
+  function fmtDateShort(ts) {
+    if (!ts) { return '-'; }
+    var d = new Date(ts * 1000);
+    function p(n) { return (n < 10 ? '0' : '') + n; }
+    return p(d.getDate()) + '.' + p(d.getMonth() + 1) + '.' + d.getFullYear();
+  }
+
+  function renderSubscriptions() {
+    var c = card();
+    c.appendChild(el('h3', null, 'Подписки и квоты (' + subscriptionsData.length + ')'));
+    if (!subscriptionsData.length) {
+      c.appendChild(el('p', 'hint', 'Данных по HTTP-подпискам пока нет - они появятся после ближайшего цикла опроса воркера.'));
+      return c;
+    }
+
+    var grid = el('div', 'mon-sub-grid');
+    subscriptionsData.forEach(function (sub) {
+      var box = el('div', 'mon-sub-card');
+      var head = el('div', 'mon-head-row');
+      var title = el('div', 'mon-title-row');
+      title.appendChild(el('strong', null, sub.name));
+      var okRatio = sub.active_count ? (sub.alive_count + ' / ' + sub.active_count + ' живых') : '0 нод';
+      var stCls = sub.alive_count === 0 && sub.active_count > 0 ? 'mon-pill-err'
+        : (sub.alive_count < sub.active_count ? 'mon-pill-warn' : 'mon-pill-ok');
+      title.appendChild(el('span', 'mon-pill ' + stCls, okRatio));
+      head.appendChild(title);
+
+      var openNodesBtn = el('button', 'small', 'Ноды');
+      openNodesBtn.type = 'button';
+      openNodesBtn.addEventListener('click', function () {
+        viewState.provider = sub.name;
+        viewState.tab = 'nodes';
+        syncView(true);
+      });
+      head.appendChild(openNodesBtn);
+      box.appendChild(head);
+
+      var statsParts = [];
+      if (typeof sub.avg_delay_ms === 'number' && sub.avg_delay_ms > 0) {
+        statsParts.push('средний пинг ' + Math.round(sub.avg_delay_ms) + ' мс');
+      }
+      if (sub.archived_count > 0) {
+        statsParts.push('в архиве: ' + sub.archived_count);
+      }
+      if (statsParts.length) {
+        box.appendChild(el('div', 'hint', statsParts.join(' · ')));
+      }
+
+      if (sub.last_error) {
+        box.appendChild(el('div', 'mon-pill mon-pill-warn', 'Ошибка API: ' + sub.last_error));
+      }
+
+      var q = sub.quota || { status: 'no_data' };
+      if (q.status === 'ok') {
+        var qMeta = [];
+        if (q.total_bytes) {
+          qMeta.push('Трафик: ' + fmtBytes(q.used_bytes) + ' / ' + fmtBytes(q.total_bytes) +
+            (q.used_pct !== null && q.used_pct !== undefined ? (' (' + q.used_pct + '%)') : ''));
+        }
+        if (q.expire_ts) {
+          var expired = q.expire_ts * 1000 < Date.now();
+          qMeta.push(expired ? ('Истекла ' + fmtDateShort(q.expire_ts)) : ('Действует до ' + fmtDateShort(q.expire_ts)));
+        }
+        if (qMeta.length) {
+          box.appendChild(el('div', 'hint', qMeta.join(' · ')));
+        }
+        if (typeof q.used_pct === 'number') {
+          var bar = el('div', 'mon-quota-bar');
+          var fill = el('div', 'mon-quota-fill' + (q.used_pct >= 90 ? ' err' : (q.used_pct >= 75 ? ' warn' : '')));
+          fill.style.width = Math.min(100, Math.max(0, q.used_pct)) + '%';
+          bar.appendChild(fill);
+          box.appendChild(bar);
+        }
+      } else {
+        box.appendChild(el('div', 'hint', 'Квота: нет данных от провайдера'));
+      }
+
+      if (sub.archived_count > 0 && sub.nodes && sub.nodes.length) {
+        var archNodes = sub.nodes.filter(function (n) { return n.lifecycle === 'archived'; });
+        if (archNodes.length) {
+          var det = el('details');
+          det.appendChild(el('summary', 'hint', 'Архивные ноды (' + archNodes.length + ')'));
+          archNodes.slice(0, 20).forEach(function (an) {
+            det.appendChild(el('div', 'hint', an.name + (an.node_type ? (' · ' + an.node_type) : '')));
+          });
+          box.appendChild(det);
+        }
+      }
+      grid.appendChild(box);
+    });
+    c.appendChild(grid);
+    return c;
+  }
+
   function mountIncidentsTab() {
     var c = card();
     var controls = el('div', 'mon-controls');
@@ -1428,6 +1532,8 @@ export function renderMonitoring() {
         replaceChildren(bodySlot, nodesView.wrap);
       } else if (viewState.tab === 'services') {
         replaceChildren(bodySlot, renderServices());
+      } else if (viewState.tab === 'subscriptions') {
+        replaceChildren(bodySlot, renderSubscriptions());
       } else if (viewState.tab === 'incidents') {
         incidentsView = mountIncidentsTab();
         replaceChildren(bodySlot, incidentsView.card);
@@ -1452,6 +1558,8 @@ export function renderMonitoring() {
         return;
       }
       replaceChildren(bodySlot, renderServices());
+    } else if (viewState.tab === 'subscriptions') {
+      replaceChildren(bodySlot, renderSubscriptions());
     } else {
       replaceChildren(bodySlot, renderOverview(statusData));
     }
@@ -1497,6 +1605,7 @@ export function renderMonitoring() {
       servicesData = (data && data.services) || [];
       if (data && data.service_targets) { serviceTargetsData = data.service_targets; }
       if (data && data.settings) { settingsData = data.settings; }
+      if (data && Array.isArray(data.subscriptions)) { subscriptionsData = data.subscriptions; }
       if (data && typeof data.service_suggestions_count === 'number') {
         suggestionsCount = data.service_suggestions_count;
       }

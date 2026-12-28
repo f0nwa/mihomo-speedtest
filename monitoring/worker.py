@@ -48,6 +48,8 @@ from monitoring.services import (
     save_services_snapshot,
 )
 from monitoring.storage import BlockStore, RawPoint
+from monitoring.subscriptions import SubscriptionTracker, save_subscriptions_snapshot
+from monitoring.switcher import SafeSelectorSwitcher, make_mihomo_selector_transport
 
 
 NS_PER_SEC = 1_000_000_000
@@ -213,6 +215,7 @@ class MonitoringWorker:
         )
         self.incident_engine = IncidentEngine()
         self.service_tracker = ServiceHistoryTracker(max_slots=48, allow_direct=False)
+        self.sub_tracker = SubscriptionTracker()
         self.coordinator = JobCoordinator(config.tmp_dir)
         self.collector = PassiveCollector()
 
@@ -236,6 +239,7 @@ class MonitoringWorker:
         self._active_service_interval_s: float = float(config.service_check_interval_s)
         self._active_profile: str = "balanced"
         self._last_incidents_sig: str = ""
+        self._last_subs_sig: str = ""
         self._last_service_skip_logged: bool = False
         self._last_poll_ts: Optional[float] = None
         self._last_success_ts: Optional[float] = None
@@ -452,6 +456,7 @@ class MonitoringWorker:
                 self._api_error_count += 1
                 self._last_error = str(exc)
                 self._log("warn", f"Ошибка чтения провайдера {prov_name}: {exc}")
+                self.sub_tracker.record_api_error(prov_name, str(exc))
                 continue
             except ControllerError as exc:
                 self._last_error = str(exc)
@@ -515,15 +520,47 @@ class MonitoringWorker:
                     )
                 new_points_in_tick += 1
 
+            # Обновляем сравнение подписок и квот для HTTP-провайдеров (без доп. запросов)
+            if str(payload.get("vehicleType") or "") == "HTTP":
+                sub_nodes: List[Dict[str, object]] = []
+                for pnode in proxies:
+                    if not isinstance(pnode, dict):
+                        continue
+                    nname = str(pnode.get("name") or "")
+                    if not nname:
+                        continue
+                    reg_entry = self._series_by_key.get(f"{prov_name}\x00{nname}") or {}
+                    sub_nodes.append({
+                        "name": nname,
+                        "type": str(pnode.get("type") or ""),
+                        "last_ok": reg_entry.get("last_ok"),
+                        "last_delay_ms": reg_entry.get("last_delay_ms"),
+                    })
+                self.sub_tracker.update_from_snapshot(
+                    prov_name,
+                    vehicle_type="HTTP",
+                    nodes=sub_nodes,
+                    subscription_info=payload.get("subscriptionInfo") if isinstance(payload.get("subscriptionInfo"), dict) else None,
+                )
+
         if had_provider_ok or not names:
             self._last_success_ts = now_s
         self._points_collected += new_points_in_tick
+
+        # Сохраняем снимок подписок и квот при изменении
+        self._persist_subscriptions_if_changed()
 
         # Периодическая активная проверка проксируемых сервисов под координатором
         try:
             self._run_service_checks(now_s, mono_s)
         except Exception as exc:
             self._log("error", f"Ошибка проверки сервисов: {exc}")
+
+        # Автовозврат временных переключений Selector по таймеру
+        try:
+            self._evaluate_due_switches()
+        except Exception as exc:
+            self._log("warn", f"Ошибка проверки таймеров возврата Selector: {exc}")
 
         # Сохранение подтверждённых инцидентов при изменении
         if self.config.enable_incidents:
@@ -563,6 +600,39 @@ class MonitoringWorker:
             self._last_incidents_sig = sig
         except OSError as exc:
             self._log("error", f"Ошибка сохранения incidents.json: {exc}")
+
+    def _persist_subscriptions_if_changed(self) -> None:
+        summary = self.sub_tracker.compare_subscriptions()
+        if not summary:
+            return
+        sig = json.dumps(summary, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        if sig == self._last_subs_sig:
+            return
+        try:
+            save_subscriptions_snapshot(self.config.data_dir, summary)
+            self._last_subs_sig = sig
+        except OSError as exc:
+            self._log("error", f"Ошибка сохранения subscriptions_state.json: {exc}")
+
+    def _evaluate_due_switches(self) -> None:
+        intents_path = os.path.join(self.config.data_dir, "switch_intents.json")
+        if not os.path.isfile(intents_path):
+            return
+        get_px, put_sel = make_mihomo_selector_transport(self.client.config)
+        switcher = SafeSelectorSwitcher(
+            self.config.data_dir,
+            get_proxies_fn=get_px,
+            put_selector_fn=put_sel,
+            now_fn=self._now,
+        )
+        outcomes = switcher.evaluate_due_reverts()
+        for out in outcomes:
+            if out.intent is None:
+                continue
+            if out.ok:
+                self._log("info", f"Автовозврат группы {out.intent.group} -> {out.intent.previous_now}")
+            else:
+                self._log("warn", f"Конфликт автовозврата {out.intent.group}: {out.reason}")
 
     def _run_service_checks(self, now_s: float, mono_s: float) -> None:
         tsv_path = self.config.services_tsv_path

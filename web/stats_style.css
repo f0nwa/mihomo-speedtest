@@ -1083,6 +1083,12 @@ button.small.mon-btn-active{background:var(--accent);color:var(--accent-ink,#0b1
 .mon-settings-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(280px,100%),1fr));gap:14px;margin-top:10px}
 .mon-setting-item{display:flex;flex-direction:column;gap:8px}
 .mon-setting-item label{margin:0;font-weight:600;font-size:13px}
+.mon-sub-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr));gap:12px;margin-top:10px}
+.mon-sub-card{border:1px solid var(--line);border-radius:8px;padding:12px 14px;background:var(--bg,#0e151b);display:flex;flex-direction:column;gap:8px}
+.mon-quota-bar{height:6px;border-radius:999px;background:var(--line);overflow:hidden}
+.mon-quota-fill{height:100%;background:var(--accent,#2dd4bf);border-radius:999px}
+.mon-quota-fill.warn{background:#fbbf24}
+.mon-quota-fill.err{background:#f87171}
 @media (max-width:660px){
   .mon-actions button,.mon-periods button,.mon-status-btns button{min-height:44px}
   .mon-search,.mon-select{flex:1 1 100%}
