@@ -8,8 +8,8 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 JS=$ROOT/web/stats_app_diag.js
 [ -f "$JS" ] || fail "нет web/stats_app_diag.js"
 
-grep -q "path: '/monitoring/diag'" "$ROOT/web/stats_app.js" || fail "нет подвкладки /monitoring/diag в NAV_LAYOUT"
-grep -q "'/diag': '/monitoring/diag'" "$ROOT/web/stats_app.js" || fail "нет алиаса /diag -> /monitoring/diag"
+grep -q "'/monitoring/diag': '/monitoring'" "$ROOT/web/stats_app.js" || fail "нет алиаса /monitoring/diag -> /monitoring"
+grep -q "'/diag': '/monitoring'" "$ROOT/web/stats_app.js" || fail "нет алиаса /diag -> /monitoring"
 grep -q "path === '/monitoring/diag'" "$ROOT/web/stats_app.js" || fail "нет ветки /monitoring/diag в render()"
 grep -q "stopDiagPolling()" "$ROOT/web/stats_app.js" || fail "render() не останавливает опрос диагностики"
 grep -q '"app-diag.js": "stats_app_diag.js"' "$ROOT/web/stats_httpd.py" || fail "app-diag.js не раздаётся"
