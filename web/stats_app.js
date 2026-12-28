@@ -25,7 +25,9 @@ import { renderMonitoring, stopMonitoringPolling } from './app-monitoring.js';
 // в последнем разделе «Система» (docs/plans/13-разделы-панели.md).
 export var NAV_LAYOUT = [
   { id: 'stats', title: 'Статистика', pages: [
-    { path: '/stats', label: 'Статистика', also: ['/'] }
+    { path: '/stats', label: 'Сводка', title: 'Статистика', also: ['/'] },
+    { path: '/stats/nodes', label: 'Ноды', title: 'Статистика: Ноды' },
+    { path: '/stats/availability', label: 'Доступность', title: 'Статистика: Доступность' }
   ] },
   { id: 'monitoring', title: 'Мониторинг', pages: [
     { path: '/monitoring', label: 'Наблюдение', title: 'Мониторинг' },
@@ -185,6 +187,10 @@ window.addEventListener('popstate', function () {
   } else {
     loadAuth();
   }
+});
+
+window.addEventListener('mst:nav-sync', function (e) {
+  if (session.auth && e && e.detail) { updateActiveNav(e.detail); }
 });
 
 function stopAllViews() {

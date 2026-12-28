@@ -56,6 +56,9 @@ assert.strictEqual(canonicalPath('/'), '/');
 
 assert.strictEqual(findNavPage('/').section.id, 'stats');
 assert.strictEqual(findNavPage('/stats').section.id, 'stats');
+assert.strictEqual(findNavPage('/stats/nodes').section.id, 'stats');
+assert.strictEqual(findNavPage('/stats/availability').section.id, 'stats');
+assert.strictEqual(NAV_LAYOUT.find((s) => s.id === 'stats').pages.length, 3, 'в Статистике должно быть 3 страницы');
 assert.strictEqual(findNavPage('/diag').section.id, 'monitoring');
 assert.strictEqual(findNavPage('/diag').page.path, '/monitoring/diag');
 assert.strictEqual(findNavPage('/files').section.id, 'config');
