@@ -257,5 +257,258 @@ finally:
     srv.server_close()
 
 assert "403" not in RADAR_EXPECTED_STATUS and "451" not in RADAR_EXPECTED_STATUS
+
+# 7. Порция 2: критерий HTTP-кодов и передача expected в probe_proxy_delay
+from monitoring.radar import (
+    RADAR_FINDINGS_FILENAME,
+    RADAR_PREFS_FILENAME,
+    RadarTrigger,
+    is_radar_http_code_ok,
+    load_radar_findings,
+    load_radar_prefs,
+    resolve_bypass_group,
+    save_radar_prefs,
+    verify_radar_trigger,
+)
+from monitoring.services import probe_proxy_delay
+from monitoring.worker import MonitoringWorker, WorkerConfig
+
+for ok_code in (200, 204, 301, 401, 404, 405):
+    assert is_radar_http_code_ok(ok_code) is True, ok_code
+for bad_code in (403, 429, 451, 500, 502, 503, 504, None):
+    assert is_radar_http_code_ok(bad_code) is False, bad_code
+
+# Проверка реальной передачи query-параметра expected в probe_proxy_delay
+seen_queries = []
+
+
+class ExpectedCheckHandler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, fmt, *args):
+        pass
+
+    def do_GET(self):
+        seen_queries.append(self.path)
+        body = b'{"delay":73}'
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+srv2 = http.server.ThreadingHTTPServer(("127.0.0.1", 0), ExpectedCheckHandler)
+t2 = threading.Thread(target=srv2.serve_forever, daemon=True)
+t2.start()
+try:
+    cfg2 = ControllerConfig(host="127.0.0.1", port=srv2.server_address[1])
+    ok_d, ms_d = probe_proxy_delay(cfg2, "Заблок. сервисы", "https://api2.cursor.com", expected=RADAR_EXPECTED_STATUS)
+    assert ok_d is True and ms_d == 73
+    assert seen_queries and "expected=200-402" in seen_queries[0], seen_queries
+finally:
+    srv2.shutdown()
+    srv2.server_close()
+
+# 8. Двухступенчатый автоподбор verify_radar_trigger
+proxies_map = {
+    "Заблок. сервисы": {"type": "Selector", "now": "⚡ Быстрый пул", "all": ["⚡ Быстрый пул", "DIRECT"]},
+    "⚡ Быстрый пул": {"type": "URLTest", "now": "FI-03", "all": ["FI-03", "DE-01"]},
+}
+providers_payload = {
+    "providers": {
+        "sub_eu": {
+            "vehicleType": "HTTP",
+            "proxies": [
+                {"name": "DE-01", "type": "Vless", "alive": True},
+                {"name": "FI-03", "type": "Vless", "alive": True},
+                {"name": "NL-02", "type": "Trojan", "alive": True},
+                {"name": "US-04", "type": "Vless", "alive": True},
+                {"name": "SE-05", "type": "Vless", "alive": True},
+            ],
+        }
+    }
+}
+bgrp, bchain = resolve_bypass_group(proxies_map)
+assert bgrp == "Заблок. сервисы" and bchain == ["⚡ Быстрый пул", "FI-03"]
+
+trig_cursor = RadarTrigger("cursor.com", "api2.cursor.com", 4, 100.0, 110.0, "tls_freeze", "0 B")
+
+# 8a. DIRECT вернул ok (живой API 404) -> ложная тревога, 0 прокси-запросов
+proxy_calls = []
+res_direct_ok = verify_radar_trigger(
+    trig_cursor,
+    proxies_map=proxies_map,
+    providers_payload=providers_payload,
+    direct_fn=lambda url: {"status": "ok", "delay_ms": 40, "http_code": 404, "detail": "HTTP 404"},
+    probe_fn=lambda n, p, u, e: (proxy_calls.append((n, p, u, e)) or (True, 50)),
+    now_wall=1766960100.0,
+    now_mono=115.0,
+)
+assert res_direct_ok is None and len(proxy_calls) == 0
+
+# 8b. Ступень 1 (group_ok): DIRECT упал, группа общего обхода ответила за 1 запрос
+proxy_calls.clear()
+res_grp = verify_radar_trigger(
+    trig_cursor,
+    proxies_map=proxies_map,
+    providers_payload=providers_payload,
+    direct_fn=lambda url: {"status": "fail", "delay_ms": 4000, "http_code": None, "detail": "Таймаут"},
+    probe_fn=lambda n, p, u, e: (proxy_calls.append((n, p, u, e)) or (True, 68)),
+    now_wall=1766960100.0,
+    now_mono=115.0,
+)
+assert res_grp is not None
+assert res_grp.verdict == "group_ok" and res_grp.recommended_group == "Заблок. сервисы"
+assert res_grp.delay_ms == 68 and res_grp.checked_nodes == 1
+assert len(proxy_calls) == 1 and proxy_calls[0][3] == RADAR_EXPECTED_STATUS
+
+# 8c. Ступень 2 (node_ok): группа получила отказ (403), ранняя остановка на 2 рабочих нодах
+trig_civit = RadarTrigger("civitai.com", "civitai.com", 3, 200.0, 220.0, "dial_error", "reset")
+stage2_calls = []
+
+
+def _fake_probe_stage2(name, provider, url, expected):
+    stage2_calls.append((name, url, expected))
+    if name == "Заблок. сервисы":
+        return (False, None)
+    if "cloudflare" in url:
+        return (True, 55)
+    # FI-03 заблокирована, NL-02 = 110 мс, DE-01 = 64 мс -> ранняя остановка на 2 ok (US-04/SE-05 не проверяются)
+    if name == "FI-03":
+        return (False, None)
+    if name == "NL-02":
+        return (True, 110)
+    if name == "DE-01":
+        return (True, 64)
+    return (True, 200)
+
+
+res_node = verify_radar_trigger(
+    trig_civit,
+    proxies_map=proxies_map,
+    providers_payload=providers_payload,
+    rating_by_name={"FI-03": 98, "NL-02": 95, "DE-01": 94, "US-04": 90, "SE-05": 80},
+    direct_fn=lambda url: {"status": "blocked", "delay_ms": 120, "http_code": 451, "detail": "HTTP 451"},
+    probe_fn=_fake_probe_stage2,
+    now_wall=1766960200.0,
+    now_mono=225.0,
+    stage2_limit=10,
+    stage2_target_ok=2,
+)
+assert res_node is not None
+assert res_node.verdict == "node_ok" and res_node.best_node == "DE-01" and res_node.delay_ms == 64
+# Проверено 1 группа + 3 ноды (FI-03, NL-02, DE-01), US-04 и SE-05 не трогались
+tested_names = {c[0] for c in stage2_calls}
+assert "US-04" not in tested_names and "SE-05" not in tested_names
+
+# 8d. unresolved: ни группа, ни ноды не открыли хост
+res_unres = verify_radar_trigger(
+    trig_civit,
+    proxies_map=proxies_map,
+    providers_payload=providers_payload,
+    direct_fn=lambda url: {"status": "fail", "delay_ms": 4000, "http_code": None, "detail": "Таймаут"},
+    probe_fn=lambda n, p, u, e: (True, 50) if "cloudflare" in u else (False, None),
+    now_wall=1766960300.0,
+    now_mono=230.0,
+    stage2_limit=3,
+)
+assert res_unres is not None and res_unres.verdict == "unresolved"
+
+# 9. Интеграция с MonitoringWorker: выключен по умолчанию -> включение -> находка в /tmp -> замок и память
+class FakeClient:
+    def __init__(self):
+        self.config = ControllerConfig(host="127.0.0.1", port=9090)
+        self.proxies_calls = 0
+
+    def get_version(self):
+        return {"version": "v1.19.34"}
+
+    def get_proxies(self):
+        self.proxies_calls += 1
+        return {"proxies": proxies_map}
+
+    def get_all_providers(self):
+        return providers_payload
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    data_dir = os.path.join(tmp, "data")
+    run_dir = os.path.join(tmp, "run")
+    os.makedirs(data_dir, exist_ok=True)
+    os.makedirs(run_dir, exist_ok=True)
+
+    clk = {"now": 1766961000.0, "mono": 1000.0, "rss": 20 * 1024}
+    conns_calls = {"n": 0}
+
+    def _fake_conns():
+        conns_calls["n"] += 1
+        return {"connections": []}
+
+    fake_client = FakeClient()
+    wcfg = WorkerConfig(
+        data_dir=data_dir,
+        tmp_dir=run_dir,
+        provider_names=(),
+        poll_interval_s=60.0,
+        max_rss_kib=48 * 1024,
+    )
+    worker = MonitoringWorker(
+        fake_client,
+        wcfg,
+        rss_fn=lambda: clk["rss"],
+        now_fn=lambda: clk["now"],
+        mono_fn=lambda: clk["mono"],
+        radar_direct_fn=lambda url: {"status": "fail", "delay_ms": 4000, "http_code": None, "detail": "Таймаут"},
+        radar_probe_fn=lambda n, p, u, e: (True, 65),
+        radar_conns_fn=_fake_conns,
+        radar_enable_log_stream=False,
+        radar_verify_interval_s=0.0,
+        radar_min_span_s=4.0,
+    )
+
+    # По умолчанию радар выключен: 0 вызовов /connections и /proxies
+    st0 = worker.run_once()
+    assert st0["radar"]["enabled"] is False
+    assert conns_calls["n"] == 0 and fake_client.proxies_calls == 0
+
+    # Включаем радар через radar_prefs.json (как сделает API)
+    save_radar_prefs(data_dir, {"enabled": True, "min_failures": 3, "window_s": 180, "ignored": []})
+    assert load_radar_prefs(data_dir)["enabled"] is True
+
+    # Подаём 3 сбоя с разносом 6 с
+    worker.radar.ingest_signal(RadarSignal("api2.cursor.com", 443, "dial_error", "timeout", 1001.0))
+    worker.radar.ingest_signal(RadarSignal("api2.cursor.com", 443, "dial_error", "timeout", 1004.0))
+    tr_ok = worker.radar.ingest_signal(RadarSignal("api2.cursor.com", 443, "dial_error", "timeout", 1007.0))
+    assert tr_ok is not None
+
+    # При занятом замке speedtest верификация откладывается
+    lock_acq = worker.coordinator.acquire("speedtest")
+    assert lock_acq.acquired and lock_acq.lease is not None
+    clk["mono"] = 1020.0
+    worker.run_once()
+    assert fake_client.proxies_calls == 0
+    worker.coordinator.release(lock_acq.lease.job_id)
+
+    # После освобождения замка воркер верифицирует кандидата и пишет radar_findings.json в /tmp (run_dir)
+    clk["mono"] = 1040.0
+    clk["now"] = 1766961040.0
+    st1 = worker.run_once()
+    assert st1["radar"]["enabled"] is True and st1["radar"]["new_count"] == 1
+    assert fake_client.proxies_calls == 1
+    assert os.path.isfile(os.path.join(run_dir, RADAR_FINDINGS_FILENAME))
+    snap_tmp = load_radar_findings(run_dir)
+    assert len(snap_tmp["findings"]) == 1 and snap_tmp["findings"][0]["base_domain"] == "cursor.com"
+    assert snap_tmp["findings"][0]["verdict"] == "group_ok"
+    # Находки не пишутся в data_dir (/opt)
+    assert not os.path.exists(os.path.join(data_dir, RADAR_FINDINGS_FILENAME))
+    assert os.path.isfile(os.path.join(data_dir, RADAR_PREFS_FILENAME))
+
+    # При превышении RSS радар приостанавливается
+    clk["rss"] = 60 * 1024
+    clk["mono"] = 1060.0
+    worker.run_once()
+    assert worker.radar._suspended is True
+
+    worker.radar.stop()
+
 print("PASS test_monitoring_radar")
 PY

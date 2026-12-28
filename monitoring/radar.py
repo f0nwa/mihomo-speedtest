@@ -20,12 +20,23 @@ import json
 import os
 import re
 import socket
+import tempfile
 import threading
 import time
-from typing import Any, Deque, Dict, Iterator, List, Optional, Sequence, Set, Tuple
+import urllib.error
+import urllib.request
+from typing import Any, Callable, Deque, Dict, Iterator, List, Optional, Sequence, Set, Tuple
 
+from monitoring.coordinator import JobCoordinator
 from monitoring.custom_monitors import _is_forbidden_host
+from monitoring.host_check import (
+    DEFAULT_CONTROL_URL,
+    FAST_POOL_NAME,
+    run_single_candidate_probe,
+    select_candidates,
+)
 from monitoring.mihomo_client import ControllerConfig, LOOPBACK_HOSTS
+from monitoring.services import probe_proxy_delay, resolve_group_route_chain
 
 
 # Единый критерий HTTP-кодов для радара (используется в Порции 2):
@@ -48,6 +59,24 @@ DEFAULT_WINDOW_S = 180.0
 DEFAULT_MIN_SPAN_S = 4.0
 DEFAULT_COOLDOWN_S = 1800.0
 DEFAULT_STALL_AGE_S = 5.0
+
+RADAR_PREFS_FILENAME = "radar_prefs.json"
+RADAR_FINDINGS_FILENAME = "radar_findings.json"
+RADAR_RECHECK_FILENAME = "radar_recheck.json"
+
+MAX_IGNORED_DOMAINS = 200
+MAX_FINDINGS = 50
+MAX_VERIFY_QUEUE = 8
+DEFAULT_VERIFY_INTERVAL_S = 20.0
+DEFAULT_VERIFY_BUDGET_S = 20.0
+DEFAULT_CONNECTIONS_POLL_S = 15.0
+DEFAULT_STAGE2_LIMIT = 10
+DEFAULT_STAGE2_TARGET_OK = 2
+BYPASS_GROUP_PRIORITY = (
+    "Заблок. сервисы",
+    "⚡ Самые быстрые + Fallback",
+    FAST_POOL_NAME,
+)
 
 LOCAL_SUFFIXES = (
     ".local",
@@ -902,3 +931,759 @@ class RadarDetector:
             "triggers": self._triggers_count,
             "filtered": dict(self._filtered_counts),
         }
+
+
+def _atomic_write_json_file(path: str, payload: Dict[str, Any], *, fsync: bool = False) -> None:
+    parent = os.path.dirname(os.path.abspath(path))
+    os.makedirs(parent, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(prefix=".mst-radar-", suffix=".tmp", dir=parent)
+    try:
+        raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(raw)
+            fh.flush()
+            if fsync:
+                os.fsync(fh.fileno())
+        os.replace(tmp_path, path)
+    finally:
+        if os.path.exists(tmp_path):
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+
+
+def default_radar_prefs() -> Dict[str, Any]:
+    return {
+        "version": 1,
+        "enabled": False,
+        "min_failures": DEFAULT_MIN_FAILURES,
+        "window_s": int(DEFAULT_WINDOW_S),
+        "ignored": [],
+    }
+
+
+def normalize_radar_prefs(raw: Any) -> Dict[str, Any]:
+    base = default_radar_prefs()
+    if not isinstance(raw, dict):
+        return base
+    base["enabled"] = bool(raw.get("enabled", False))
+    try:
+        mf = int(raw.get("min_failures", DEFAULT_MIN_FAILURES))
+    except (TypeError, ValueError):
+        mf = DEFAULT_MIN_FAILURES
+    base["min_failures"] = max(2, min(20, mf))
+    try:
+        ws = int(raw.get("window_s", int(DEFAULT_WINDOW_S)))
+    except (TypeError, ValueError):
+        ws = int(DEFAULT_WINDOW_S)
+    base["window_s"] = max(30, min(1800, ws))
+
+    raw_ign = raw.get("ignored")
+    clean_ign: List[str] = []
+    seen: Set[str] = set()
+    if isinstance(raw_ign, list):
+        for item in raw_ign:
+            dom = normalize_domain(item)
+            if dom and dom not in seen:
+                seen.add(dom)
+                clean_ign.append(dom)
+                if len(clean_ign) >= MAX_IGNORED_DOMAINS:
+                    break
+    base["ignored"] = clean_ign
+    return base
+
+
+def load_radar_prefs(data_dir: Optional[str]) -> Dict[str, Any]:
+    if not data_dir:
+        return default_radar_prefs()
+    path = os.path.join(data_dir, RADAR_PREFS_FILENAME)
+    if not os.path.isfile(path):
+        return default_radar_prefs()
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            raw = json.load(fh)
+    except (OSError, ValueError):
+        return default_radar_prefs()
+    return normalize_radar_prefs(raw)
+
+
+def save_radar_prefs(data_dir: str, prefs: Dict[str, Any]) -> Dict[str, Any]:
+    norm = normalize_radar_prefs(prefs)
+    path = os.path.join(data_dir, RADAR_PREFS_FILENAME)
+    _atomic_write_json_file(path, norm, fsync=True)
+    return norm
+
+
+def load_radar_findings(runtime_dir: Optional[str]) -> Dict[str, Any]:
+    empty: Dict[str, Any] = {
+        "version": 1,
+        "updated_ts": 0,
+        "enabled": False,
+        "stream_active": False,
+        "queue_size": 0,
+        "new_count": 0,
+        "findings": [],
+    }
+    if not runtime_dir:
+        return empty
+    path = os.path.join(runtime_dir, RADAR_FINDINGS_FILENAME)
+    if not os.path.isfile(path):
+        return empty
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            raw = json.load(fh)
+    except (OSError, ValueError):
+        return empty
+    if not isinstance(raw, dict):
+        return empty
+    out = dict(empty)
+    out.update(raw)
+    if not isinstance(out.get("findings"), list):
+        out["findings"] = []
+    return out
+
+
+def save_radar_findings(runtime_dir: str, snapshot: Dict[str, Any]) -> str:
+    path = os.path.join(runtime_dir, RADAR_FINDINGS_FILENAME)
+    _atomic_write_json_file(path, snapshot, fsync=False)
+    return path
+
+
+def is_radar_http_code_ok(code: Optional[int]) -> bool:
+    """Единый критерий HTTP-кода живого хоста для радара (200..499 кроме 403/429/451)."""
+    if not isinstance(code, int) or isinstance(code, bool):
+        return False
+    return 200 <= code <= 499 and code not in RADAR_BLOCKED_HTTP_CODES
+
+
+def probe_direct_radar(url: str, *, timeout_s: float = 4.0) -> Dict[str, Any]:
+    """Прямая HTTP HEAD-проверка с роутера по критерию кодов радара."""
+    started = time.monotonic()
+    req = urllib.request.Request(
+        url,
+        method="HEAD",
+        headers={"User-Agent": "mihomo-speedtest-radar/1"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+            ms = int(round((time.monotonic() - started) * 1000))
+            code = getattr(resp, "status", None) or resp.getcode()
+            ok = is_radar_http_code_ok(code)
+            return {
+                "status": "ok" if ok else "blocked",
+                "delay_ms": ms,
+                "http_code": code,
+                "detail": f"HTTP {code}",
+            }
+    except urllib.error.HTTPError as exc:
+        ms = int(round((time.monotonic() - started) * 1000))
+        code = int(exc.code)
+        if is_radar_http_code_ok(code):
+            return {
+                "status": "ok",
+                "delay_ms": ms,
+                "http_code": code,
+                "detail": f"HTTP {code} (хост ответил)",
+            }
+        return {
+            "status": "blocked" if code in RADAR_BLOCKED_HTTP_CODES else "fail",
+            "delay_ms": ms,
+            "http_code": code,
+            "detail": f"HTTP {code}",
+        }
+    except Exception as exc:
+        ms = int(round((time.monotonic() - started) * 1000))
+        return {
+            "status": "fail",
+            "delay_ms": ms,
+            "http_code": None,
+            "detail": str(exc)[:160] or "Таймаут или ошибка сети",
+        }
+
+
+def resolve_bypass_group(proxies_map: Dict[str, Any]) -> Tuple[Optional[str], List[str]]:
+    """Выбирает основную группу общего обхода, ведущую в прокси (не DIRECT/REJECT)."""
+    if not isinstance(proxies_map, dict):
+        return None, []
+    for gname in BYPASS_GROUP_PRIORITY:
+        if gname not in proxies_map:
+            continue
+        leaf, _non_proxy, chain = resolve_group_route_chain(proxies_map, gname)
+        if leaf:
+            return gname, chain
+    return None, []
+
+
+@dataclass(frozen=True)
+class RadarFinding:
+    """Подтверждённая находка радара с подобранным маршрутом."""
+
+    base_domain: str
+    sample_host: str
+    first_seen_ts: int
+    last_seen_ts: int
+    fail_count: int
+    trigger_kind: str  # "dial_error" | "tls_freeze" | "mixed"
+    trigger_detail: str
+    direct_status: str
+    direct_detail: str
+    verdict: str  # "group_ok" | "node_ok" | "unresolved"
+    recommended_group: str = ""
+    route_chain: Tuple[str, ...] = ()
+    best_node: str = ""
+    best_provider: str = ""
+    best_rating: Optional[int] = None
+    delay_ms: Optional[int] = None
+    checked_nodes: int = 0
+    probe_note: str = ""
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "base_domain": self.base_domain,
+            "sample_host": self.sample_host,
+            "first_seen_ts": self.first_seen_ts,
+            "last_seen_ts": self.last_seen_ts,
+            "fail_count": self.fail_count,
+            "trigger_kind": self.trigger_kind,
+            "trigger_detail": self.trigger_detail,
+            "direct_status": self.direct_status,
+            "direct_detail": self.direct_detail,
+            "verdict": self.verdict,
+            "recommended_group": self.recommended_group,
+            "route_chain": list(self.route_chain),
+            "best_node": self.best_node,
+            "best_provider": self.best_provider,
+            "best_rating": self.best_rating,
+            "delay_ms": self.delay_ms,
+            "checked_nodes": self.checked_nodes,
+            "probe_note": self.probe_note,
+        }
+
+
+def verify_radar_trigger(
+    trigger: RadarTrigger,
+    *,
+    proxies_map: Dict[str, Any],
+    providers_payload: Dict[str, Any],
+    rating_by_name: Optional[Dict[str, int]] = None,
+    direct_fn: Callable[[str], Dict[str, Any]] = probe_direct_radar,
+    probe_fn: Optional[Callable[[str, Optional[str], str, Optional[str]], Tuple[Optional[bool], Optional[int]]]] = None,
+    ctrl_cfg: Optional[ControllerConfig] = None,
+    cancel_fn: Optional[Callable[[], bool]] = None,
+    now_wall: Optional[float] = None,
+    now_mono: Optional[float] = None,
+    stage2_limit: int = DEFAULT_STAGE2_LIMIT,
+    stage2_target_ok: int = DEFAULT_STAGE2_TARGET_OK,
+    budget_s: float = DEFAULT_VERIFY_BUDGET_S,
+    timeout_ms: int = 4000,
+) -> Optional[RadarFinding]:
+    """Выполняет двухступенчатую верификацию кандидата радара.
+
+    Возвращает:
+    - None, если сайт доступен напрямую (`DIRECT` вернул ok) или проверка отменена;
+    - RadarFinding со статусом `group_ok` (Ступень 1 - 1 запрос), `node_ok`
+      (Ступень 2 - топ живых нод) или `unresolved` (не ответил нигде).
+    """
+    if cancel_fn and cancel_fn():
+        return None
+
+    url = f"https://{trigger.sample_host}"
+    direct_res = direct_fn(url)
+    if direct_res.get("status") == "ok":
+        return None
+
+    if cancel_fn and cancel_fn():
+        return None
+
+    if probe_fn is None:
+        if ctrl_cfg is None:
+            return None
+        _cfg = ctrl_cfg
+
+        def _default_probe(
+            name: str,
+            provider: Optional[str],
+            target_url: str,
+            expected: Optional[str],
+        ) -> Tuple[Optional[bool], Optional[int]]:
+            return probe_proxy_delay(
+                _cfg,
+                name,
+                target_url,
+                provider=provider,
+                timeout_ms=timeout_ms,
+                expected=expected,
+            )
+
+        probe_fn = _default_probe
+
+    wall = int(time.time() if now_wall is None else now_wall)
+    mono = time.monotonic() if now_mono is None else float(now_mono)
+    first_ts = max(0, wall - max(0, int(round(mono - trigger.first_seen_mono))))
+    last_ts = max(first_ts, wall - max(0, int(round(mono - trigger.last_seen_mono))))
+    direct_status = str(direct_res.get("status") or "fail")
+    direct_detail = str(direct_res.get("detail") or "Недоступен напрямую")
+
+    # Ступень 1: 1 запрос через основную группу общего обхода
+    bypass_group, bypass_chain = resolve_bypass_group(proxies_map)
+    checked = 0
+    if bypass_group:
+        checked += 1
+        g_ok, g_delay = probe_fn(bypass_group, None, url, RADAR_EXPECTED_STATUS)
+        if g_ok is True:
+            return RadarFinding(
+                base_domain=trigger.base_domain,
+                sample_host=trigger.sample_host,
+                first_seen_ts=first_ts,
+                last_seen_ts=last_ts,
+                fail_count=trigger.fail_count,
+                trigger_kind=trigger.trigger_kind,
+                trigger_detail=trigger.last_detail,
+                direct_status=direct_status,
+                direct_detail=direct_detail,
+                verdict="group_ok",
+                recommended_group=bypass_group,
+                route_chain=tuple(bypass_chain),
+                best_node=(bypass_chain[-1] if bypass_chain else ""),
+                delay_ms=g_delay,
+                checked_nodes=checked,
+                probe_note="Ступень 1: подтверждено за 1 запрос к общему обходу",
+            )
+
+    if cancel_fn and cancel_fn():
+        return None
+
+    # Ступень 2: перебор топ-10 живых нод с ранней остановкой на 2 рабочих
+    cands, _meta, _err = select_candidates(
+        scope="all_alive",
+        target="",
+        proxies_map=proxies_map,
+        providers_payload=providers_payload,
+        rating_by_name=rating_by_name,
+        limit=max(1, int(stage2_limit)),
+    )
+
+    def _stage2_adapter(name: str, provider: Optional[str], target_url: str) -> Tuple[Optional[bool], Optional[int]]:
+        exp = RADAR_EXPECTED_STATUS if target_url == url else None
+        return probe_fn(name, provider, target_url, exp)
+
+    started = time.monotonic()
+    ok_outcomes = []
+    stage2_checked = 0
+    target_ok = max(1, int(stage2_target_ok))
+
+    for cand in cands:
+        if cancel_fn and cancel_fn():
+            return None
+        if (time.monotonic() - started) >= max(2.0, float(budget_s)):
+            break
+        stage2_checked += 1
+        outcome = run_single_candidate_probe(
+            cand,
+            url,
+            _stage2_adapter,
+            control_url=DEFAULT_CONTROL_URL,
+        )
+        if outcome.status == "ok":
+            ok_outcomes.append(outcome)
+            if len(ok_outcomes) >= target_ok:
+                break
+
+    total_checked = checked + stage2_checked
+    if ok_outcomes:
+        ok_outcomes.sort(
+            key=lambda o: (
+                o.delay_ms if o.delay_ms is not None else 10**9,
+                -(o.rating if o.rating is not None else -1),
+                o.name.lower(),
+            )
+        )
+        best = ok_outcomes[0]
+        return RadarFinding(
+            base_domain=trigger.base_domain,
+            sample_host=trigger.sample_host,
+            first_seen_ts=first_ts,
+            last_seen_ts=last_ts,
+            fail_count=trigger.fail_count,
+            trigger_kind=trigger.trigger_kind,
+            trigger_detail=trigger.last_detail,
+            direct_status=direct_status,
+            direct_detail=direct_detail,
+            verdict="node_ok",
+            recommended_group=bypass_group or "",
+            best_node=best.name,
+            best_provider=best.provider or "",
+            best_rating=best.rating,
+            delay_ms=best.delay_ms,
+            checked_nodes=total_checked,
+            probe_note=f"Ступень 2: общий обход не подошёл, найдена рабочая нода за {stage2_checked} проб",
+        )
+
+    return RadarFinding(
+        base_domain=trigger.base_domain,
+        sample_host=trigger.sample_host,
+        first_seen_ts=first_ts,
+        last_seen_ts=last_ts,
+        fail_count=trigger.fail_count,
+        trigger_kind=trigger.trigger_kind,
+        trigger_detail=trigger.last_detail,
+        direct_status=direct_status,
+        direct_detail=direct_detail,
+        verdict="unresolved",
+        recommended_group=bypass_group or "",
+        checked_nodes=total_checked,
+        probe_note=f"Не ответил ни напрямую, ни через {stage2_checked} живых нод - вероятно, сервер недоступен сам по себе",
+    )
+
+
+class RadarRuntime:
+    """Рантайм радара внутри MonitoringWorker (поток /logs, опрос /connections, верификация)."""
+
+    def __init__(
+        self,
+        ctrl_cfg: ControllerConfig,
+        *,
+        data_dir: str,
+        tmp_dir: str,
+        coordinator: JobCoordinator,
+        config_yaml: Optional[str] = None,
+        config_state_dir: Optional[str] = None,
+        now_fn: Callable[[], float] = time.time,
+        mono_fn: Callable[[], float] = time.monotonic,
+        log_fn: Optional[Callable[[str, str], None]] = None,
+        conns_fn: Optional[Callable[[], Optional[Dict[str, Any]]]] = None,
+        direct_fn: Callable[[str], Dict[str, Any]] = probe_direct_radar,
+        probe_fn: Optional[Callable[[str, Optional[str], str, Optional[str]], Tuple[Optional[bool], Optional[int]]]] = None,
+        enable_log_stream: bool = True,
+        connections_poll_s: float = DEFAULT_CONNECTIONS_POLL_S,
+        verify_interval_s: float = DEFAULT_VERIFY_INTERVAL_S,
+        min_span_s: float = DEFAULT_MIN_SPAN_S,
+    ) -> None:
+        self.ctrl_cfg = ctrl_cfg
+        self.data_dir = data_dir
+        self.tmp_dir = tmp_dir
+        self.coordinator = coordinator
+        self._now = now_fn
+        self._mono = mono_fn
+        self._log = log_fn or (lambda _lvl, _msg: None)
+        self._conns_fn = conns_fn or (lambda: fetch_connections_snapshot(self.ctrl_cfg))
+        self._direct_fn = direct_fn
+        self._probe_fn = probe_fn
+        self._enable_log_stream = bool(enable_log_stream)
+        self._connections_poll_s = max(1.0, float(connections_poll_s))
+        self._verify_interval_s = max(0.0, float(verify_interval_s))
+
+        self._lock = threading.Lock()
+        self._configured = ConfiguredDomainIndex(config_yaml, config_state_dir)
+        self._prefs = default_radar_prefs()
+        self._prefs_sig: Optional[Tuple[int, int]] = None
+        self.detector = RadarDetector(
+            min_failures=self._prefs["min_failures"],
+            window_s=float(self._prefs["window_s"]),
+            min_span_s=min_span_s,
+            configured=self._configured,
+        )
+
+        self._verify_queue: Deque[RadarTrigger] = deque()
+        self._queued_bases: Set[str] = set()
+        self._findings: Dict[str, Dict[str, Any]] = {}
+        self._last_conns_mono: float = -1e9
+        self._last_verify_mono: float = -1e9
+        self._global_outage: bool = False
+        self._suspended: bool = False
+
+        self._stream_stop = threading.Event()
+        self._stream_thread: Optional[threading.Thread] = None
+        self._stream_active: bool = False
+
+        # Загружаем сохранённые в /tmp находки (если воркер перезапускался по памяти)
+        prev = load_radar_findings(self.tmp_dir)
+        for item in prev.get("findings", []):
+            if isinstance(item, dict) and isinstance(item.get("base_domain"), str) and item["base_domain"]:
+                self._findings[item["base_domain"]] = item
+        self._reload_prefs(force=True)
+
+    def _reload_prefs(self, *, force: bool = False) -> bool:
+        path = os.path.join(self.data_dir, RADAR_PREFS_FILENAME)
+        sig = _stat_sig(path)
+        if not force and sig == self._prefs_sig:
+            return False
+        prefs = load_radar_prefs(self.data_dir)
+        with self._lock:
+            self._prefs = prefs
+            self._prefs_sig = sig
+            self.detector.set_thresholds(
+                min_failures=prefs["min_failures"],
+                window_s=float(prefs["window_s"]),
+            )
+            self.detector.set_ignored(prefs["ignored"])
+            ign_set = set(prefs["ignored"])
+            for dom in list(self._findings.keys()):
+                if _matches_domain_set(dom, ign_set):
+                    del self._findings[dom]
+            if ign_set and self._verify_queue:
+                kept: Deque[RadarTrigger] = deque()
+                self._queued_bases.clear()
+                for tr in self._verify_queue:
+                    if not _matches_domain_set(tr.base_domain, ign_set):
+                        kept.append(tr)
+                        self._queued_bases.add(tr.base_domain)
+                self._verify_queue = kept
+        return True
+
+    def _enqueue_trigger_unlocked(self, trigger: RadarTrigger, *, front: bool = False) -> bool:
+        if trigger.base_domain in self._queued_bases:
+            return False
+        if len(self._verify_queue) >= MAX_VERIFY_QUEUE:
+            if not front:
+                return False
+            dropped = self._verify_queue.pop()
+            self._queued_bases.discard(dropped.base_domain)
+        if front:
+            self._verify_queue.appendleft(trigger)
+        else:
+            self._verify_queue.append(trigger)
+        self._queued_bases.add(trigger.base_domain)
+        return True
+
+    def ingest_signal(self, signal: RadarSignal, *, global_outage: Optional[bool] = None) -> Optional[RadarTrigger]:
+        with self._lock:
+            outage = self._global_outage if global_outage is None else bool(global_outage)
+            trig = self.detector.ingest(signal, now_mono=signal.ts_mono, global_outage=outage)
+            if trig is not None:
+                self._enqueue_trigger_unlocked(trig)
+            return trig
+
+    def _start_log_stream(self) -> None:
+        if not self._enable_log_stream:
+            return
+        if self._stream_thread is not None and self._stream_thread.is_alive():
+            return
+        self._stream_stop.clear()
+
+        def _loop() -> None:
+            backoff = 5.0
+            while not self._stream_stop.is_set():
+                got_any = False
+                self._stream_active = True
+                try:
+                    for raw_line in iter_warning_log_lines(
+                        self.ctrl_cfg,
+                        stop_event=self._stream_stop,
+                        connect_timeout_s=5.0,
+                        read_timeout_s=1.0,
+                    ):
+                        if self._stream_stop.is_set():
+                            break
+                        got_any = True
+                        sig = parse_mihomo_warning_log_line(raw_line, now_mono=self._mono())
+                        if sig is not None:
+                            self.ingest_signal(sig)
+                except Exception:
+                    pass
+                finally:
+                    self._stream_active = False
+                if self._stream_stop.is_set():
+                    break
+                backoff = 5.0 if got_any else min(60.0, backoff * 2.0)
+                self._stream_stop.wait(timeout=backoff)
+
+        t = threading.Thread(target=_loop, name="mst-radar-logs", daemon=True)
+        self._stream_thread = t
+        t.start()
+
+    def _stop_log_stream(self) -> None:
+        self._stream_stop.set()
+        t = self._stream_thread
+        if t is not None and t.is_alive():
+            t.join(timeout=2.5)
+        self._stream_thread = None
+        self._stream_active = False
+
+    def set_suspended(self, suspended: bool) -> None:
+        self._suspended = bool(suspended)
+        if self._suspended:
+            self._stop_log_stream()
+
+    def request_stop(self) -> None:
+        """Неблокирующий сигнал остановки потока (безопасен для signal handler)."""
+        self._suspended = True
+        self._stream_stop.set()
+
+    def stop(self) -> None:
+        self._suspended = True
+        self._stop_log_stream()
+        self._save_snapshot()
+
+    def _consume_recheck_requests(self, mono_s: float) -> None:
+        path = os.path.join(self.tmp_dir, RADAR_RECHECK_FILENAME)
+        if not os.path.isfile(path):
+            return
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                raw = json.load(fh)
+        except (OSError, ValueError):
+            raw = None
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+        if not isinstance(raw, dict):
+            return
+        items = raw.get("domains")
+        if not isinstance(items, list):
+            return
+        with self._lock:
+            for item in items[:MAX_VERIFY_QUEUE]:
+                if not isinstance(item, dict):
+                    continue
+                sample = normalize_domain(item.get("sample_host") or item.get("base_domain"))
+                if not sample:
+                    continue
+                base = extract_base_domain(sample)
+                if not base:
+                    continue
+                prev = self._findings.get(base) or {}
+                trig = RadarTrigger(
+                    base_domain=base,
+                    sample_host=sample,
+                    fail_count=int(prev.get("fail_count") or self._prefs["min_failures"]),
+                    first_seen_mono=mono_s,
+                    last_seen_mono=mono_s,
+                    trigger_kind=str(prev.get("trigger_kind") or "dial_error"),
+                    last_detail=str(prev.get("trigger_detail") or "Ручная перепроверка"),
+                )
+                self._enqueue_trigger_unlocked(trig, front=True)
+
+    def _save_snapshot(self) -> None:
+        with self._lock:
+            ordered = sorted(
+                self._findings.values(),
+                key=lambda x: int(x.get("last_seen_ts") or 0),
+                reverse=True,
+            )[:MAX_FINDINGS]
+            new_cnt = sum(1 for x in ordered if x.get("verdict") in ("group_ok", "node_ok"))
+            snap = {
+                "version": 1,
+                "updated_ts": int(self._now()),
+                "enabled": bool(self._prefs.get("enabled", False)),
+                "stream_active": bool(self._stream_active),
+                "queue_size": len(self._verify_queue),
+                "new_count": new_cnt,
+                "findings": ordered,
+            }
+        try:
+            save_radar_findings(self.tmp_dir, snap)
+        except OSError:
+            pass
+
+    def step(
+        self,
+        *,
+        global_outage: bool,
+        load_controller_state_fn: Callable[[], Tuple[Dict[str, Any], Dict[str, Any]]],
+        rating_by_name: Optional[Dict[str, int]] = None,
+        stop_event: Optional[threading.Event] = None,
+    ) -> Optional[RadarFinding]:
+        """Один шаг работы радара, вызываемый из цикла MonitoringWorker."""
+        prefs_changed = self._reload_prefs()
+        self._global_outage = bool(global_outage)
+        enabled = bool(self._prefs.get("enabled", False))
+
+        if not enabled or self._suspended:
+            self._stop_log_stream()
+            if prefs_changed:
+                self._save_snapshot()
+            return None
+
+        self._start_log_stream()
+
+        mono_s = self._mono()
+        wall_s = self._now()
+
+        # Опрос /connections не чаще раз в connections_poll_s
+        if not global_outage and (mono_s - self._last_conns_mono) >= self._connections_poll_s:
+            self._last_conns_mono = mono_s
+            payload = self._conns_fn()
+            if isinstance(payload, dict):
+                for sig in extract_stalled_connections(payload, now_wall=wall_s, now_mono=mono_s):
+                    self.ingest_signal(sig, global_outage=global_outage)
+
+        self._consume_recheck_requests(mono_s)
+
+        # Обработка не более 1 кандидата из очереди за verify_interval_s под координатором
+        if global_outage or (mono_s - self._last_verify_mono) < self._verify_interval_s:
+            if prefs_changed:
+                self._save_snapshot()
+            return None
+
+        with self._lock:
+            if not self._verify_queue:
+                if prefs_changed:
+                    self._save_snapshot()
+                return None
+            trigger = self._verify_queue[0]
+
+        acq = self.coordinator.acquire("monitoring_active")
+        if not acq.acquired or acq.lease is None:
+            return None
+
+        finding: Optional[RadarFinding] = None
+        try:
+            def _is_cancelled() -> bool:
+                if stop_event is not None and stop_event.is_set():
+                    return True
+                return self.coordinator.is_cancelled(acq.lease.job_id)
+
+            proxies_map, providers_payload = load_controller_state_fn()
+            finding = verify_radar_trigger(
+                trigger,
+                proxies_map=proxies_map,
+                providers_payload=providers_payload,
+                rating_by_name=rating_by_name,
+                direct_fn=self._direct_fn,
+                probe_fn=self._probe_fn,
+                ctrl_cfg=self.ctrl_cfg,
+                cancel_fn=_is_cancelled,
+                now_wall=wall_s,
+                now_mono=mono_s,
+            )
+            self._last_verify_mono = self._mono()
+            with self._lock:
+                if self._verify_queue and self._verify_queue[0].base_domain == trigger.base_domain:
+                    self._verify_queue.popleft()
+                self._queued_bases.discard(trigger.base_domain)
+                if finding is not None:
+                    self._findings[finding.base_domain] = finding.to_dict()
+                    if len(self._findings) > MAX_FINDINGS:
+                        oldest_key = min(
+                            self._findings,
+                            key=lambda k: int(self._findings[k].get("last_seen_ts") or 0),
+                        )
+                        del self._findings[oldest_key]
+                    self._log(
+                        "info",
+                        f"Радар: {finding.base_domain} -> {finding.verdict}"
+                        + (f" ({finding.best_node}, {finding.delay_ms} мс)" if finding.best_node else ""),
+                    )
+                else:
+                    # Доступен напрямую или отменён - ставим паузу, если не отменено
+                    if not _is_cancelled():
+                        self.detector.mark_cooldown(trigger.base_domain, now_mono=self._mono())
+            self._save_snapshot()
+        finally:
+            self.coordinator.release(acq.lease.job_id)
+
+        return finding
+
+    def status_summary(self) -> Dict[str, Any]:
+        with self._lock:
+            new_cnt = sum(1 for x in self._findings.values() if x.get("verdict") in ("group_ok", "node_ok"))
+            return {
+                "enabled": bool(self._prefs.get("enabled", False)),
+                "stream_active": bool(self._stream_active),
+                "queue_size": len(self._verify_queue),
+                "findings_count": len(self._findings),
+                "new_count": new_cnt,
+            }

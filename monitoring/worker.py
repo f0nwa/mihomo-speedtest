@@ -58,6 +58,7 @@ from monitoring.notifications import (
     load_notification_config,
     save_notification_inbox,
 )
+from monitoring.radar import RadarRuntime, probe_direct_radar
 from monitoring.subscriptions import SubscriptionTracker, save_subscriptions_snapshot
 from monitoring.switcher import SafeSelectorSwitcher, make_mihomo_selector_transport
 
@@ -186,6 +187,12 @@ class MonitoringWorker:
         now_fn: Callable[[], float] = time.time,
         mono_fn: Callable[[], float] = time.monotonic,
         service_probe_fn: Optional[Callable[[str, str, int], Tuple[Optional[bool], Optional[int]]]] = None,
+        radar_direct_fn: Optional[Callable[[str], Dict[str, object]]] = None,
+        radar_probe_fn: Optional[Callable[[str, Optional[str], str, Optional[str]], Tuple[Optional[bool], Optional[int]]]] = None,
+        radar_conns_fn: Optional[Callable[[], Optional[Dict[str, object]]]] = None,
+        radar_enable_log_stream: bool = True,
+        radar_verify_interval_s: float = 20.0,
+        radar_min_span_s: float = 4.0,
     ) -> None:
         self.client = client
         self.config = config
@@ -272,6 +279,28 @@ class MonitoringWorker:
         self._next_memory_restart = 0.0
         self._logs: Deque[Dict[str, object]] = deque(maxlen=config.log_maxlen)
 
+        mihomo_dir = os.environ.get("MIHOMO_DIR", "/opt/etc/mihomo")
+        config_yaml = os.environ.get("CONFIG", os.path.join(mihomo_dir, "config.yaml"))
+        base_dir = os.environ.get("DIR", "/opt/etc/mihomo-speedtest")
+        config_state_dir = os.environ.get("CONFIG_STATE_DIR", os.path.join(base_dir, "config-state"))
+        self.radar = RadarRuntime(
+            self.client.config,
+            data_dir=config.data_dir,
+            tmp_dir=config.tmp_dir,
+            coordinator=self.coordinator,
+            config_yaml=config_yaml,
+            config_state_dir=config_state_dir,
+            now_fn=now_fn,
+            mono_fn=mono_fn,
+            log_fn=self._log,
+            conns_fn=radar_conns_fn,
+            direct_fn=radar_direct_fn or probe_direct_radar,
+            probe_fn=radar_probe_fn,
+            enable_log_stream=radar_enable_log_stream,
+            verify_interval_s=radar_verify_interval_s,
+            min_span_s=radar_min_span_s,
+        )
+
     def _log(self, level: str, message: str) -> None:
         self._logs.append(
             {
@@ -348,17 +377,20 @@ class MonitoringWorker:
     def pause(self, reason: str = "manual") -> None:
         self._paused = True
         self._pause_reason = reason
+        self.radar.set_suspended(True)
         self._log("info", f"Воркер поставлен на паузу ({reason})")
         self._write_heartbeat()
 
     def resume(self) -> None:
         self._paused = False
         self._pause_reason = None
+        self.radar.set_suspended(False)
         self._log("info", "Воркер возобновил работу")
         self._write_heartbeat()
 
     def stop(self) -> None:
         self._stop_event.set()
+        self.radar.request_stop()
 
     def is_stale(self, now_s: Optional[float] = None) -> bool:
         if self._last_success_ts is None:
@@ -446,13 +478,17 @@ class MonitoringWorker:
         self._polls_total += 1
 
         if self._paused:
+            self.radar.set_suspended(True)
             self._write_heartbeat()
             return self.status()
 
         if self._enforce_memory_guard():
+            self.radar.set_suspended(True)
             self._skipped_ticks += 1
             self._write_heartbeat()
             return self.status()
+
+        self.radar.set_suspended(False)
 
         # Проверяем доступность контроллера
         try:
@@ -601,6 +637,12 @@ class MonitoringWorker:
             except Exception as exc:
                 self._log("warn", f"Ошибка обработки уведомлений: {exc}")
 
+        # Шаг фонового радара новых недоступных адресов (выключен по умолчанию)
+        try:
+            self._run_radar_step()
+        except Exception as exc:
+            self._log("warn", f"Ошибка шага радара: {exc}")
+
         # Ограничение памяти кэша дедупликации
         if self.collector.seen_count > self.config.max_seen_keys:
             self.collector.prune_seen(self.config.max_seen_keys)
@@ -746,6 +788,37 @@ class MonitoringWorker:
                 save_notification_inbox(self.config.data_dir, self.notif_queue.unread_inbox())
             except OSError as exc:
                 self._log("error", f"Ошибка сохранения notifications_inbox.json: {exc}")
+
+    def _run_radar_step(self) -> None:
+        parent_inc = self.incident_engine.active_parent_incident() if self.config.enable_incidents else None
+        global_outage = bool(
+            parent_inc is not None and parent_inc.root_cause in ("network_down", "dns_failure")
+        )
+
+        def _load_ctrl_state() -> Tuple[Dict[str, object], Dict[str, object]]:
+            pr = self.client.get_proxies()
+            proxies_map = pr.get("proxies") if isinstance(pr, dict) else {}
+            if not isinstance(proxies_map, dict):
+                proxies_map = {}
+            try:
+                providers_payload = self.client.get_all_providers()
+            except ControllerError:
+                providers_payload = {"providers": {}}
+            return proxies_map, providers_payload
+
+        ratings: Dict[str, int] = {}
+        for entry in self._series_by_key.values():
+            nname = entry.get("node_name")
+            score = entry.get("quality_score")
+            if isinstance(nname, str) and nname and isinstance(score, (int, float)):
+                ratings[nname] = int(round(score))
+
+        self.radar.step(
+            global_outage=global_outage,
+            load_controller_state_fn=_load_ctrl_state,
+            rating_by_name=ratings,
+            stop_event=self._stop_event,
+        )
 
     def _persist_subscriptions_if_changed(self) -> None:
         summary = self.sub_tracker.compare_subscriptions()
@@ -964,6 +1037,7 @@ class MonitoringWorker:
                 if sleep_s > 0:
                     self._stop_event.wait(timeout=sleep_s)
         finally:
+            self.radar.stop()
             self.raw_store.flush()
             self._save_registry()
             self._log("info", "Воркер мониторинга остановлен")
@@ -1001,6 +1075,7 @@ class MonitoringWorker:
             "memory_throttled_count": self._memory_throttled_count,
             "memory_consecutive_skips": self._memory_consecutive_skips,
             "memory_restarts": self._memory_restarts,
+            "radar": self.radar.status_summary(),
             "storage": self.raw_store.status(),
         }
 

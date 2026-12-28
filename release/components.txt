@@ -93,6 +93,7 @@ FILE|web|monitoring/quality.py|/opt/etc/mihomo-speedtest/monitoring/quality.py|0
 FILE|web|monitoring/node_prefs.py|/opt/etc/mihomo-speedtest/monitoring/node_prefs.py|0644|py
 FILE|web|monitoring/pool_strategies.py|/opt/etc/mihomo-speedtest/monitoring/pool_strategies.py|0644|py
 FILE|web|monitoring/host_check.py|/opt/etc/mihomo-speedtest/monitoring/host_check.py|0644|py
+FILE|web|monitoring/radar.py|/opt/etc/mihomo-speedtest/monitoring/radar.py|0644|py
 FILE|web|monitoring/monitoring_init.sh|/opt/etc/mihomo-speedtest/monitoring_init.sh|0755|sh
 
 FILE|installer|uninstall.sh|/opt/etc/mihomo-speedtest/uninstall.sh|0755|sh
