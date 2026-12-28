@@ -872,21 +872,49 @@ export function renderMonitoring() {
 
   function openSwitchDialog(groupName, currentNow, candidates, canVerifyPrev, preselectNode) {
     var dlg = el('dialog', 'xk-dialog mon-switch-dialog');
-    dlg.appendChild(el('h3', null, 'Переключение группы «' + groupName + '»'));
-    dlg.appendChild(el('p', 'hint', 'Меняется только собственный Selector группы. config.yaml и общие группы не изменяются.'));
-    dlg.appendChild(el('p', null, 'Текущий выбор: ' + (currentNow || '-')));
+    var titleId = 'mon-switch-title';
+    dlg.setAttribute('aria-labelledby', titleId);
 
-    var selNode = el('select', 'mon-select');
+    var head = el('div', 'xk-head');
+    var titleEl = el('h3', 'mon-switch-title', 'Переключение группы «' + groupName + '»');
+    titleEl.id = titleId;
+    head.appendChild(titleEl);
+    head.appendChild(el('span', 'xk-grow'));
+    var closeX = el('button', 'xk-x', '✕');
+    closeX.type = 'button';
+    closeX.setAttribute('aria-label', 'Закрыть');
+    closeX.addEventListener('click', function () { dlg.close(); });
+    head.appendChild(closeX);
+    dlg.appendChild(head);
+
+    var body = el('div', 'mon-switch-body');
+    body.appendChild(el('p', 'hint', 'Меняется только собственный Selector группы. config.yaml и общие группы не изменяются.'));
+    var curBox = el('div', 'mon-switch-current');
+    curBox.appendChild(document.createTextNode('Текущий выбор: '));
+    curBox.appendChild(el('strong', null, currentNow || '-'));
+    body.appendChild(curBox);
+
+    var nodeField = el('div', 'mon-switch-field');
+    var nodeLbl = el('label', null, 'Новая нода');
+    nodeLbl.htmlFor = 'mon-switch-node';
+    var selNode = el('select');
+    selNode.id = 'mon-switch-node';
+    selNode.autofocus = true;
     (candidates || []).forEach(function (c) {
       var o = el('option', null, c);
       o.value = c;
       selNode.appendChild(o);
     });
     if (preselectNode) { selNode.value = preselectNode; }
-    dlg.appendChild(el('label', null, 'Новая нода'));
-    dlg.appendChild(selNode);
+    nodeField.appendChild(nodeLbl);
+    nodeField.appendChild(selNode);
+    body.appendChild(nodeField);
 
-    var selDur = el('select', 'mon-select');
+    var durField = el('div', 'mon-switch-field');
+    var durLbl = el('label', null, 'Срок переключения');
+    durLbl.htmlFor = 'mon-switch-dur';
+    var selDur = el('select');
+    selDur.id = 'mon-switch-dur';
     var durs = [['30m', 'На 30 минут'], ['1h', 'На 1 час'], ['3h', 'На 3 часа']];
     if (canVerifyPrev) { durs.push(['until_recovery', 'До восстановления прежнего маршрута']); }
     durs.push(['manual', 'До ручного возврата']);
@@ -895,13 +923,15 @@ export function renderMonitoring() {
       o.value = d[0];
       selDur.appendChild(o);
     });
-    dlg.appendChild(el('label', null, 'Срок переключения'));
-    dlg.appendChild(selDur);
+    durField.appendChild(durLbl);
+    durField.appendChild(selDur);
+    body.appendChild(durField);
+    dlg.appendChild(body);
 
-    var btns = el('div', 'mon-actions');
+    var foot = el('div', 'xk-foot mon-switch-foot');
     var cancelBtn = el('button', 'theme-btn', 'Отмена');
     cancelBtn.type = 'button';
-    cancelBtn.addEventListener('click', function () { dlg.close(); dlg.remove(); });
+    cancelBtn.addEventListener('click', function () { dlg.close(); });
     var okBtn = el('button', 'submit', 'Подтвердить переключение');
     okBtn.type = 'button';
     okBtn.addEventListener('click', function () {
@@ -918,16 +948,16 @@ export function renderMonitoring() {
         })
       }).then(function () {
         dlg.close();
-        dlg.remove();
         if (alive()) { loadAll(); }
       })['catch'](function (err) {
         okBtn.disabled = false;
         showError('Не удалось переключить селектор: ' + (err && err.message ? err.message : err));
       });
     });
-    btns.appendChild(cancelBtn);
-    btns.appendChild(okBtn);
-    dlg.appendChild(btns);
+    foot.appendChild(cancelBtn);
+    foot.appendChild(okBtn);
+    dlg.appendChild(foot);
+    dlg.addEventListener('close', function () { dlg.remove(); });
     document.body.appendChild(dlg);
     if (typeof dlg.showModal === 'function') { dlg.showModal(); }
   }
@@ -1154,7 +1184,7 @@ export function renderMonitoring() {
       var swBox = el('div', 'mon-prob-list');
       activeSwitches.forEach(function (sw) {
         var row = el('div', 'mon-prob-row');
-        row.appendChild(el('span', null, 'Временный маршрут ' + sw.group + ': ' + sw.previous_now + ' -> ' + sw.target_node +
+        row.appendChild(el('div', 'mon-prob-meta', 'Временный маршрут ' + sw.group + ': ' + sw.previous_now + ' -> ' + sw.target_node +
           (sw.state === 'conflict' ? (' (конфликт: ' + (sw.conflict_reason || '') + ')') : '')));
         var revBtn = el('button', 'small', 'Вернуть ' + sw.previous_now);
         revBtn.type = 'button';
@@ -1465,7 +1495,7 @@ export function renderMonitoring() {
       }
 
       if (sub.last_error) {
-        box.appendChild(el('div', 'mon-pill mon-pill-warn', 'Ошибка API: ' + sub.last_error));
+        box.appendChild(el('div', 'mon-sub-err', 'Ошибка API: ' + sub.last_error));
       }
 
       var q = sub.quota || { status: 'no_data' };
@@ -1573,7 +1603,7 @@ export function renderMonitoring() {
       filtered.forEach(function (it) {
         var active = it.resolved_at_s === null || it.resolved_at_s === undefined;
         var row = el('div', 'mon-prob-row');
-        var info = el('div');
+        var info = el('div', 'mon-prob-meta');
         var headLine = el('div', 'mon-title-row');
         headLine.appendChild(el('span', 'mon-pill ' + (active ? 'mon-pill-err' : 'mon-pill-ok'), active ? 'Активен' : 'Восстановлен'));
         headLine.appendChild(el('span', 'mon-pill ' + (it.severity === 'crit' ? 'mon-pill-err' : 'mon-pill-warn'), it.severity === 'crit' ? 'Критично' : 'Внимание'));

@@ -46,6 +46,12 @@ grep -q "mon-svc-icon" "$JS" || fail "в списке сервисов долж�
 grep -q "DIRECT (не проверяется)" "$JS" || fail "для DIRECT-групп должен быть явный статус"
 ! grep -q "el('button', 'primary'" "$JS" || fail "вместо primary использовать submit"
 ! grep -q "el('button', 'secondary'" "$JS" || fail "вместо secondary использовать theme-btn или small"
+grep -q "mon-switch-body" "$JS" || fail "диалог переключения должен использовать .mon-switch-body"
+grep -q "mon-switch-foot" "$JS" || fail "диалог переключения должен использовать .xk-foot.mon-switch-foot"
+grep -q "aria-labelledby" "$JS" || fail "диалог переключения должен задавать aria-labelledby"
+grep -q "mon-switch-body{" "$ROOT/web/stats_style.css" || fail "в stats_style.css нет стилей .mon-switch-body"
+! grep -q 'var(--mono' "$ROOT/web/stats_style.css" || fail "в stats_style.css осталась неопределённая переменная --mono"
+! grep -q 'var(--accent-ink' "$ROOT/web/stats_style.css" || fail "в stats_style.css осталась неопределённая переменная --accent-ink"
 
 command -v node >/dev/null 2>&1 || { echo "SKIP test_monitoring_ui (node): нет node"; echo "OK test_monitoring_ui"; exit 0; }
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
