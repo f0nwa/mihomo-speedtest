@@ -86,42 +86,56 @@ def _atomic_write_text(path: str, content: str) -> None:
                 pass
 
 
-def is_monitoring_enabled(env_path: str) -> bool:
-    """Читает MONITORING_ENABLE из monitoring.env (по умолчанию 0 - выключено)."""
-    val = "0"
+def _read_env_value(env_path: str, key: str, default: str = "") -> str:
+    prefix = key + "="
+    val = default
     try:
         with open(env_path, "r", encoding="utf-8", errors="replace") as fh:
             for line in fh:
                 s = line.strip()
-                if s.startswith("MONITORING_ENABLE="):
-                    v = s.split("=", 1)[1].strip().strip("'\"")
-                    if v in ("0", "1"):
-                        val = v
+                if s.startswith(prefix):
+                    val = s.split("=", 1)[1].strip().strip("'\"")
     except OSError:
         pass
+    return val
+
+
+def _set_env_values(env_path: str, updates: Dict[str, str]) -> None:
+    """Атомарно обновляет указанные ключи в monitoring.env, сохраняя прочие строки."""
+    lines: List[str] = []
+    seen = set()
+    try:
+        with open(env_path, "r", encoding="utf-8", errors="replace") as fh:
+            for raw in fh:
+                line = raw.rstrip("\r\n")
+                stripped = line.strip()
+                replaced = False
+                for k, v in updates.items():
+                    if stripped.startswith(k + "="):
+                        if k not in seen:
+                            lines.append(f"{k}={v}")
+                            seen.add(k)
+                        replaced = True
+                        break
+                if not replaced:
+                    lines.append(line)
+    except OSError:
+        pass
+    for k, v in updates.items():
+        if k not in seen:
+            lines.append(f"{k}={v}")
+    _atomic_write_text(env_path, "\n".join(lines) + "\n")
+
+
+def is_monitoring_enabled(env_path: str) -> bool:
+    """Читает MONITORING_ENABLE из monitoring.env (по умолчанию 0 - выключено)."""
+    val = _read_env_value(env_path, "MONITORING_ENABLE", "0")
     return val == "1"
 
 
 def set_monitoring_enabled(env_path: str, enabled: bool) -> None:
     """Атомарно обновляет MONITORING_ENABLE=1|0 в monitoring.env, сохраняя прочие строки."""
-    lines: List[str] = []
-    found = False
-    target = "MONITORING_ENABLE=" + ("1" if enabled else "0")
-    try:
-        with open(env_path, "r", encoding="utf-8", errors="replace") as fh:
-            for raw in fh:
-                line = raw.rstrip("\r\n")
-                if line.strip().startswith("MONITORING_ENABLE="):
-                    if not found:
-                        lines.append(target)
-                        found = True
-                else:
-                    lines.append(line)
-    except OSError:
-        pass
-    if not found:
-        lines.append(target)
-    _atomic_write_text(env_path, "\n".join(lines) + "\n")
+    _set_env_values(env_path, {"MONITORING_ENABLE": "1" if enabled else "0"})
 
 
 def _pid_alive(pid: int) -> bool:
@@ -234,29 +248,101 @@ def read_worker_status(
 
 def read_nodes(*, data_dir: str) -> Dict[str, Any]:
     """Возвращает список наблюдаемых нод из локального реестра без обхода Mihomo."""
+    from monitoring.node_prefs import NodePrefsStore
+
     reg = _read_json_file(os.path.join(data_dir, "series_registry.json"))
+    prefs_map = NodePrefsStore(data_dir).load_all() if os.path.isdir(data_dir) else {}
+    now_s = int(time.time())
     items: List[Dict[str, Any]] = []
     if isinstance(reg, dict) and isinstance(reg.get("series"), dict):
         for entry in reg["series"].values():
             if not isinstance(entry, dict):
                 continue
+            prov = str(entry.get("provider_name", ""))
+            nname = str(entry.get("node_name", ""))
+            rec_id = f"{prov}:{nname}"
+            pref = prefs_map.get(rec_id)
             items.append({
                 "series_id": entry.get("series_id"),
-                "provider_name": entry.get("provider_name", ""),
+                "record_id": rec_id,
+                "provider_name": prov,
                 "provider_kind": entry.get("provider_kind", ""),
-                "node_name": entry.get("node_name", ""),
+                "node_name": nname,
                 "node_type": entry.get("node_type", ""),
                 "generation": entry.get("generation", 1),
                 "last_seen_ts": entry.get("last_seen_ts"),
                 "last_ok": entry.get("last_ok"),
                 "last_delay_ms": entry.get("last_delay_ms"),
                 "quality": entry.get("quality", "unknown"),
+                "rating_score": entry.get("rating_score"),
+                "rating_status": entry.get("rating_status", "insufficient_data"),
+                "uptime_pct": entry.get("uptime_pct"),
+                "degraded": bool(entry.get("degraded", False)),
+                "favorite": bool(pref.favorite) if pref else False,
+                "excluded": bool(pref.is_excluded_at(now_s)) if pref else False,
+                "priority": int(pref.priority) if pref else 0,
+                "tags": list(pref.tags) if pref else [],
+                "note": str(pref.note) if pref else "",
             })
     items.sort(key=lambda x: (str(x.get("provider_name", "")), str(x.get("node_name", ""))))
     return {
         "api_version": API_VERSION,
         "count": len(items),
         "nodes": items,
+    }
+
+
+def read_node_prefs(*, data_dir: str) -> Dict[str, Any]:
+    """Читает все пользовательские метаданные нод из node_prefs.json."""
+    from monitoring.node_prefs import NodePrefsStore
+
+    prefs = NodePrefsStore(data_dir).load_all() if os.path.isdir(data_dir) else {}
+    return {
+        "api_version": API_VERSION,
+        "count": len(prefs),
+        "prefs": {k: v.to_dict() for k, v in sorted(prefs.items())},
+    }
+
+
+def update_node_prefs(body: Dict[str, Any], *, data_dir: str) -> Tuple[int, Dict[str, Any]]:
+    """Обновляет пользовательские метаданные ноды (избранное, исключение, заметка, метки, приоритет)."""
+    from monitoring.node_prefs import NodePreference, NodePrefsStore
+
+    rec_id = str(body.get("record_id") or "").strip()
+    if not rec_id or len(rec_id) > 200:
+        return 400, {"api_version": API_VERSION, "ok": False, "error": "Не указан record_id ноды"}
+
+    store = NodePrefsStore(data_dir)
+    existing = store.load_all().get(rec_id) or NodePreference(record_id=rec_id)
+
+    if "favorite" in body:
+        existing.favorite = bool(body["favorite"])
+    if "excluded" in body:
+        existing.excluded = bool(body["excluded"])
+        if not existing.excluded:
+            existing.exclude_until_s = None
+    if "exclude_until_s" in body:
+        u = body["exclude_until_s"]
+        existing.exclude_until_s = None if u is None else int(u)
+    if "priority" in body:
+        try:
+            existing.priority = max(-100, min(100, int(body["priority"])))
+        except (TypeError, ValueError):
+            return 400, {"api_version": API_VERSION, "ok": False, "error": "Некорректный приоритет"}
+    if "note" in body:
+        existing.note = str(body["note"] or "").strip()[:300]
+    if "tags" in body and isinstance(body["tags"], list):
+        existing.tags = sorted({str(t).strip()[:32] for t in body["tags"] if str(t).strip()})[:12]
+
+    try:
+        store.upsert(existing)
+    except OSError as exc:
+        return 503, {"api_version": API_VERSION, "ok": False, "error": str(exc)}
+
+    return 200, {
+        "api_version": API_VERSION,
+        "ok": True,
+        "pref": existing.to_dict(),
     }
 
 
@@ -469,6 +555,280 @@ def read_service_suggestions(
     }
 
 
+VALID_PROFILES = ("eco", "balanced", "intensive")
+
+
+def read_monitoring_settings(*, env_path: str) -> Dict[str, Any]:
+    """Читает профиль нагрузки и стратегию быстрого пула из monitoring.env."""
+    from monitoring.pool_strategies import STRATEGIES, load_selected_strategy
+    from monitoring.scheduler import ProfileSpec
+
+    raw_prof = _read_env_value(env_path, "MONITORING_PROFILE", "balanced").lower()
+    profile = raw_prof if raw_prof in VALID_PROFILES else "balanced"
+    profiles_meta = []
+    for pid, title in (("eco", "Эко"), ("balanced", "Сбалансированный"), ("intensive", "Интенсивный")):
+        spec = ProfileSpec.preset(pid)
+        profiles_meta.append({
+            "id": pid,
+            "label": title,
+            "poll_s": int(spec.http_poll_s),
+            "service_s": int(spec.service_s),
+            "candidates": int(spec.candidates_per_outage),
+        })
+    return {
+        "api_version": API_VERSION,
+        "profile": profile,
+        "profiles": profiles_meta,
+        "pool_strategy": load_selected_strategy(env_path),
+        "pool_strategies": list(STRATEGIES),
+    }
+
+
+def update_monitoring_settings(body: Dict[str, Any], *, env_path: str) -> Tuple[int, Dict[str, Any]]:
+    """Сохраняет профиль нагрузки и/или стратегию быстрого пула в monitoring.env."""
+    from monitoring.pool_strategies import STRATEGIES
+
+    updates: Dict[str, str] = {}
+    if "profile" in body and body["profile"] is not None:
+        prof = str(body["profile"]).strip().lower()
+        if prof not in VALID_PROFILES:
+            return 400, {"api_version": API_VERSION, "ok": False, "error": f"Неизвестный профиль: {prof}"}
+        updates["MONITORING_PROFILE"] = prof
+    if "pool_strategy" in body and body["pool_strategy"] is not None:
+        strat = str(body["pool_strategy"]).strip()
+        if strat not in STRATEGIES:
+            return 400, {"api_version": API_VERSION, "ok": False, "error": f"Неизвестная стратегия пула: {strat}"}
+        updates["MONITORING_POOL_STRATEGY"] = strat
+    if not updates:
+        return 400, {"api_version": API_VERSION, "ok": False, "error": "Нет параметров для сохранения"}
+    try:
+        _set_env_values(env_path, updates)
+    except OSError as exc:
+        return 503, {"api_version": API_VERSION, "ok": False, "error": str(exc)}
+    res = read_monitoring_settings(env_path=env_path)
+    res["ok"] = True
+    return 200, res
+
+
+def find_group_alternatives(
+    body: Dict[str, Any],
+    *,
+    data_dir: str,
+    runtime_dir: str,
+    env_path: str,
+    services_tsv: Optional[str] = None,
+    config_yaml: Optional[str] = None,
+) -> Tuple[int, Dict[str, Any]]:
+    """Строит ограниченную матрицу совместимости кандидатов для собственного Selector группы."""
+    from monitoring.coordinator import JobCoordinator
+    from monitoring.matrix import build_compatibility_matrix, resolve_selector_chain
+    from monitoring.mihomo_client import ControllerConfig, ControllerError, MihomoClient, load_controller_config
+    from monitoring.scheduler import ProfileSpec
+    from monitoring.services import load_effective_service_plan, probe_proxy_delay
+
+    group_name = str(body.get("group") or "").strip()
+    if not group_name:
+        return 400, {"api_version": API_VERSION, "ok": False, "error": "Не указана группа"}
+
+    raw_prof = _read_env_value(env_path, "MONITORING_PROFILE", "balanced").lower()
+    prof_spec = ProfileSpec.preset(raw_prof if raw_prof in VALID_PROFILES else "balanced")
+    req_limit = body.get("max_candidates")
+    try:
+        max_cands = int(req_limit) if req_limit is not None else int(prof_spec.candidates_per_outage)
+    except (TypeError, ValueError):
+        max_cands = int(prof_spec.candidates_per_outage)
+    max_cands = max(1, min(15, max_cands))
+
+    plan = load_effective_service_plan(services_tsv, data_dir)
+    gcfg = plan.get(group_name) or {}
+    targets = gcfg.get("targets") or []
+    urls = [u for _, u in targets]
+    if not urls:
+        return 400, {"api_version": API_VERSION, "ok": False, "error": f"У группы «{group_name}» нет адресов для проверки"}
+
+    cfg_path = config_yaml or os.path.join(os.environ.get("MIHOMO_DIR", "/opt/etc/mihomo"), "config.yaml")
+    ctrl_cfg = load_controller_config(cfg_path) if os.path.isfile(cfg_path) else ControllerConfig()
+
+    try:
+        proxies_resp = MihomoClient(ctrl_cfg).get_proxies()
+    except ControllerError as exc:
+        return 503, {"api_version": API_VERSION, "ok": False, "error": f"Контроллер Mihomo недоступен: {exc}"}
+    proxies_map = proxies_resp.get("proxies") if isinstance(proxies_resp, dict) else {}
+    if not isinstance(proxies_map, dict):
+        return 503, {"api_version": API_VERSION, "ok": False, "error": "Некорректный ответ /proxies"}
+
+    chain_res = resolve_selector_chain(proxies_map, group_name, allow_direct=False)
+    if not chain_res.eligible:
+        return 409, {
+            "api_version": API_VERSION,
+            "ok": False,
+            "error": f"Группа «{group_name}» недоступна для ручного переключения ({chain_res.reason})",
+            "reason": chain_res.reason,
+        }
+
+    # Кандидаты: сначала альтернативы (не текущий now), приоритет живым нодам
+    def _cand_rank(name: str) -> Tuple[int, int, str]:
+        is_curr = 1 if name == chain_res.current_now else 0
+        p = proxies_map.get(name) if isinstance(proxies_map.get(name), dict) else {}
+        alive_rank = 0 if p.get("alive", True) else 1
+        return (is_curr, alive_rank, name)
+
+    candidates = sorted(chain_res.allowed_candidates, key=_cand_rank)
+
+    coord = JobCoordinator(runtime_dir)
+    acq = coord.acquire("manual_diag")
+    if not acq.acquired or acq.lease is None:
+        return 409, {
+            "api_version": API_VERSION,
+            "ok": False,
+            "error": f"Роутер сейчас занят задачей {acq.blocked_by or acq.reason}, повторите чуть позже",
+        }
+
+    try:
+        def _probe(cand: str, url: str) -> Tuple[str, Optional[int]]:
+            ok, delay_ms = probe_proxy_delay(ctrl_cfg, cand, url, timeout_ms=3500)
+            return ("ok" if ok else "fail"), delay_ms
+
+        mat = build_compatibility_matrix(
+            group_name=group_name,
+            urls=urls,
+            candidates=candidates,
+            probe_fn=_probe,
+            max_candidates=max_cands,
+            budget_s=15.0,
+            cancel_fn=lambda: coord.is_cancelled(acq.lease.job_id),
+        )
+    finally:
+        coord.release(acq.lease.job_id)
+
+    can_verify_prev = bool(chain_res.current_now and chain_res.current_now.upper() not in ("DIRECT", "REJECT"))
+    return 200, {
+        "api_version": API_VERSION,
+        "ok": True,
+        "group": mat.group,
+        "current_now": chain_res.current_now,
+        "leaf_node": chain_res.leaf_node,
+        "chain": list(chain_res.chain),
+        "can_verify_previous": can_verify_prev,
+        "urls": list(mat.urls),
+        "checked_candidates": mat.checked_candidates,
+        "total_candidates": mat.total_candidates,
+        "truncated_reason": mat.truncated_reason,
+        "elapsed_s": mat.elapsed_s,
+        "rows": [
+            {
+                "candidate": r.candidate,
+                "status": r.status,
+                "ok_count": r.ok_count,
+                "fail_count": r.fail_count,
+                "unknown_count": r.unknown_count,
+                "avg_delay_ms": r.avg_delay_ms,
+                "cells": [
+                    {"url": c.url, "status": c.status, "delay_ms": c.delay_ms}
+                    for c in r.cells
+                ],
+            }
+            for r in mat.rows
+        ],
+    }
+
+
+def read_notifications(*, data_dir: str) -> Dict[str, Any]:
+    """Возвращает публичные настройки уведомлений (без секретов) и внутреннюю ленту."""
+    from monitoring.notifications import load_notification_inbox, public_notification_config
+
+    return {
+        "api_version": API_VERSION,
+        "config": public_notification_config(data_dir),
+        "inbox": load_notification_inbox(data_dir),
+    }
+
+
+def update_notifications(body: Dict[str, Any], *, data_dir: str) -> Tuple[int, Dict[str, Any]]:
+    """Сохраняет настройки тихих часов, Telegram и Webhook без раскрытия секретов."""
+    from monitoring.notifications import (
+        QuietHours,
+        TelegramConfig,
+        WebhookConfig,
+        load_notification_config,
+        public_notification_config,
+        save_notification_config,
+    )
+
+    cur_qh, cur_tg, cur_wh = load_notification_config(data_dir)
+
+    qh_in = body.get("quiet_hours") if isinstance(body.get("quiet_hours"), dict) else {}
+    new_qh = QuietHours(
+        enabled=bool(qh_in.get("enabled", cur_qh.enabled)),
+        start_hour=int(qh_in.get("start_hour", cur_qh.start_hour)) % 24,
+        end_hour=int(qh_in.get("end_hour", cur_qh.end_hour)) % 24,
+    )
+
+    tg_in = body.get("telegram") if isinstance(body.get("telegram"), dict) else {}
+    new_token = cur_tg.bot_token
+    if tg_in.get("clear_token"):
+        new_token = ""
+    elif isinstance(tg_in.get("bot_token"), str) and tg_in["bot_token"].strip():
+        new_token = tg_in["bot_token"].strip()
+    new_tg = TelegramConfig(
+        enabled=bool(tg_in.get("enabled", cur_tg.enabled)),
+        bot_token=new_token,
+        chat_id=str(tg_in.get("chat_id", cur_tg.chat_id)).strip(),
+    )
+
+    wh_in = body.get("webhook") if isinstance(body.get("webhook"), dict) else {}
+    new_url = cur_wh.url
+    if wh_in.get("clear_url"):
+        new_url = ""
+    elif isinstance(wh_in.get("url"), str) and wh_in["url"].strip():
+        u = wh_in["url"].strip()
+        if not (u.startswith("http://") or u.startswith("https://")):
+            return 400, {"api_version": API_VERSION, "ok": False, "error": "Webhook URL должен начинаться с http:// или https://"}
+        new_url = u
+    new_sec = cur_wh.secret_header
+    if wh_in.get("clear_secret"):
+        new_sec = ""
+    elif isinstance(wh_in.get("secret_header"), str) and wh_in["secret_header"].strip():
+        new_sec = wh_in["secret_header"].strip()
+    new_wh = WebhookConfig(
+        enabled=bool(wh_in.get("enabled", cur_wh.enabled)),
+        url=new_url,
+        secret_header=new_sec,
+    )
+
+    try:
+        save_notification_config(data_dir, quiet_hours=new_qh, telegram=new_tg, webhook=new_wh)
+    except OSError as exc:
+        return 503, {"api_version": API_VERSION, "ok": False, "error": str(exc)}
+
+    return 200, {
+        "api_version": API_VERSION,
+        "ok": True,
+        "config": public_notification_config(data_dir),
+    }
+
+
+def send_test_notification(body: Dict[str, Any], *, data_dir: str) -> Tuple[int, Dict[str, Any]]:
+    """Отправляет тестовое уведомление ТОЛЬКО при явном действии пользователя."""
+    from monitoring.notifications import ExternalNotifier, load_notification_config
+
+    channel = str(body.get("channel") or "").strip().lower()
+    explicit = body.get("explicit_action") is True
+    if channel not in ("telegram", "webhook"):
+        return 400, {"api_version": API_VERSION, "ok": False, "error": "Укажите канал telegram или webhook"}
+    _, tg, wh = load_notification_config(data_dir)
+    notifier = ExternalNotifier(telegram=tg, webhook=wh)
+    res = notifier.send_test(channel, explicit_action=explicit)
+    code = 200 if res.ok else 400
+    return code, {
+        "api_version": API_VERSION,
+        "ok": res.ok,
+        "sent": res.sent,
+        "channel": res.channel,
+        "reason": res.reason,
+    }
+
+
 def read_summary(
     *,
     data_dir: str,
@@ -495,6 +855,8 @@ def read_summary(
         "services": read_services(data_dir=data_dir)["groups"],
         "service_targets": read_service_targets(data_dir=data_dir, services_tsv=services_tsv)["groups"],
         "service_suggestions_count": suggs_count,
+        "settings": read_monitoring_settings(env_path=env_path),
+        "subscriptions": read_subscriptions(data_dir=data_dir)["subscriptions"],
         "switches": read_switches(data_dir=data_dir)["intents"],
         "incidents": read_incidents(data_dir=data_dir)["incidents"],
         "logs": read_logs(runtime_dir=runtime_dir)["logs"],
