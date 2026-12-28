@@ -1021,6 +1021,7 @@ def probe_proxy_delay(
     provider: Optional[str] = None,
     timeout_ms: int = 4000,
     max_bytes: int = 64 * 1024,
+    expected: Optional[str] = None,
 ) -> Tuple[Optional[bool], Optional[int]]:
     """Проверяет один маршрут. None означает отсутствие результата от контроллера."""
     if not proxy_name or proxy_name.upper() in _BUILTIN_NON_PROXY:
@@ -1031,7 +1032,10 @@ def probe_proxy_delay(
     t_ms = max(500, min(15000, int(timeout_ms)))
     sock_timeout = (t_ms / 1000.0) + 1.5
     quoted_name = urllib.parse.quote(proxy_name, safe="")
-    qs = urllib.parse.urlencode({"url": url, "timeout": str(t_ms)})
+    params = {"url": url, "timeout": str(t_ms)}
+    if expected:
+        params["expected"] = str(expected)
+    qs = urllib.parse.urlencode(params)
     if provider:
         quoted_provider = urllib.parse.quote(provider, safe="")
         path = f"/providers/proxies/{quoted_provider}/{quoted_name}/healthcheck?{qs}"

@@ -30,8 +30,7 @@ export var NAV_LAYOUT = [
     { path: '/stats/availability', label: 'Доступность', title: 'Статистика: Доступность' }
   ] },
   { id: 'monitoring', title: 'Мониторинг', pages: [
-    { path: '/monitoring', label: 'Наблюдение', title: 'Мониторинг' },
-    { path: '/monitoring/diag', label: 'Диагностика' }
+    { path: '/monitoring', label: 'Мониторинг', title: 'Мониторинг' }
   ] },
   { id: 'config', title: 'Конфиг', pages: [
     { path: '/config', label: 'Конфиг' },
@@ -55,7 +54,8 @@ export var NAV_LAYOUT = [
 
 // Старые адреса (закладки, ссылки из уведомлений) открывают новые страницы.
 export var PATH_ALIASES = {
-  '/diag': '/monitoring/diag'
+  '/diag': '/monitoring',
+  '/monitoring/diag': '/monitoring'
 };
 
 export function canonicalPath(path) {
@@ -156,9 +156,15 @@ window.addEventListener('resize', function () {
 // Показать страницу по текущему адресу: старый адрес заменяется новым без
 // лишней записи в истории (кнопка «Назад» не вернёт на /diag).
 function showPath(path) {
-  var canon = canonicalPath(path);
-  if (canon !== location.pathname) {
-    history.replaceState(null, '', canon + location.search);
+  var raw = String(path || '/');
+  if (raw.length > 1 && raw.charAt(raw.length - 1) === '/') { raw = raw.slice(0, -1); }
+  var canon = canonicalPath(raw);
+  var search = location.search;
+  if ((raw === '/diag' || raw === '/monitoring/diag') && !search) {
+    search = '?tab=tools';
+  }
+  if (canon !== location.pathname || search !== location.search) {
+    history.replaceState(null, '', canon + search);
   }
   render(canon);
   updateActiveNav(canon);
@@ -166,8 +172,14 @@ function showPath(path) {
 
 function navigate(path) {
   var nextUrl = new URL(path, location.origin);
-  var canon = canonicalPath(nextUrl.pathname);
-  if (canon === location.pathname && nextUrl.search === location.search) { return; }
+  var raw = nextUrl.pathname;
+  if (raw.length > 1 && raw.charAt(raw.length - 1) === '/') { raw = raw.slice(0, -1); }
+  var canon = canonicalPath(raw);
+  var search = nextUrl.search;
+  if ((raw === '/diag' || raw === '/monitoring/diag') && !search) {
+    search = '?tab=tools';
+  }
+  if (canon === location.pathname && search === location.search) { return; }
   // Несохранённые правки на вкладке "Конфиг".
   if (configDirty() &&
       !window.confirm('В редакторе конфига есть несохранённые изменения. Уйти со страницы?')) { return; }
@@ -175,7 +187,7 @@ function navigate(path) {
       !window.confirm('В списках XKeen есть несохранённые изменения. Уйти со страницы?')) { return; }
   if (filesDirty() &&
       !window.confirm('В файловом менеджере есть несохранённые изменения. Уйти со страницы?')) { return; }
-  history.pushState(null, '', canon + nextUrl.search);
+  history.pushState(null, '', canon + search);
   render(canon);
   updateActiveNav(canon);
 }
