@@ -1068,6 +1068,10 @@ button.small.mon-btn-active{background:var(--accent);color:var(--accent-ink,#0b1
 .mon-svc-add-bar input{flex:1 1 180px;min-width:0}
 .mon-svc-add-bar button.submit{margin-top:0}
 .mon-svc-disabled{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:6px 12px;border-top:1px dashed var(--line);font-size:12px;color:var(--muted)}
+.mon-sugg-panel{margin:10px 0 14px;padding:12px;border:1px solid var(--line);border-radius:8px;background:var(--bg,#0e151b);display:flex;flex-direction:column;gap:10px}
+.mon-sugg-group{display:flex;flex-direction:column;gap:6px;padding-top:8px;border-top:1px solid var(--hairline,var(--line))}
+.mon-sugg-group:first-of-type{padding-top:0;border-top:0}
+.mon-sugg-chips{display:flex;flex-wrap:wrap;gap:6px}
 @media (max-width:660px){
   .mon-actions button,.mon-periods button,.mon-status-btns button{min-height:44px}
   .mon-search,.mon-select{flex:1 1 100%}

@@ -256,6 +256,9 @@ export function renderMonitoring() {
   var logsData = [];
   var busyAction = false;
   var busyServiceEdit = false;
+  var suggestionsOpen = false;
+  var suggestionsLoading = false;
+  var suggestionsData = null;
   var mountedTab = null;
 
   // Ссылки на живые узлы текущей вкладки для точечного обновления без сброса DOM
@@ -781,6 +784,24 @@ export function renderMonitoring() {
     });
   }
 
+  function loadSuggestions() {
+    if (suggestionsLoading) { return; }
+    suggestionsLoading = true;
+    syncView(false);
+    fetchJson('/api/v1/monitoring/service-suggestions').then(function (resp) {
+      suggestionsLoading = false;
+      if (!alive()) { return; }
+      suggestionsData = (resp && resp.groups) || [];
+      syncView(false);
+    })['catch'](function (err) {
+      suggestionsLoading = false;
+      if (alive()) {
+        showError('Не удалось загрузить предложения адресов: ' + (err && err.message ? err.message : err));
+        syncView(false);
+      }
+    });
+  }
+
   function renderServices() {
     var c = card();
     var modeLabels = {
@@ -800,8 +821,54 @@ export function renderMonitoring() {
     });
     knownGroups.sort();
 
-    c.appendChild(el('h3', null, 'Сервисы по адресам (' + servicesData.length + ')'));
+    var topRow = el('div', 'mon-head-row');
+    topRow.appendChild(el('h3', null, 'Сервисы по адресам (' + servicesData.length + ')'));
+    var suggBtn = el('button', 'theme-btn', suggestionsOpen ? 'Скрыть предложения' : 'Предложения из конфига');
+    suggBtn.type = 'button';
+    suggBtn.addEventListener('click', function () {
+      suggestionsOpen = !suggestionsOpen;
+      if (suggestionsOpen) {
+        loadSuggestions();
+      } else {
+        syncView(false);
+      }
+    });
+    topRow.appendChild(suggBtn);
+    c.appendChild(topRow);
     c.appendChild(el('p', 'hint', 'Проверяются проксируемые группы (группы на DIRECT пропускаются). Изменения списка применяются воркером в течение минуты.'));
+
+    if (suggestionsOpen) {
+      var sp = el('div', 'mon-sugg-panel');
+      if (suggestionsLoading && !suggestionsData) {
+        sp.appendChild(el('p', 'hint', 'Ищем домены в config.yaml и справочнике…'));
+      } else if (!suggestionsData || !suggestionsData.length) {
+        sp.appendChild(el('p', 'hint', 'Новых предложений не найдено - все доступные адреса уже добавлены.'));
+      } else {
+        sp.appendChild(el('div', 'hint', 'Нажмите на адрес, чтобы добавить его в проверку (config.yaml не меняется):'));
+        suggestionsData.forEach(function (sg) {
+          if (!sg.suggestions || !sg.suggestions.length) { return; }
+          var gBox = el('div', 'mon-sugg-group');
+          gBox.appendChild(el('strong', null, sg.group));
+          var chips = el('div', 'mon-sugg-chips');
+          sg.suggestions.forEach(function (it) {
+            var b = el('button', 'small', '+ ' + it.label);
+            b.type = 'button';
+            b.title = it.url + (it.source === 'config' ? ' (из config.yaml)' : ' (популярный адрес)');
+            b.addEventListener('click', function () {
+              svcOpenState[sg.group] = true;
+              postServiceTarget({ action: 'add', group: sg.group, url: it.url }, function () {
+                sg.suggestions = sg.suggestions.filter(function (x) { return x.url !== it.url; });
+                suggestionsData = suggestionsData.filter(function (x) { return x.suggestions && x.suggestions.length; });
+              });
+            });
+            chips.appendChild(b);
+          });
+          gBox.appendChild(chips);
+          sp.appendChild(gBox);
+        });
+      }
+      c.appendChild(sp);
+    }
 
     // Форма добавления адреса в любую группу из config.yaml
     var addBar = el('form', 'mon-svc-add-bar');

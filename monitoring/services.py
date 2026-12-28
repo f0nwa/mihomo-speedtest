@@ -240,6 +240,87 @@ def save_services_snapshot(data_dir: str, groups_snapshot: Sequence[Dict[str, ob
 _BUILTIN_NON_PROXY = {"DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE"}
 MAX_TARGETS_PER_GROUP = 12
 MAX_TOTAL_CUSTOM_TARGETS = 80
+MAX_SUGGESTIONS_PER_GROUP = 8
+
+BUILTIN_SERVICE_SUGGESTIONS: Dict[str, List[str]] = {
+    "AI": [
+        "https://gemini.google.com",
+        "https://www.perplexity.ai",
+        "https://chat.deepseek.com",
+        "https://grok.com",
+    ],
+    "Meta": [
+        "https://www.facebook.com",
+        "https://www.threads.net",
+        "https://web.whatsapp.com",
+    ],
+    "YouTube": [
+        "https://music.youtube.com",
+        "https://m.youtube.com",
+    ],
+    "Google": [
+        "https://play.google.com",
+        "https://mail.google.com",
+        "https://drive.google.com",
+    ],
+    "Telegram": [
+        "https://t.me",
+        "https://core.telegram.org",
+    ],
+    "Discord": [
+        "https://cdn.discordapp.com",
+        "https://status.discord.com",
+    ],
+    "Twitter": [
+        "https://api.x.com",
+        "https://pbs.twimg.com",
+    ],
+    "Spotify": [
+        "https://accounts.spotify.com",
+        "https://api.spotify.com",
+    ],
+    "Reddit": [
+        "https://old.reddit.com",
+        "https://i.redd.it",
+    ],
+    "Twitch": [
+        "https://gql.twitch.tv",
+        "https://static-cdn.jtvnw.net",
+    ],
+    "TMDB": [
+        "https://api.themoviedb.org",
+        "https://image.tmdb.org",
+    ],
+    "Torrents": [
+        "https://nnmclub.to",
+        "https://rutor.info",
+    ],
+    "Steam": [
+        "https://steamcommunity.com",
+        "https://api.steampowered.com",
+    ],
+    "DeepSeek": [
+        "https://chat.deepseek.com",
+        "https://api.deepseek.com",
+    ],
+}
+
+_NOISY_DOMAIN_TOKENS = (
+    "crashlytics",
+    "telemetry",
+    "metrics",
+    "analytics",
+    "doubleclick",
+    "googlesyndication",
+    "firebaseinstallations",
+    "firebaseremoteconfig",
+    "firebase-settings",
+    "sentry",
+    "app-measurement",
+    "adservice",
+    "adsystem",
+    "staticdn",
+)
 
 
 def normalize_service_url(raw: str) -> Tuple[str, str]:
@@ -440,6 +521,135 @@ def mutate_service_targets(
 
     save_service_target_overrides(data_dir, overrides)
     return load_effective_service_plan(tsv_path, data_dir)
+
+
+def _is_good_suggested_domain(host: str) -> bool:
+    h = host.strip().lower().lstrip(".")
+    if not h or "." not in h or len(h) > 120:
+        return False
+    if any(ch in h for ch in ("*", " ", "/", ":", "_", "@")):
+        return False
+    # Отсекаем IP-адреса
+    parts = h.split(".")
+    if all(p.isdigit() for p in parts):
+        return False
+    for tok in _NOISY_DOMAIN_TOKENS:
+        if tok in h:
+            return False
+    return True
+
+
+def _extract_rules_domains_from_config(config_yaml: Optional[str]) -> Tuple[Set[str], Dict[str, List[str]]]:
+    """Читает config.yaml (только чтение) и извлекает:
+    - множество имён групп из `proxy-groups:`
+    - `{group_name: [domain, ...]}` из `rules:` (DOMAIN / DOMAIN-SUFFIX).
+    """
+    groups_in_cfg: Set[str] = set()
+    domains_by_group: Dict[str, List[str]] = {}
+    if not config_yaml or not os.path.isfile(config_yaml):
+        return groups_in_cfg, domains_by_group
+
+    section = ""
+    try:
+        with open(config_yaml, "r", encoding="utf-8", errors="replace") as fh:
+            for raw in fh:
+                line = raw.rstrip("\r\n")
+                stripped = line.strip()
+                if not stripped or stripped.startswith("#"):
+                    continue
+                if not line[0].isspace():
+                    key = stripped.split(":", 1)[0].strip()
+                    section = key
+                    continue
+
+                if section == "proxy-groups":
+                    if stripped.startswith("- name:") or stripped.startswith("name:"):
+                        val = stripped.split(":", 1)[1].strip().strip("'\"")
+                        if val and val.upper() not in _BUILTIN_NON_PROXY:
+                            groups_in_cfg.add(val)
+                elif section == "rules":
+                    if not stripped.startswith("- "):
+                        continue
+                    rule_body = stripped[2:].strip().strip("'\"")
+                    # Убираем inline-комментарий
+                    if " #" in rule_body:
+                        rule_body = rule_body.split(" #", 1)[0].rstrip()
+                    parts = [p.strip() for p in rule_body.split(",")]
+                    if len(parts) < 3:
+                        continue
+                    rtype = parts[0].upper()
+                    if rtype not in ("DOMAIN", "DOMAIN-SUFFIX"):
+                        continue
+                    host = parts[1].lower().lstrip(".")
+                    target_group = parts[2]
+                    if target_group.upper() in _BUILTIN_NON_PROXY:
+                        continue
+                    if not _is_good_suggested_domain(host):
+                        continue
+                    lst = domains_by_group.setdefault(target_group, [])
+                    if host not in lst:
+                        lst.append(host)
+    except OSError:
+        pass
+    return groups_in_cfg, domains_by_group
+
+
+def discover_service_suggestions(
+    *,
+    config_yaml: Optional[str],
+    data_dir: str,
+    tsv_path: Optional[str] = None,
+    max_per_group: int = MAX_SUGGESTIONS_PER_GROUP,
+) -> List[Dict[str, Any]]:
+    """Предлагает дополнительные адреса для групп из config.yaml и встроенного справочника.
+
+    Исключает адреса, уже добавленные в эффективный план проверки.
+    Ничего не меняет в config.yaml и не добавляет адреса автоматически.
+    """
+    plan = load_effective_service_plan(tsv_path, data_dir)
+    cfg_groups, rules_domains = _extract_rules_domains_from_config(config_yaml)
+
+    candidate_groups = sorted(
+        (set(plan.keys()) & (cfg_groups if cfg_groups else set(plan.keys())))
+        | set(rules_domains.keys())
+        | (set(BUILTIN_SERVICE_SUGGESTIONS.keys()) & (cfg_groups if cfg_groups else set(BUILTIN_SERVICE_SUGGESTIONS.keys())))
+    )
+
+    out: List[Dict[str, Any]] = []
+    for gname in candidate_groups:
+        existing_urls = {u for _, u in (plan.get(gname, {}).get("targets") or [])}
+        existing_hosts = {urllib.parse.urlsplit(u).hostname or "" for u in existing_urls}
+        items: List[Dict[str, str]] = []
+        seen_hosts: Set[str] = set()
+
+        # 1. Сначала проверенные популярные адреса из справочника
+        for url in BUILTIN_SERVICE_SUGGESTIONS.get(gname, []):
+            host = (urllib.parse.urlsplit(url).hostname or "").lower()
+            if not host or url in existing_urls or host in existing_hosts or host in seen_hosts:
+                continue
+            seen_hosts.add(host)
+            items.append({"label": host, "url": url, "source": "preset"})
+
+        # 2. Затем домены из rules: config.yaml (короткие корневые домены первыми)
+        raw_hosts = list(rules_domains.get(gname, []))
+        raw_hosts.sort(key=lambda h: (h.count("."), len(h), h))
+        for host in raw_hosts:
+            if len(items) >= max_per_group:
+                break
+            if host in existing_hosts or host in seen_hosts:
+                continue
+            url = "https://" + host
+            if url in existing_urls:
+                continue
+            seen_hosts.add(host)
+            items.append({"label": host, "url": url, "source": "config"})
+
+        if items:
+            out.append({
+                "group": gname,
+                "suggestions": items[:max_per_group],
+            })
+    return out
 
 
 def load_service_checks(tsv_path: str) -> Dict[str, List[Tuple[str, str]]]:

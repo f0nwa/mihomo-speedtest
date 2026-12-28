@@ -1503,6 +1503,17 @@ def make_handler(docroot, state_dir=None, runtime_dir=None, app_dir=None):
                 self._send_json(200, monitoring_api.read_incidents(data_dir=paths["data_dir"]))
                 return
 
+            if sub == "service-suggestions":
+                self._send_json(
+                    200,
+                    monitoring_api.read_service_suggestions(
+                        data_dir=paths["data_dir"],
+                        services_tsv=paths.get("services_tsv"),
+                        config_yaml=paths.get("config_yaml"),
+                    ),
+                )
+                return
+
             if sub == "services":
                 self._send_json(200, monitoring_api.read_services(data_dir=paths["data_dir"]))
                 return

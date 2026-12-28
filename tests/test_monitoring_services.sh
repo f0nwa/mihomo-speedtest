@@ -114,6 +114,37 @@ class ServiceHistoryTests(unittest.TestCase):
             self.assertIn("other", plan)
             self.assertEqual(load_effective_service_plan(tsv, data_dir)["other"]["targets"], [("archive.org", "https://archive.org")])
 
+    def test_discover_service_suggestions_filters_noise_and_existing(self):
+        import os
+        import tempfile
+        from monitoring.services import discover_service_suggestions, mutate_service_targets
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = os.path.join(tmp, "config.yaml")
+            with open(cfg, "w", encoding="utf-8") as fh:
+                fh.write(
+                    "proxy-groups:\n"
+                    "  - name: AI\n"
+                    "  - name: other\n"
+                    "rules:\n"
+                    "  - DOMAIN-SUFFIX,archive.org,other\n"
+                    "  - DOMAIN-SUFFIX,deezer.com,other\n"
+                    "  - DOMAIN-SUFFIX,firebase-settings.crashlytics.com,other\n"
+                    "  - DOMAIN-SUFFIX,example.com,DIRECT\n"
+                )
+            data_dir = os.path.join(tmp, "data")
+            mutate_service_targets(data_dir, tsv_path=None, action="add", group_name="other", raw_url="archive.org")
+
+            suggs = {g["group"]: g["suggestions"] for g in discover_service_suggestions(config_yaml=cfg, data_dir=data_dir)}
+            self.assertIn("AI", suggs)
+            self.assertTrue(any("gemini.google.com" in s["url"] for s in suggs["AI"]))
+            self.assertIn("other", suggs)
+            other_urls = [s["url"] for s in suggs["other"]]
+            self.assertIn("https://deezer.com", other_urls)
+            # Уже добавленный archive.org и шумный crashlytics не предлагаются
+            self.assertNotIn("https://archive.org", other_urls)
+            self.assertFalse(any("crashlytics" in u for u in other_urls))
+
 
 suite = unittest.defaultTestLoader.loadTestsFromTestCase(ServiceHistoryTests)
 result = unittest.TextTestRunner(verbosity=2).run(suite)

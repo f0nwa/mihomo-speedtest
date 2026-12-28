@@ -49,12 +49,14 @@ def default_paths() -> Dict[str, str]:
         )
         if os.path.isfile(alt_tsv):
             tsv_default = alt_tsv
+    mihomo_dir = os.environ.get("MIHOMO_DIR", "/opt/etc/mihomo")
     return {
         "data_dir": os.environ.get("MONITORING_DATA_DIR", os.path.join(base_dir, "monitoring-data")),
         "runtime_dir": os.environ.get("MONITORING_RUNTIME_DIR", "/tmp/mihomo-speedtest-monitoring"),
         "init_script": os.environ.get("MONITORING_INIT", init_default),
         "env_path": os.environ.get("MONITORING_ENV", os.path.join(base_dir, "monitoring.env")),
         "services_tsv": os.environ.get("MONITORING_SERVICES_TSV", tsv_default),
+        "config_yaml": os.environ.get("CONFIG", os.path.join(mihomo_dir, "config.yaml")),
     }
 
 
@@ -444,6 +446,27 @@ def update_service_targets(
     res = read_service_targets(data_dir=data_dir, services_tsv=services_tsv)
     res["ok"] = True
     return 200, res
+
+
+def read_service_suggestions(
+    *,
+    data_dir: str,
+    services_tsv: Optional[str] = None,
+    config_yaml: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Возвращает предложения адресов для добавления из config.yaml и справочника."""
+    from monitoring.services import discover_service_suggestions
+
+    groups = discover_service_suggestions(
+        config_yaml=config_yaml,
+        data_dir=data_dir,
+        tsv_path=services_tsv,
+    )
+    return {
+        "api_version": API_VERSION,
+        "count": len(groups),
+        "groups": groups,
+    }
 
 
 def read_summary(

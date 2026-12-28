@@ -17,6 +17,7 @@ grep -q 'stats_app_monitoring.js' "$ROOT/release/components.txt" || fail "stats_
 grep -q 'stats_app_monitoring.js' "$ROOT/uninstall.sh" || fail "stats_app_monitoring.js нет в uninstall.sh"
 grep -q '/api/v1/monitoring/summary' "$JS" || fail "нет сводного чтения /api/v1/monitoring/summary"
 grep -q '/api/v1/monitoring/service-targets' "$JS" || fail "нет редактирования /api/v1/monitoring/service-targets"
+grep -q '/api/v1/monitoring/service-suggestions' "$JS" || fail "нет предложений /api/v1/monitoring/service-suggestions"
 grep -q '/api/v1/monitoring/status' "$JS" || fail "нет чтения /api/v1/monitoring/status"
 grep -q "el('div', 'kpi-value'" "$JS" || fail "KPI должны использовать класс kpi-value"
 ! grep -q "el('div', 'kpi-val'" "$JS" || fail "устаревший класс kpi-val"
