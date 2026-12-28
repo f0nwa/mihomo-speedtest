@@ -37,6 +37,7 @@ SETUP_CODE_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz
 SETUP_CODE_LENGTH = 20
 SESSION_VERSION = 1
 SESSION_IDLE_SECONDS = 12 * 60 * 60
+SESSION_TOUCH_INTERVAL_SECONDS = 60
 TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{43}$")
 
 
@@ -491,7 +492,10 @@ def load_session(runtime_dir, session_id, now=None, touch=True):
         if now - value["last_seen"] > SESSION_IDLE_SECONDS:
             _remove_file(path)
             return None
-        if touch and now != value["last_seen"]:
+        if touch and (
+            now - value["last_seen"] >= SESSION_TOUCH_INTERVAL_SECONDS
+            or now < value["last_seen"]
+        ):
             value["last_seen"] = now
             _atomic_write_json(path, value)
         return value

@@ -37,6 +37,11 @@ dialog::backdrop{overflow:hidden;overscroll-behavior:contain}
    кнопка выхода справа; нижний ряд (.subnav-wrap) - underline-вкладки
    подразделов с бирюзовой полоской активной страницы. */
 .nav-shell{position:sticky;top:0;z-index:20}
+.nav-shell.refreshing::after{content:"";position:absolute;inset:auto 0 0;height:2px;pointer-events:none;background:linear-gradient(var(--accent),var(--accent)) no-repeat;background-size:35% 100%;animation:refresh-progress 1.15s ease-in-out infinite}
+@keyframes refresh-progress{from{background-position:-55% 0}to{background-position:155% 0}}
+@media(prefers-reduced-motion:reduce){.nav-shell.refreshing::after{animation:none;background-size:100% 100%}}
+.refresh-warning{margin:0 0 12px;color:var(--warn);font-size:13px}
+.refresh-warning button.small{color:inherit;text-decoration:underline;border:0;background:none}
 .topbar{background:var(--card);border-bottom:1px solid var(--line)}
 .topbar-inner{max-width:1560px;margin:0 auto;padding:0 max(16px,2.5%);min-height:52px;display:flex;flex-wrap:wrap;align-items:center;gap:8px 20px}
 .brand{display:inline-flex;align-items:center;gap:9px;text-decoration:none;color:var(--text);flex:none}

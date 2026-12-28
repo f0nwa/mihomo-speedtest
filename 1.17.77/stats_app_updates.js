@@ -1,6 +1,6 @@
 // Раздел «Обновления» (/updates) и бейдж новой версии в меню.
 
-import { app, card, clearApp, el, fetchJson, setLoading, showError, showFormMessage, viewGuard } from './app-core.js';
+import { app, card, clearApp, el, fetchJson, setLoading, showError, showFormMessage, showRefresh, viewGuard } from './app-core.js';
 import { stopProgressPolling } from './app-stats.js';
 import { stopLogPolling } from './app-log.js';
 import { buildField } from './app-settings.js';
@@ -16,41 +16,54 @@ var updatesBadgeOn = false;
 
 export function updatesBadgeVisible() { return updatesBadgeOn; }
 
-function applyUpdatesBadge() {
-  var marks = document.querySelectorAll('[data-badge="updates"]');
-  for (var i = 0; i < marks.length; i++) { marks[i].hidden = !updatesBadgeOn; }
+var badgeTime = 0;
+var badgeRequest = null;
+var cachedUpdatesStatus = null;
+var cachedUpdatesSettings = null;
+
+export function resetUpdatesBadge() {
+  badgeRequest = null;
+  badgeTime = 0;
+  cachedUpdatesStatus = null;
+  cachedUpdatesSettings = null;
+  updatesBadgeOn = false;
+  applyUpdatesBadge();
 }
 
-export function refreshUpdatesBadge() {
-  // Компоненты (mihomo/zashboard/xkeen) - отдельный запрос: его сбой не
-  // должен скрывать бейдж обновления проекта.
-  var componentsReq = fetchJson('/api/components/status')['catch'](function () { return null; });
-  fetchJson('/api/updates/status').then(function (data) {
-    return componentsReq.then(function (comp) { return [data, comp]; });
-  }).then(function (pair) {
-    var data = pair[0];
-    var lc = data && data.last_check;
-    // 'missing' - тоже "есть что поставить": релиз, добавляющий только
-    // новые файлы (без единого изменённого), иначе не показал бы бейдж/
-    // кнопку "Обновить" вовсе (баг, найденный при редизайне раздела).
-    var available = !!(lc && lc.ok && lc.plan && lc.plan.files &&
+// Плитка может появиться как до, так и после ответа для меню.
+export function applyUpdatesBadge() {
+  var marks = document.querySelectorAll('[data-badge="updates"]');
+  for (var i = 0; i < marks.length; i++) { marks[i].hidden = !updatesBadgeOn; }
+  var tile = document.getElementById('kpiUpdateTile');
+  if (!tile || !badgeTime) { return; }
+  tile.classList.toggle('kpi-danger', updatesBadgeOn);
+  tile.classList.toggle('kpi-ok', !updatesBadgeOn);
+  var value = document.getElementById('kpiUpdateTileValue');
+  if (value) { value.textContent = updatesBadgeOn ? 'ЕСТЬ ОБНОВЛЕНИЕ' : 'АКТУАЛЬНО'; }
+}
+
+export function refreshUpdatesBadge(force) {
+  if (!force && (badgeRequest || Date.now() - badgeTime < 300000)) { return; }
+  // Не сохраняем журналы и планы. Запоздалый ответ после выхода или
+  // ручной проверки не должен заменить более свежий результат.
+  var request = {};
+  badgeRequest = request;
+  Promise.all([
+    fetchJson('/api/updates/status'),
+    fetchJson('/api/components/status')['catch'](function () { return null; })
+  ]).then(function (pair) {
+    if (request !== badgeRequest) { return; }
+    cachedUpdatesStatus = pair[0] || null;
+    var lc = pair[0] && pair[0].last_check;
+    updatesBadgeOn = !!(lc && lc.ok && lc.plan && lc.plan.files &&
       lc.plan.files.some(function (f) {
         return f.state === 'new' || f.state === 'modified' || f.state === 'changed' || f.state === 'missing';
       })) || componentsAvailable(pair[1]);
-    updatesBadgeOn = available;
+    badgeTime = Date.now();
     applyUpdatesBadge();
-    // KPI-плитка "ОБНОВЛЕНИЕ" на /stats (buildKpiRow) - тот же расчёт
-    // available, что и у бейджа выше, без второго независимого правила
-    // (см. комментарий про 'missing' - тот баг уже случился один раз
-    // из-за двух копий одной и той же проверки).
-    var kpiTile = document.getElementById('kpiUpdateTile');
-    if (kpiTile) {
-      kpiTile.classList.toggle('kpi-danger', available);
-      kpiTile.classList.toggle('kpi-ok', !available);
-      var kpiValue = document.getElementById('kpiUpdateTileValue');
-      if (kpiValue) { kpiValue.textContent = available ? 'ЕСТЬ ОБНОВЛЕНИЕ' : 'АКТУАЛЬНО'; }
-    }
-  })['catch'](function () { /* бейдж/плитка - необязательная подсказка, сетевая ошибка не должна ломать страницу */ });
+  })['catch'](function () { /* Необязательная подсказка. */ }).then(function () {
+    if (request === badgeRequest) { badgeRequest = null; }
+  });
 }
 
 var UPDATE_JOB_POLL_MS = 2000;
@@ -291,17 +304,16 @@ export function renderUpdates() {
   stopProgressPolling();
   stopUpdateJobPolling();
   stopLogPolling();
-  setLoading();
   var alive = viewGuard();
-  // Настройки обновлений грузятся параллельно; их ошибка не ломает раздел -
-  // просто не будет карточки «Настройки обновлений».
-  var settingsReq = fetchJson('/api/settings')['catch'](function () { return null; });
-  fetchJson('/api/updates/status').then(function (data) {
-    return settingsReq.then(function (settings) { return [data, settings]; });
-  }).then(function (pair) {
-    var data = pair[0];
-    var settings = pair[1];
-    if (!alive()) { return; }
+  var usedCache = false;
+  var initialJob = cachedUpdatesStatus && cachedUpdatesStatus.job;
+  var hasFreshCache = !!(cachedUpdatesStatus && Date.now() - badgeTime < 60000 &&
+    !(initialJob && (initialJob.state === 'queued' || initialJob.state === 'running')));
+  if (!hasFreshCache) {
+    setLoading();
+  }
+
+  function drawUpdates(data, settings) {
     clearApp();
     var lc = data.last_check;
     var job = data.job;
@@ -357,7 +369,7 @@ export function renderUpdates() {
     // при актуальной версии и после неудачной проверки кнопки нет вовсе.
     checkBtn.addEventListener('click', function () {
       checkBtn.disabled = true; updateBtn.disabled = true;
-      fetchJson('/api/updates/check', { method: 'POST' }).then(function () { if (alive()) { renderUpdates(); } refreshUpdatesBadge(); })
+      fetchJson('/api/updates/check', { method: 'POST' }).then(function () { if (alive()) { renderUpdates(); } refreshUpdatesBadge(true); })
         ['catch'](function (err) {
           showFormMessage(summary, 'Не удалось проверить: ' + err.message, 'err');
           checkBtn.disabled = false; updateBtn.disabled = false;
@@ -386,7 +398,7 @@ export function renderUpdates() {
     row.appendChild(checkBtn); if (available) { row.appendChild(updateBtn); }
     summary.appendChild(row);
     app.appendChild(summary);
-    app.appendChild(buildComponentsCard(refreshUpdatesBadge));
+    app.appendChild(buildComponentsCard(function () { refreshUpdatesBadge(true); }));
     var configCard = buildConfigSchemaCard(data.config_schema);
     if (configCard) { app.appendChild(configCard); }
     if (settings && settings.values) { app.appendChild(buildUpdateSettingsCard(settings.values)); }
@@ -402,5 +414,36 @@ export function renderUpdates() {
       });
       app.appendChild(notesCard);
     }
-  })['catch'](function (err) { if (alive()) { showError('Не удалось загрузить раздел обновлений: ', err); } });
+  }
+
+  var prevSig = '';
+  if (hasFreshCache) {
+    usedCache = true;
+    prevSig = JSON.stringify([cachedUpdatesStatus, cachedUpdatesSettings]);
+    drawUpdates(cachedUpdatesStatus, cachedUpdatesSettings);
+    showRefresh(true);
+  }
+
+  // Настройки обновлений грузятся параллельно; их ошибка не ломает раздел -
+  // просто не будет карточки «Настройки обновлений».
+  var settingsReq = fetchJson('/api/settings')['catch'](function () { return null; });
+  fetchJson('/api/updates/status').then(function (data) {
+    return settingsReq.then(function (settings) { return [data, settings]; });
+  }).then(function (pair) {
+    if (!alive()) { return; }
+    showRefresh(false);
+    var data = pair[0];
+    var settings = pair[1];
+    cachedUpdatesStatus = data || null;
+    if (settings) { cachedUpdatesSettings = settings; }
+    badgeTime = Date.now();
+    var nextSig = JSON.stringify([data, settings]);
+    if (!usedCache || nextSig !== prevSig) {
+      drawUpdates(data, settings);
+    }
+  })['catch'](function (err) {
+    if (!alive()) { return; }
+    showRefresh(false);
+    if (!usedCache) { showError('Не удалось загрузить раздел обновлений: ', err); }
+  });
 }
