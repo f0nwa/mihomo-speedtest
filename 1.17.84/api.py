@@ -233,6 +233,10 @@ def read_worker_status(
         "last_poll_ts": hb.get("last_poll_ts") if hb else None,
         "last_success_ts": last_success_ts,
         "heartbeat_age_s": hb_age_s,
+        "data_age_s": (max(0.0, round(now_val - last_success_ts, 2))
+                       if isinstance(last_success_ts, (int, float)) else None),
+        "memory_guard_active": bool(worker_available and hb.get("memory_guard_active")),
+        "memory_consecutive_skips": hb.get("memory_consecutive_skips", 0) if hb else 0,
         "stale": stale,
         "series_count": series_count,
         "polls_total": hb.get("polls_total", 0) if hb else 0,
@@ -510,7 +514,7 @@ def read_service_targets(
         load_service_routes,
     )
 
-    plan = load_effective_service_plan(services_tsv, data_dir)
+    plan = load_effective_service_plan(services_tsv, data_dir, config_yaml=config_yaml)
     icons = load_service_icons(services_tsv, config_yaml)
     routes = load_service_routes(runtime_dir)
     out_groups: Dict[str, Dict[str, Any]] = {}
@@ -681,7 +685,7 @@ def find_group_alternatives(
         max_cands = int(prof_spec.candidates_per_outage)
     max_cands = max(1, min(15, max_cands))
 
-    plan = load_effective_service_plan(services_tsv, data_dir)
+    plan = load_effective_service_plan(services_tsv, data_dir, config_yaml=config_yaml)
     gcfg = plan.get(group_name) or {}
     targets = gcfg.get("targets") or []
     urls = [u for _, u in targets]

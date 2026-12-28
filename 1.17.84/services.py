@@ -411,18 +411,82 @@ def save_service_target_overrides(data_dir: str, groups: Dict[str, Dict[str, Any
     return target
 
 
+_SERVICE_GROUPS_CACHE: Dict[str, Tuple[Tuple[int, int], List[str]]] = {}
+_BUILTIN_SUGGESTIONS_BY_LOWER: Dict[str, List[str]] = {
+    k.lower(): list(v) for k, v in BUILTIN_SERVICE_SUGGESTIONS.items()
+}
+
+
+def _extract_service_groups_from_config(config_yaml: Optional[str]) -> List[str]:
+    """Извлекает имена пользовательских/сервисных групп из config.yaml.
+
+    Берёт группы внутри маркеров `# --- SERVICE_GROUPS:BEGIN/END ---`, а также
+    любые группы из `proxy-groups:`, чьё имя известно в BUILTIN_SERVICE_SUGGESTIONS.
+    """
+    if not config_yaml or not os.path.isfile(config_yaml):
+        return []
+    skey = _stat_key(config_yaml)
+    if skey is not None:
+        cached = _SERVICE_GROUPS_CACHE.get(config_yaml)
+        if cached is not None and cached[0] == skey:
+            return list(cached[1])
+
+    groups: List[str] = []
+    seen: Set[str] = set()
+    section = ""
+    in_service_block = False
+    try:
+        with open(config_yaml, "r", encoding="utf-8", errors="replace") as fh:
+            for raw in fh:
+                line = raw.rstrip("\r\n")
+                stripped = line.strip()
+                if "SERVICE_GROUPS:BEGIN" in stripped:
+                    in_service_block = True
+                    continue
+                if "SERVICE_GROUPS:END" in stripped:
+                    in_service_block = False
+                    continue
+                if not stripped or stripped.startswith("#"):
+                    continue
+                if not line[0].isspace():
+                    section = stripped.split(":", 1)[0].strip()
+                    continue
+                if section != "proxy-groups":
+                    continue
+                if stripped.startswith("- name:") or stripped.startswith("name:"):
+                    val = stripped.split(":", 1)[1].strip()
+                    if " #" in val:
+                        val = val.split(" #", 1)[0].rstrip()
+                    gname = val.strip("'\"")
+                    if not gname or gname.upper() in _BUILTIN_NON_PROXY or gname in seen:
+                        continue
+                    if in_service_block or gname.lower() in _BUILTIN_SUGGESTIONS_BY_LOWER:
+                        seen.add(gname)
+                        groups.append(gname)
+    except OSError:
+        pass
+
+    if skey is not None:
+        _SERVICE_GROUPS_CACHE[config_yaml] = (skey, list(groups))
+    return groups
+
+
 def load_effective_service_plan(
     tsv_path: Optional[str],
     data_dir: str,
+    *,
+    config_yaml: Optional[str] = None,
 ) -> Dict[str, Dict[str, Any]]:
-    """Объединяет встроенные адреса из services.default.tsv и правки из service_targets.json.
+    """Объединяет встроенные адреса из services.default.tsv, сервисные группы
+    из config.yaml и пользовательские правки из service_targets.json.
 
     Возвращает {group_name: {"mode": str, "targets": [(label, url), ...],
                              "builtin_urls": [url, ...], "disabled_urls": [url, ...]}}.
     """
     builtins = load_service_checks(tsv_path) if tsv_path else {}
     overrides = load_service_target_overrides(data_dir)
-    all_groups = sorted(set(builtins.keys()) | set(overrides.keys()))
+    cfg_groups = _extract_service_groups_from_config(config_yaml) if config_yaml else []
+    all_groups = sorted(set(builtins.keys()) | set(overrides.keys()) | set(cfg_groups))
     plan: Dict[str, Dict[str, Any]] = {}
 
     for gname in all_groups:
@@ -430,6 +494,9 @@ def load_effective_service_plan(
         mode = str(ov.get("mode") or "normal")
         disabled_set = set(ov.get("disabled") or [])
         builtin_list = builtins.get(gname) or []
+        if not builtin_list and gname in cfg_groups:
+            sugg_urls = _BUILTIN_SUGGESTIONS_BY_LOWER.get(gname.lower()) or []
+            builtin_list = [normalize_service_url(u) for u in sugg_urls]
         builtin_urls = [u for _, u in builtin_list]
 
         targets: List[Tuple[str, str]] = []
