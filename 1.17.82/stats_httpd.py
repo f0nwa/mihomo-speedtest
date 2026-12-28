@@ -53,6 +53,7 @@ http.server.CGIHTTPRequestHandler и модуль cgi уже удалены (PEP
   - любой другой GET/HEAD - index.html (клиентский роутер SPA).
 """
 import fcntl
+import hashlib
 import http.server
 import json
 import os
@@ -886,6 +887,50 @@ def read_diag_status_fast():
         "started": 0, "finished": 0, "current": "", "total": 0, "done": 0,
         "services": [],
     }
+
+
+def read_config_fast():
+    """Быстрое чтение GET /api/config без запуска stats_config.sh."""
+    config_path = os.environ.get("CONFIG") or os.path.join(
+        os.environ.get("MIHOMO_DIR", "/opt/etc/mihomo"), "config.yaml"
+    )
+    target = os.path.realpath(config_path)
+    if not os.path.isfile(target):
+        return 404, {"ok": False, "error": "no_config", "message": "Файл %s не найден" % config_path}
+    try:
+        max_bytes = int(os.environ.get("CONFIG_MAX_BYTES") or "1048576")
+    except ValueError:
+        max_bytes = 1048576
+    try:
+        size = os.path.getsize(target)
+    except OSError:
+        return 404, {"ok": False, "error": "no_config", "message": "Файл %s не найден" % config_path}
+    if size > max_bytes:
+        return 413, {"ok": False, "error": "too_large", "message": "Конфиг больше %d байт" % max_bytes}
+    try:
+        with open(target, "rb") as f:
+            raw = f.read()
+    except OSError:
+        return 500, {"ok": False, "error": "read_failed", "message": "Не удалось прочитать конфиг"}
+    digest = hashlib.sha256(raw).hexdigest()
+    text = raw.decode("utf-8", errors="replace")
+    if text and not text.endswith("\n"):
+        text += "\n"
+    return 200, {"path": config_path, "base": digest, "size": len(raw), "text": text}
+
+
+def read_constructor_tsv_fast(env_key, filename, missing_msg):
+    """Быстрое чтение каталогов конструктора без запуска stats_constructor.sh."""
+    base_dir = os.environ.get("DIR", "/opt/etc/mihomo-speedtest")
+    path = os.environ.get(env_key) or os.path.join(base_dir, filename)
+    if not os.path.isfile(path):
+        return 404, {"ok": False, "error": "no_catalog", "message": missing_msg}
+    text = _read_text(path)
+    if text is None:
+        return 404, {"ok": False, "error": "no_catalog", "message": missing_msg}
+    if text and not text.endswith("\n"):
+        text += "\n"
+    return 200, {"text": text}
 
 # API на скриптах: URL -> (скрипт в каталоге приложения, доп. переменные).
 # MST_CGI_TIMEOUT - таймаут скрипта в секундах (по умолчанию 30).
@@ -1931,6 +1976,29 @@ def make_handler(docroot, state_dir=None, runtime_dir=None, app_dir=None):
                 if diag_fast is not None:
                     self._send_json(200, diag_fast)
                     return
+
+            if rel == "api/config" and self.command in ("GET", "HEAD"):
+                sc, pl = read_config_fast()
+                self._send_json(sc, pl)
+                return
+
+            if rel == "api/constructor/catalog" and self.command in ("GET", "HEAD"):
+                sc, pl = read_constructor_tsv_fast(
+                    "CONSTRUCTOR_CATALOG",
+                    "rule-catalog.tsv",
+                    "Каталог наборов правил не найден - переустановите проект",
+                )
+                self._send_json(sc, pl)
+                return
+
+            if rel == "api/constructor/icons" and self.command in ("GET", "HEAD"):
+                sc, pl = read_constructor_tsv_fast(
+                    "CONSTRUCTOR_ICONS",
+                    "icon-catalog.tsv",
+                    "Каталог иконок не найден - переустановите проект",
+                )
+                self._send_json(sc, pl)
+                return
 
             if rel in API_ROUTES:
                 script, env = API_ROUTES[rel]
