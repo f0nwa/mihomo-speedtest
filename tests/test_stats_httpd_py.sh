@@ -198,17 +198,19 @@ code=$(command curl -s -m 2 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PO
 
 code=$(curl -s -m 2 -o /dev/null -w '%{http_code}' -X POST "http://127.0.0.1:$PORT2/api/updates/check")
 [ "$code" = "202" ] || fail "заголовок Status из скрипта не стал кодом ответа, получено $code"
-for a in check status prepare apply discard; do
+for a in check prepare apply discard; do
   OUT=$(curl -s -m 2 "http://127.0.0.1:$PORT2/api/updates/$a")
   echo "$OUT" | grep -q "action=$a" || fail "/api/updates/$a: MST_UPDATE_ACTION не проброшен ($OUT)"
 done
+OUT=$(curl -s -m 2 -X POST "http://127.0.0.1:$PORT2/api/updates/status")
+echo "$OUT" | grep -q "action=status" || fail "POST /api/updates/status: MST_UPDATE_ACTION не проброшен ($OUT)"
 OUT=$(curl -s -m 2 "http://127.0.0.1:$PORT2/api/config/backups")
 echo "$OUT" | grep -q "config_action=backups" || fail "/api/config/backups: MST_CONFIG_ACTION не проброшен ($OUT)"
 
 # скрипта нет - понятная ошибка, а не SPA-страница
-code=$(curl -s -m 2 -o "$TEST_ROOT/body2" -w '%{http_code}' "http://127.0.0.1:$PORT2/api/run")
-[ "$code" = "503" ] || fail "/api/run без stats_run.sh: ожидался 503, получено $code"
-grep -q '"script_missing"' "$TEST_ROOT/body2" || fail "/api/run без stats_run.sh: нет error=script_missing"
+code=$(curl -s -m 2 -X POST -o "$TEST_ROOT/body2" -w '%{http_code}' "http://127.0.0.1:$PORT2/api/run")
+[ "$code" = "503" ] || fail "POST /api/run без stats_run.sh: ожидался 503, получено $code"
+grep -q '"script_missing"' "$TEST_ROOT/body2" || fail "POST /api/run без stats_run.sh: нет error=script_missing"
 
 # Content-Length: не число -> 400, больше предела -> 413 (без чтения тела)
 for case in "abc 400" "-5 400" "999999999 413"; do
@@ -284,7 +286,7 @@ PORT4=$((BASE_PORT + 3))
 PID4=$(start_server "$W4" "$PORT4" "$A4")
 wait_up "$PORT4" || fail "сервер (часть 4) не поднялся"
 
-curl -s -m 5 "http://127.0.0.1:$PORT4/api/run" > "$TEST_ROOT/resp4.txt" &
+curl -s -m 5 -X POST "http://127.0.0.1:$PORT4/api/run" > "$TEST_ROOT/resp4.txt" &
 CURL_PID=$!
 sleep 0.3
 kill "$PID4" 2>/dev/null || fail "не удалось послать kill слушателю во время запроса"

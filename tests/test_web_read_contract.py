@@ -315,7 +315,7 @@ class WebReadContractTest(unittest.TestCase):
         status, hdrs, body = self._raw_request("GET", "/api/run", headers=self._auth_headers())
         self.assertEqual(status, 200)
         self.assertEqual(hdrs.get("content-type"), "application/json; charset=utf-8")
-        self.assertNotIn("cache-control", hdrs)
+        self.assertEqual(hdrs.get("cache-control"), "no-store")
         self.assertEqual(json.loads(body), {"running": False, "started": False})
 
         # HEAD без тела, с Content-Length.
@@ -359,7 +359,7 @@ class WebReadContractTest(unittest.TestCase):
         )
         self.assertEqual(status, 200)
         self.assertEqual(hdrs.get("content-type"), "application/json; charset=utf-8")
-        self.assertNotIn("cache-control", hdrs)
+        self.assertEqual(hdrs.get("cache-control"), "no-store")
         self.assertEqual(json.loads(body), {"components": None, "job": None, "log": None})
 
         status, hdrs, head_body = self._raw_request(
@@ -436,7 +436,7 @@ class WebReadContractTest(unittest.TestCase):
         )
         self.assertEqual(status, 200)
         self.assertEqual(hdrs.get("content-type"), "application/json; charset=utf-8")
-        self.assertNotIn("cache-control", hdrs)
+        self.assertEqual(hdrs.get("cache-control"), "no-store")
         self.assertEqual(
             json.loads(body),
             {
