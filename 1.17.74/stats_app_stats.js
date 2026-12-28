@@ -2,7 +2,7 @@
 // лента доступности по нодам и таблица доступности нод.
 
 import { app, bytesToMbit, card, clearApp, el, fetchJson, fmtMbit, setLoading, showError, showNotYetMoved, statusLabel, viewGuard } from './app-core.js';
-import { refreshUpdatesBadge } from './app-updates.js';
+import { applyUpdatesBadge } from './app-updates.js';
 import { describeState } from './app-monitoring.js';
 
 // ----- строка состояния прогона с кнопкой "Запустить сейчас" -----
@@ -260,6 +260,8 @@ var progressCardEl = null;
 var seenLiveProgress = false;
 
 export function stopProgressPolling() {
+  statsSearch = null;
+  selectStatsTab = null;
   if (progressPollTimer) { clearInterval(progressPollTimer); progressPollTimer = null; }
   progressCardEl = null;
   seenLiveProgress = false;
@@ -819,6 +821,18 @@ function buildStabilityTable(rows) {
 
 // Выбор сохраняется при переходе между разделами и после завершения замера.
 var nodeView = 'summary';
+var statsSearch = null;
+var selectStatsTab = null;
+
+// Адрес уже изменён через pushState или popstate. Пока идёт первый
+// запрос, запоминаем последнюю выбранную вкладку для её отрисовки.
+export function switchStatsView(path) {
+  var key = nodeViewFromPath(path);
+  if (!key || statsSearch === null || statsSearch !== location.search) { return false; }
+  nodeView = key;
+  if (selectStatsTab) { selectStatsTab(key); }
+  return true;
+}
 
 var NODE_VIEW_PATHS = {
   summary: '/stats',
@@ -886,7 +900,10 @@ function buildNodeTabs(views, onSelect) {
     view.tab = tab;
     tabs.appendChild(tab);
   });
-  select(views.find(function (view) { return view.key === nodeView; }), false);
+  selectStatsTab = function (key) {
+    select(views.find(function (view) { return view.key === key; }), false);
+  };
+  selectStatsTab(nodeView);
   return tabs;
 }
 
@@ -995,7 +1012,7 @@ function buildMonitoringStatusBar(monStatus) {
 export function renderStats() {
   stopProgressPolling();
   var fromPath = typeof location !== 'undefined' ? nodeViewFromPath(location.pathname) : null;
-  if (fromPath) { nodeView = fromPath; }
+  if (fromPath) { nodeView = fromPath; statsSearch = location.search; }
   setLoading();
   var alive = viewGuard();
   Promise.all([
@@ -1019,7 +1036,7 @@ export function renderStats() {
     renderRunBar(app, function () { startProgressPolling(app, nodeCard); }, data.last_run || null, runsCount);
     app.appendChild(buildKpiRow(runsCount, data.last_run));
     if (monStatus) { app.appendChild(buildMonitoringStatusBar(monStatus)); }
-    refreshUpdatesBadge();
+    applyUpdatesBadge();
     app.appendChild(nodeCard);
     renderNodeStats(nodeCard, data);
     if (lastStatsScrollY > 0) {
@@ -1029,6 +1046,7 @@ export function renderStats() {
     }
   })['catch'](function (err) {
     if (!alive()) { return; }
+    statsSearch = null;
     if (err.message === 'not_implemented') {
       showNotYetMoved('Раздел статистики ещё переезжает на новый интерфейс.');
       renderRunBar(app, function () { startProgressPolling(app, null); });
