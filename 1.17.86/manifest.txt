@@ -1,6 +1,6 @@
 FORMAT_VERSION=2
-RELEASE_TAG=1.17.82
-RELEASE_VERSION=153
+RELEASE_TAG=1.17.86
+RELEASE_VERSION=157
 MIN_UPDATER_VERSION=4
 CONFIG_SCHEMA_VERSION=16
 COMPONENT|updater|Обновлятор
@@ -41,9 +41,9 @@ FILE|web|stats_files.py|/opt/etc/mihomo-speedtest/stats_files.py|18240|2261a2a9a
 FILE|web|stats_auth.py|/opt/etc/mihomo-speedtest/stats_auth.py|20563|611a3fb4e9075b9535a1d7ff0f9849ec541fe31f234fe55da255b0a6be505b28|0644|py
 FILE|web|stats_auth.sh|/opt/etc/mihomo-speedtest/stats_auth.sh|1374|82721fca9482f2a3bc55c51aa97566085bb8e1917cb8b1b0d8fda09674f43323|0755|sh
 FILE|web|stats_index.html|/opt/etc/mihomo-speedtest/stats_index.html|6109|75ad767de6e72d13e52f47867a3832f2e54efa00c5f3001c1d2ddafbe0b12901|0644|none
-FILE|web|stats_style.css|/opt/etc/mihomo-speedtest/stats_style.css|92155|503045046f0ceb91926a0860e4f78224d2f0a1dd4ccbed5f395fc93beba7aad8|0644|none
+FILE|web|stats_style.css|/opt/etc/mihomo-speedtest/stats_style.css|93730|a7a7234b2e63f4e08e4fe25ed4f5e583ef59a4b37a0a7e3557fad324ab745b7e|0644|none
 FILE|web|stats_app.js|/opt/etc/mihomo-speedtest/stats_app.js|19588|5e17759e3417a23281ac44be3bb2e7d11cc864e31b234cb500e3c9a405d688b9|0644|none
-FILE|web|stats_app_core.js|/opt/etc/mihomo-speedtest/stats_app_core.js|7456|74f50bc77b60a646c30832fe7bc50469ae3b13724b0c7b1738c2f963f871c36d|0644|none
+FILE|web|stats_app_core.js|/opt/etc/mihomo-speedtest/stats_app_core.js|7554|647f8bc670465e49dd95f0a0b2453aa8d7739d1f618298b0b33a4e0c234c2c5a|0644|none
 FILE|web|stats_app_stats.js|/opt/etc/mihomo-speedtest/stats_app_stats.js|52276|80b0bf1a05e2ea772e95369e4864617efb9e5fc293490c334a86801fa9363c0f|0644|none
 FILE|web|stats_app_settings.js|/opt/etc/mihomo-speedtest/stats_app_settings.js|66118|dac9abce7919bae035c622feb8f981803ba2067c13172aa88338b8ca5c346906|0644|none
 FILE|web|stats_app_updates.js|/opt/etc/mihomo-speedtest/stats_app_updates.js|25335|83ed75ea53c9392c375ff86100f866bb61caa5c5015e92cf1cc0fc18b31719a4|0644|none
@@ -52,7 +52,7 @@ FILE|web|stats_app_config.js|/opt/etc/mihomo-speedtest/stats_app_config.js|91931
 FILE|web|stats_app_files.js|/opt/etc/mihomo-speedtest/stats_app_files.js|31466|f88101ee9b6dd39631cdb87b66d2c193bf6180c98bc220e386d05ca7e01b714f|0644|none
 FILE|web|stats_app_xkeen.js|/opt/etc/mihomo-speedtest/stats_app_xkeen.js|55823|dd18fe6fdb5e605d5dd40be00861f665c0aefc72f53cf1f29c619f9e0a02fc20|0644|none
 FILE|web|stats_app_diag.js|/opt/etc/mihomo-speedtest/stats_app_diag.js|18182|e2ec9ff1027c237d80d1d5ddd35115eb9aaa5187f6c9d50f55ff98183990db9d|0644|none
-FILE|web|stats_app_monitoring.js|/opt/etc/mihomo-speedtest/stats_app_monitoring.js|84683|64a82b855e79f2b8f5af3c84b5416de3b6c64bce76784452fad973933adc2be2|0644|none
+FILE|web|stats_app_monitoring.js|/opt/etc/mihomo-speedtest/stats_app_monitoring.js|88536|fdeb4ac4393e0eb8c70964684ebb366cf4352fc32c5abaefaf625aaa86587410|0644|none
 FILE|web|stats_app_components.js|/opt/etc/mihomo-speedtest/stats_app_components.js|8708|e0dea41b7b79800532dcc5e75da9cf6af57bd3f518a1f491ff4b7fa8917306be|0644|none
 FILE|web|stats_app_constructor.js|/opt/etc/mihomo-speedtest/stats_app_constructor.js|76950|5298a3e08362cd3455c887d2dda89e9ef48b8c365706629ddd5102410ebce40b|0644|none
 FILE|web|stats_app_constructor_model.js|/opt/etc/mihomo-speedtest/stats_app_constructor_model.js|43616|55508c7b656d24e19f9783e36661322f2c9c99e360eb62710247b919dac12296|0644|none
@@ -69,8 +69,8 @@ FILE|web|intervals.py|/opt/etc/mihomo-speedtest/monitoring/intervals.py|10989|df
 FILE|web|storage.py|/opt/etc/mihomo-speedtest/monitoring/storage.py|16386|4f6cfc7413bd82172fe8f97ab5976679236d427b01d0195775e12d79848138ad|0644|py
 FILE|web|retention.py|/opt/etc/mihomo-speedtest/monitoring/retention.py|23635|140b04a07bd31e9cb450e0b9a3f331dffcf7cc5b82f8eb3a08c0511dbbe705c2|0644|py
 FILE|web|mihomo_client.py|/opt/etc/mihomo-speedtest/monitoring/mihomo_client.py|12761|95b4ccbced64186224cbd59e8518225d9482835f1289ad7e88004a9dd95e346a|0644|py
-FILE|web|worker.py|/opt/etc/mihomo-speedtest/monitoring/worker.py|45827|8d30a4d70f62e32d3961a6152d49f0c19d5f7dd6a80a5553918cc802d8c7adc7|0644|py
-FILE|web|api.py|/opt/etc/mihomo-speedtest/monitoring/api.py|47491|b63d5a610152f75ae62d560145abf2a58e951f2a4bdf1de8e940b54d67b576d2|0644|py
+FILE|web|worker.py|/opt/etc/mihomo-speedtest/monitoring/worker.py|48436|817bdc6c066b9b3f77d7efc9607176b66d8f9ccd5580b81983a244d853196311|0644|py
+FILE|web|api.py|/opt/etc/mihomo-speedtest/monitoring/api.py|47817|3f9f199faa309cafe9be8611a115241649fdcfaa454c15decdf0ba82ed8aa4e7|0644|py
 FILE|web|coordinator.py|/opt/etc/mihomo-speedtest/monitoring/coordinator.py|11920|be77957ccb2d4e2c246b2096f852adf33930b42dcea1e6747fe8c4f9ec34afa6|0644|py
 FILE|web|scheduler.py|/opt/etc/mihomo-speedtest/monitoring/scheduler.py|17626|9215c0511f0c292bf2619b82030a7528f376fce13c6a867a46ab0dd3057e3f6c|0644|py
 FILE|web|incidents.py|/opt/etc/mihomo-speedtest/monitoring/incidents.py|13534|8eda69e65d6822d4baf7a7a960b0844cac2163f70db475d83354d9b354110166|0644|py
