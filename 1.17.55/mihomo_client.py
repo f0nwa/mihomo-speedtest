@@ -199,6 +199,10 @@ class MihomoClient:
         self.max_response_bytes = max(1024, int(max_response_bytes))
         self._sem = threading.BoundedSemaphore(max(1, int(max_concurrency)))
 
+    @property
+    def config(self) -> ControllerConfig:
+        return self._config
+
     def __repr__(self) -> str:
         return (
             f"MihomoClient(config={self._config!r}, "

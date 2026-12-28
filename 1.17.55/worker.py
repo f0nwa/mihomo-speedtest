@@ -22,6 +22,8 @@ import threading
 import time
 from typing import Callable, Deque, Dict, List, Optional, Sequence, Tuple
 
+from monitoring.coordinator import JobCoordinator
+from monitoring.incidents import IncidentEngine
 from monitoring.mihomo_client import (
     ControllerError,
     ControllerUnavailableError,
@@ -36,6 +38,13 @@ from monitoring.retention import (
     RetentionPolicy,
     RollupStore,
     run_retention_cycle,
+)
+from monitoring.services import (
+    ServiceHistoryTracker,
+    load_service_checks,
+    probe_proxy_delay,
+    resolve_group_leaf,
+    save_services_snapshot,
 )
 from monitoring.storage import BlockStore, RawPoint
 
@@ -144,6 +153,10 @@ class WorkerConfig:
     max_queue_size: int = 16
     min_free_bytes: int = 1024 * 1024
     log_maxlen: int = 200
+    services_tsv_path: Optional[str] = None
+    service_check_interval_s: float = 300.0
+    service_probe_timeout_ms: int = 4000
+    enable_incidents: bool = True
 
 
 class MonitoringWorker:
@@ -158,6 +171,7 @@ class MonitoringWorker:
         rss_fn: Callable[[], int] = read_current_rss_kib,
         now_fn: Callable[[], float] = time.time,
         mono_fn: Callable[[], float] = time.monotonic,
+        service_probe_fn: Optional[Callable[[str, str, int], Tuple[bool, Optional[int]]]] = None,
     ) -> None:
         self.client = client
         self.config = config
@@ -165,6 +179,11 @@ class MonitoringWorker:
         self._rss_fn = rss_fn
         self._now = now_fn
         self._mono = mono_fn
+        self._service_probe_fn = service_probe_fn or (
+            lambda proxy_name, url, timeout_ms: probe_proxy_delay(
+                self.client.config, proxy_name, url, timeout_ms=timeout_ms
+            )
+        )
 
         os.makedirs(config.data_dir, exist_ok=True)
         os.makedirs(config.tmp_dir, exist_ok=True)
@@ -190,6 +209,9 @@ class MonitoringWorker:
             os.path.join(config.data_dir, "incidents"),
             tmp_dir=config.tmp_dir,
         )
+        self.incident_engine = IncidentEngine()
+        self.service_tracker = ServiceHistoryTracker(max_slots=48, allow_direct=False)
+        self.coordinator = JobCoordinator(config.tmp_dir)
         self.collector = PassiveCollector()
 
         self._series_by_key: Dict[str, Dict[str, object]] = {}
@@ -204,6 +226,9 @@ class MonitoringWorker:
         self._started_mono = self._mono()
         self._last_flush_mono = self._started_mono
         self._last_retention_mono = self._started_mono
+        self._last_service_check_mono: Optional[float] = None
+        self._last_incidents_sig: str = ""
+        self._last_service_skip_logged: bool = False
         self._last_poll_ts: Optional[float] = None
         self._last_success_ts: Optional[float] = None
         self._api_available: Optional[bool] = None
@@ -415,7 +440,7 @@ class MonitoringWorker:
             if parsed.skipped:
                 continue
 
-            for ev in parsed.events:
+            for ev in sorted(parsed.events, key=lambda e: e.ts_utc_ns):
                 sid = self._get_or_create_series(
                     ev.provider_name,
                     ev.provider_kind,
@@ -440,11 +465,30 @@ class MonitoringWorker:
                     entry["last_ok"] = ev.ok
                     entry["last_delay_ms"] = ev.delay_ms
                     entry["quality"] = ev.quality
+                if self.config.enable_incidents and ev.quality == "verified":
+                    self.incident_engine.observe(
+                        object_id=f"node:{ev.provider_name}:{ev.node_name}",
+                        kind="node",
+                        ts_s=ts_s,
+                        ok=ev.ok,
+                        target_url=ev.target,
+                        detail=f"{ev.provider_name}/{ev.node_name}",
+                    )
                 new_points_in_tick += 1
 
         if had_provider_ok or not names:
             self._last_success_ts = now_s
         self._points_collected += new_points_in_tick
+
+        # Периодическая активная проверка проксируемых сервисов под координатором
+        try:
+            self._run_service_checks(now_s, mono_s)
+        except Exception as exc:
+            self._log("error", f"Ошибка проверки сервисов: {exc}")
+
+        # Сохранение подтверждённых инцидентов при изменении
+        if self.config.enable_incidents:
+            self._persist_incidents_if_changed()
 
         # Ограничение памяти кэша дедупликации
         if self.collector.seen_count > self.config.max_seen_keys:
@@ -469,6 +513,98 @@ class MonitoringWorker:
 
         self._write_heartbeat()
         return self.status()
+
+    def _persist_incidents_if_changed(self) -> None:
+        dicts = [inc.to_dict() for inc in self.incident_engine.list_incidents()]
+        sig = json.dumps(dicts, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        if sig == self._last_incidents_sig:
+            return
+        try:
+            self.incident_store.save_dicts(dicts)
+            self._last_incidents_sig = sig
+        except OSError as exc:
+            self._log("error", f"Ошибка сохранения incidents.json: {exc}")
+
+    def _run_service_checks(self, now_s: float, mono_s: float) -> None:
+        tsv_path = self.config.services_tsv_path
+        interval_s = float(self.config.service_check_interval_s)
+        if not tsv_path or interval_s <= 0:
+            return
+        if self._last_service_check_mono is not None and (mono_s - self._last_service_check_mono) < interval_s:
+            return
+
+        checks = load_service_checks(tsv_path)
+        if not checks:
+            self._last_service_check_mono = mono_s
+            return
+
+        acq = self.coordinator.acquire("monitoring_active")
+        if not acq.acquired or acq.lease is None:
+            if not self._last_service_skip_logged:
+                self._log("info", f"Проверка сервисов отложена: занято ({acq.blocked_by or acq.reason})")
+                self._last_service_skip_logged = True
+            return
+        self._last_service_skip_logged = False
+
+        try:
+            try:
+                proxies_resp = self.client.get_proxies()
+            except ControllerError as exc:
+                self._log("warn", f"Не удалось прочитать /proxies для проверки сервисов: {exc}")
+                return
+            proxies_map = proxies_resp.get("proxies") if isinstance(proxies_resp, dict) else {}
+            if not isinstance(proxies_map, dict):
+                return
+
+            primary_routes: Dict[str, str] = {}
+            checked_groups = 0
+            ts_int = int(now_s)
+
+            for group_name in sorted(checks.keys()):
+                if self._stop_event.is_set() or self.coordinator.is_cancelled(acq.lease.job_id):
+                    self._log("info", "Проверка сервисов прервана более приоритетной задачей")
+                    break
+                leaf = resolve_group_leaf(proxies_map, group_name)
+                if not leaf:
+                    continue
+                targets = checks[group_name]
+                self.service_tracker.register_group(group_name, targets, mode="normal")
+                primary_routes[group_name] = leaf
+                checked_groups += 1
+
+                for label, url in targets:
+                    if self._stop_event.is_set() or self.coordinator.is_cancelled(acq.lease.job_id):
+                        break
+                    ok, delay_ms = self._service_probe_fn(leaf, url, self.config.service_probe_timeout_ms)
+                    self.service_tracker.record_sample(
+                        group_name,
+                        url,
+                        route=leaf,
+                        ts_s=ts_int,
+                        status=("ok" if ok else "fail"),
+                        delay_ms=delay_ms,
+                    )
+                    if self.config.enable_incidents:
+                        self.incident_engine.observe(
+                            object_id=f"service:{group_name}:{label}",
+                            kind="service",
+                            ts_s=ts_int,
+                            ok=ok,
+                            target_url=url,
+                            detail=f"{group_name} ({label}) через {leaf}",
+                        )
+
+            if checked_groups > 0:
+                try:
+                    save_services_snapshot(
+                        self.config.data_dir,
+                        self.service_tracker.snapshot(primary_route_by_group=primary_routes),
+                    )
+                except OSError as exc:
+                    self._log("error", f"Ошибка сохранения services_state.json: {exc}")
+            self._last_service_check_mono = mono_s
+        finally:
+            self.coordinator.release(acq.lease.job_id)
 
     def run_loop(self, *, max_ticks: Optional[int] = None) -> None:
         """Запускает основной цикл воркера под блокировкой одного экземпляра."""
@@ -529,6 +665,9 @@ class MonitoringWorker:
             "series_count": len(self._series_by_key),
             "rss_kib": self._rss_fn(),
             "max_rss_kib": self.config.max_rss_kib,
+            "poll_interval_s": int(self.config.poll_interval_s),
+            "flush_interval_s": int(self.config.flush_interval_s),
+            "service_check_interval_s": int(self.config.service_check_interval_s),
             "memory_guard_active": self._memory_guard_active,
             "memory_throttled_count": self._memory_throttled_count,
             "storage": self.raw_store.status(),
@@ -581,7 +720,12 @@ def main() -> int:
     tmp_dir = os.environ.get("MONITORING_RUNTIME_DIR", "/tmp/mihomo-speedtest-monitoring")
     poll_s = float(os.environ.get("MONITORING_POLL_INTERVAL", "60"))
     flush_s = float(os.environ.get("MONITORING_FLUSH_INTERVAL", "1800"))
+    service_s = float(os.environ.get("MONITORING_SERVICE_INTERVAL", "300"))
     max_rss_kib = int(os.environ.get("MONITORING_MAX_RSS_KIB", str(48 * 1024)))
+    services_tsv = os.environ.get("MONITORING_SERVICES_TSV", os.path.join(base_dir, "services.default.tsv"))
+    if not os.path.isfile(services_tsv):
+        alt_tsv = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config-tools", "services.default.tsv")
+        services_tsv = alt_tsv if os.path.isfile(alt_tsv) else ""
 
     if os.path.isfile(config_yaml):
         ctrl_cfg = load_controller_config(config_yaml)
@@ -597,6 +741,8 @@ def main() -> int:
         poll_interval_s=poll_s,
         flush_interval_s=flush_s,
         max_rss_kib=max_rss_kib,
+        services_tsv_path=(services_tsv or None),
+        service_check_interval_s=service_s,
     )
     worker = MonitoringWorker(client, wcfg)
     install_signal_handlers(worker)

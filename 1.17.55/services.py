@@ -11,10 +11,15 @@
 """
 
 from dataclasses import dataclass
+import http.client
 import json
 import os
+import socket
 import tempfile
-from typing import Dict, List, Optional, Sequence, Tuple
+import urllib.parse
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+
+from monitoring.mihomo_client import ControllerConfig, LOOPBACK_HOSTS
 
 
 SERVICE_MODE_INTERVALS: Dict[str, Optional[int]] = {
@@ -208,3 +213,134 @@ def save_services_snapshot(data_dir: str, groups_snapshot: Sequence[Dict[str, ob
             except OSError:
                 pass
     return target
+
+
+_BUILTIN_NON_PROXY = {"DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE"}
+
+
+def load_service_checks(tsv_path: str) -> Dict[str, List[Tuple[str, str]]]:
+    """Читает services.default.tsv и возвращает {group_title: [(label, url), ...]}."""
+    id_to_title: Dict[str, str] = {}
+    checks_by_id: Dict[str, List[Tuple[str, str]]] = {}
+    if not tsv_path or not os.path.isfile(tsv_path):
+        return {}
+    try:
+        with open(tsv_path, "r", encoding="utf-8", errors="replace") as fh:
+            for raw in fh:
+                line = raw.strip()
+                if not line or line.startswith("#"):
+                    continue
+                parts = line.split("\t")
+                kind = parts[0]
+                if kind == "svc" and len(parts) >= 3:
+                    id_to_title[parts[1].strip()] = parts[2].strip()
+                elif kind == "check" and len(parts) >= 3:
+                    sid = parts[1].strip()
+                    url = parts[2].strip()
+                    if not url:
+                        continue
+                    parsed = urllib.parse.urlsplit(url)
+                    label = parsed.hostname or url
+                    checks_by_id.setdefault(sid, []).append((label, url))
+    except OSError:
+        return {}
+
+    out: Dict[str, List[Tuple[str, str]]] = {}
+    for sid, targets in checks_by_id.items():
+        title = id_to_title.get(sid)
+        if title and targets:
+            out[title] = targets
+    return out
+
+
+def resolve_group_leaf(proxies_map: Dict[str, Any], group_name: str, *, max_depth: int = 12) -> Optional[str]:
+    """Разрешает цепочку `now` группы до конечной прокси-ноды.
+
+    Возвращает None, если группа не найдена, ведёт в DIRECT/REJECT или содержит цикл.
+    """
+    if not isinstance(proxies_map, dict) or group_name not in proxies_map:
+        return None
+    cur = group_name
+    seen: Set[str] = set()
+    for _ in range(max_depth):
+        if cur in seen:
+            return None
+        seen.add(cur)
+        entry = proxies_map.get(cur)
+        if not isinstance(entry, dict):
+            return None
+        now = entry.get("now")
+        if not isinstance(now, str) or not now:
+            if cur == group_name:
+                return None
+            if cur.upper() in _BUILTIN_NON_PROXY:
+                return None
+            return cur
+        if now.upper() in _BUILTIN_NON_PROXY:
+            return None
+        if now not in proxies_map:
+            return now
+        cur = now
+    return None
+
+
+class _UnixHTTPConnection(http.client.HTTPConnection):
+    def __init__(self, socket_path: str, timeout: float) -> None:
+        super().__init__("localhost", timeout=timeout)
+        self._socket_path = socket_path
+
+    def connect(self) -> None:
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.settimeout(self.timeout)
+        sock.connect(self._socket_path)
+        self.sock = sock
+
+
+def probe_proxy_delay(
+    ctrl_cfg: ControllerConfig,
+    proxy_name: str,
+    url: str,
+    *,
+    timeout_ms: int = 4000,
+    max_bytes: int = 64 * 1024,
+) -> Tuple[bool, Optional[int]]:
+    """Выполняет активную проверку адреса через локальный /proxies/{name}/delay Mihomo."""
+    if not proxy_name or proxy_name.upper() in _BUILTIN_NON_PROXY:
+        return False, None
+    if not ctrl_cfg.unix_socket and ctrl_cfg.host.lower() not in LOOPBACK_HOSTS:
+        return False, None
+
+    t_ms = max(500, min(15000, int(timeout_ms)))
+    sock_timeout = (t_ms / 1000.0) + 1.5
+    quoted_name = urllib.parse.quote(proxy_name, safe="")
+    qs = urllib.parse.urlencode({"url": url, "timeout": str(t_ms)})
+    path = f"/proxies/{quoted_name}/delay?{qs}"
+
+    headers = {"Accept": "application/json", "Connection": "close"}
+    if ctrl_cfg.secret:
+        headers["Authorization"] = f"Bearer {ctrl_cfg.secret}"
+
+    conn: Optional[http.client.HTTPConnection] = None
+    try:
+        if ctrl_cfg.unix_socket:
+            conn = _UnixHTTPConnection(ctrl_cfg.unix_socket, timeout=sock_timeout)
+        else:
+            conn = http.client.HTTPConnection(ctrl_cfg.host, ctrl_cfg.port, timeout=sock_timeout)
+        conn.request("GET", path, headers=headers)
+        resp = conn.getresponse()
+        raw = resp.read(max_bytes + 1)
+        if resp.status != 200 or len(raw) > max_bytes:
+            return False, None
+        data = json.loads(raw.decode("utf-8"))
+        delay = data.get("delay") if isinstance(data, dict) else None
+        if isinstance(delay, (int, float)) and delay > 0:
+            return True, int(delay)
+        return False, None
+    except (OSError, http.client.HTTPException, ValueError):
+        return False, None
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except OSError:
+                pass
