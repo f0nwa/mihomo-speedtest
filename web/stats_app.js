@@ -80,12 +80,18 @@ export function findNavPage(path) {
 }
 
 var subNav = document.getElementById('subNav');
+var subNavWrap = document.getElementById('subNavWrap');
+
+function setSubNavHidden(hide) {
+  if (subNav) { subNav.hidden = hide; }
+  if (subNavWrap) { subNavWrap.hidden = hide; }
+}
 
 function renderSubNav(section, page) {
   if (!subNav) { return null; }
   while (subNav.firstChild) { subNav.removeChild(subNav.firstChild); }
   if (section.pages.length < 2) {
-    subNav.hidden = true;
+    setSubNavHidden(true);
     return null;
   }
   var active = null;
@@ -105,7 +111,7 @@ function renderSubNav(section, page) {
     }
     subNav.appendChild(a);
   });
-  subNav.hidden = mainNav.hidden;
+  setSubNavHidden(mainNav.hidden);
   return active;
 }
 
@@ -280,7 +286,7 @@ function setAuthenticatedUi(authenticated) {
   // auth-mode (экран входа без шапки) включает только renderAuthForm().
   document.body.classList.remove('auth-mode');
   mainNav.hidden = !authenticated;
-  if (!authenticated && subNav) { subNav.hidden = true; }
+  if (!authenticated) { setSubNavHidden(true); }
   logoutBtn.hidden = !authenticated;
   if (authenticated) { startSystemFooterPolling(); } else { stopSystemFooterPolling(); }
 }

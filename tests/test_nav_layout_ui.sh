@@ -27,9 +27,12 @@ grep -q "s.src = '/codemirror.js'" "$ROOT/web/stats_app_config.js" || fail "code
 grep -q 'data-badge="updates"' "$HTML" || fail "нет точки обновлений на разделе Система"
 grep -q 'data-badge="updates"' "$ROOT/web/stats_app_updates.js" || fail "stats_app_updates.js не обновляет data-badge=updates"
 
-# 4. Стили для #subNav и доступности.
+# 4. Стили шапки OMB: .nav-shell, кнопки #mainNav и underline-вкладки #subNav.
+grep -q '\.nav-shell{' "$CSS" || fail "нет стилей .nav-shell"
+grep -q '\.topbar{' "$CSS" || fail "нет стилей .topbar"
+grep -q '#mainNav a\[aria-current="page"\].*background:var(--chip)' "$CSS" || fail "активный раздел #mainNav должен выделяться плашкой var(--chip)"
 grep -q '#subNav{' "$CSS" || fail "нет стилей #subNav"
-grep -q '#subNav a\[aria-current="page"\]' "$CSS" || fail "нет стиля активной подвкладки #subNav"
+grep -q '#subNav a\[aria-current="page"\].*border-bottom-color:var(--accent)' "$CSS" || fail "активная подвкладка #subNav должна выделяться нижней линией var(--accent)"
 
 # 5. Проверка чистой логики маршрутизации через node.
 if command -v node >/dev/null 2>&1; then
