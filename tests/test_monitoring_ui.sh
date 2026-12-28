@@ -52,6 +52,8 @@ grep -q "aria-labelledby" "$JS" || fail "диалог переключения �
 grep -q "mon-switch-body{" "$ROOT/web/stats_style.css" || fail "в stats_style.css нет стилей .mon-switch-body"
 ! grep -q 'var(--mono' "$ROOT/web/stats_style.css" || fail "в stats_style.css осталась неопределённая переменная --mono"
 ! grep -q 'var(--accent-ink' "$ROOT/web/stats_style.css" || fail "в stats_style.css осталась неопределённая переменная --accent-ink"
+! grep -q 'showError(' "$JS" || fail "stats_app_monitoring.js не должен вызывать глобальный showError (стирает экран)"
+grep -q 'showNotice(' "$JS" || fail "stats_app_monitoring.js должен показывать нефатальные ошибки через showNotice"
 
 command -v node >/dev/null 2>&1 || { echo "SKIP test_monitoring_ui (node): нет node"; echo "OK test_monitoring_ui"; exit 0; }
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT

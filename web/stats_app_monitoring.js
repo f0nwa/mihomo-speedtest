@@ -2,7 +2,7 @@
 // графиками истории, пауза/запуск/остановка и журнал воркера.
 // Ручная диагностика доступна в соседней подвкладке «Диагностика» (/monitoring/diag).
 
-import { app, card, clearApp, el, fetchJson, fetchReading, readings, showRefresh, warnRefresh, showError, viewGuard } from './app-core.js';
+import { app, card, clearApp, el, fetchJson, fetchReading, readings, showRefresh, warnRefresh, viewGuard } from './app-core.js';
 
 var POLL_MS = 15000;
 var pollTimer = null;
@@ -336,10 +336,28 @@ export function renderMonitoring() {
 
   var root = el('div', 'mon-root');
   var headSlot = el('div', 'mon-head-slot');
+  var noticeSlot = el('div', 'mon-notice-slot');
   var bodySlot = el('div', 'mon-body-slot');
   root.appendChild(headSlot);
+  root.appendChild(noticeSlot);
   root.appendChild(bodySlot);
   app.appendChild(root);
+
+  function clearNotice() {
+    replaceChildren(noticeSlot, null);
+  }
+
+  function showNotice(text) {
+    var box = el('div', 'msg-err mon-notice');
+    box.setAttribute('role', 'alert');
+    box.appendChild(el('span', 'mon-notice-text', text));
+    var closeBtn = el('button', 'xk-x', '✕');
+    closeBtn.type = 'button';
+    closeBtn.setAttribute('aria-label', 'Скрыть сообщение');
+    closeBtn.addEventListener('click', clearNotice);
+    box.appendChild(closeBtn);
+    replaceChildren(noticeSlot, box);
+  }
 
   function postControl(action) {
     if (busyAction) { return; }
@@ -356,7 +374,7 @@ export function renderMonitoring() {
     })['catch'](function (err) {
       busyAction = false;
       if (alive()) {
-        showError('Не удалось выполнить действие мониторинга: ' + (err && err.message ? err.message : err));
+        showNotice('Не удалось выполнить действие мониторинга: ' + (err && err.message ? err.message : err));
         updateHeader();
       }
     });
@@ -471,7 +489,7 @@ export function renderMonitoring() {
     })['catch'](function (err) {
       altLoadingByGroup[groupName] = false;
       if (alive()) {
-        showError('Подбор замены для «' + groupName + '»: ' + (err && err.message ? err.message : err));
+        showNotice('Подбор замены для «' + groupName + '»: ' + (err && err.message ? err.message : err));
         syncView(false);
       }
     });
@@ -788,7 +806,7 @@ export function renderMonitoring() {
             })['catch'](function (err) {
               n.favorite = !nextFav;
               updateNodesTable();
-              showError('Не удалось обновить избранное: ' + (err && err.message ? err.message : err));
+              showNotice('Не удалось обновить избранное: ' + (err && err.message ? err.message : err));
             });
           });
           nHead.appendChild(starBtn);
@@ -846,7 +864,7 @@ export function renderMonitoring() {
             })['catch'](function (err) {
               n.excluded = !nextEx;
               updateNodesTable();
-              showError('Не удалось обновить исключение: ' + (err && err.message ? err.message : err));
+              showNotice('Не удалось обновить исключение: ' + (err && err.message ? err.message : err));
             });
           });
           actWrap.appendChild(exBtn);
@@ -926,6 +944,10 @@ export function renderMonitoring() {
     durField.appendChild(durLbl);
     durField.appendChild(selDur);
     body.appendChild(durField);
+    var dlgErr = el('p', 'msg-err', '');
+    dlgErr.hidden = true;
+    dlgErr.setAttribute('role', 'alert');
+    body.appendChild(dlgErr);
     dlg.appendChild(body);
 
     var foot = el('div', 'xk-foot mon-switch-foot');
@@ -936,6 +958,7 @@ export function renderMonitoring() {
     okBtn.type = 'button';
     okBtn.addEventListener('click', function () {
       okBtn.disabled = true;
+      dlgErr.hidden = true;
       fetchJson('/api/v1/monitoring/switch', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -951,7 +974,8 @@ export function renderMonitoring() {
         if (alive()) { loadAll(); }
       })['catch'](function (err) {
         okBtn.disabled = false;
-        showError('Не удалось переключить селектор: ' + (err && err.message ? err.message : err));
+        dlgErr.textContent = 'Не удалось переключить селектор: ' + (err && err.message ? err.message : err);
+        dlgErr.hidden = false;
       });
     });
     foot.appendChild(cancelBtn);
@@ -978,7 +1002,7 @@ export function renderMonitoring() {
     })['catch'](function (err) {
       busyServiceEdit = false;
       if (alive()) {
-        showError('Не удалось обновить список адресов: ' + (err && err.message ? err.message : err));
+        showNotice('Не удалось обновить список адресов: ' + (err && err.message ? err.message : err));
       }
     });
   }
@@ -998,7 +1022,7 @@ export function renderMonitoring() {
     })['catch'](function (err) {
       suggestionsLoading = false;
       if (alive()) {
-        showError('Не удалось загрузить предложения адресов: ' + (err && err.message ? err.message : err));
+        showNotice('Не удалось загрузить предложения адресов: ' + (err && err.message ? err.message : err));
         syncView(false);
       }
     });
@@ -1164,12 +1188,32 @@ export function renderMonitoring() {
     addSubmit.type = 'submit';
     addBar.appendChild(addSubmit);
 
+    var addErr = el('p', 'msg-err mon-svc-add-err', '');
+    addErr.hidden = true;
+    addErr.setAttribute('role', 'alert');
+    addBar.appendChild(addErr);
+
+    function clearAddErr() {
+      grpInput.classList.remove('input-err');
+      urlInput.classList.remove('input-err');
+      addErr.hidden = true;
+    }
+    grpInput.addEventListener('input', clearAddErr);
+    urlInput.addEventListener('input', clearAddErr);
+
     addBar.addEventListener('submit', function (ev) {
       ev.preventDefault();
       var g = grpInput.value.trim();
       var u = urlInput.value.trim();
+      clearAddErr();
       if (!g || !u) {
-        showError('Укажите имя группы и домен/URL для проверки.');
+        if (!g) { grpInput.classList.add('input-err'); }
+        if (!u) { urlInput.classList.add('input-err'); }
+        addErr.textContent = !g && !u
+          ? 'Укажите имя группы и домен/URL для добавления.'
+          : (!g ? 'Укажите имя группы.' : 'Укажите домен или URL для добавления в группу «' + g + '».');
+        addErr.hidden = false;
+        (!g ? grpInput : urlInput).focus();
         return;
       }
       svcOpenState[g] = true;
@@ -1194,7 +1238,7 @@ export function renderMonitoring() {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ intent_id: sw.intent_id, force: sw.state === 'conflict' })
           }).then(function () { if (alive()) { loadAll(); } })
-            ['catch'](function (err) { showError('Не удалось вернуть маршрут: ' + (err && err.message ? err.message : err)); });
+            ['catch'](function (err) { showNotice('Не удалось вернуть маршрут: ' + (err && err.message ? err.message : err)); });
         });
         row.appendChild(revBtn);
         swBox.appendChild(row);
@@ -1861,6 +1905,7 @@ export function renderMonitoring() {
       return;
     }
     if (tabChanged || mountedTab !== viewState.tab) {
+      clearNotice();
       mountedTab = viewState.tab;
       nodesView = null;
       incidentsView = null;
