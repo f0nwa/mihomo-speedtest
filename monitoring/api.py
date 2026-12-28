@@ -624,7 +624,7 @@ def find_group_alternatives(
     from monitoring.matrix import build_compatibility_matrix, resolve_selector_chain
     from monitoring.mihomo_client import ControllerConfig, ControllerError, MihomoClient, load_controller_config
     from monitoring.scheduler import ProfileSpec
-    from monitoring.services import load_effective_service_plan, probe_proxy_delay
+    from monitoring.services import load_effective_service_plan, probe_proxy_delay, provider_by_node
 
     group_name = str(body.get("group") or "").strip()
     if not group_name:
@@ -650,7 +650,8 @@ def find_group_alternatives(
     ctrl_cfg = load_controller_config(cfg_path) if os.path.isfile(cfg_path) else ControllerConfig()
 
     try:
-        proxies_resp = MihomoClient(ctrl_cfg).get_proxies()
+        client = MihomoClient(ctrl_cfg)
+        proxies_resp = client.get_proxies()
     except ControllerError as exc:
         return 503, {"api_version": API_VERSION, "ok": False, "error": f"Контроллер Mihomo недоступен: {exc}"}
     proxies_map = proxies_resp.get("proxies") if isinstance(proxies_resp, dict) else {}
@@ -685,8 +686,24 @@ def find_group_alternatives(
         }
 
     try:
+        owners: Optional[Dict[str, Optional[str]]] = None
+
         def _probe(cand: str, url: str) -> Tuple[str, Optional[int]]:
-            ok, delay_ms = probe_proxy_delay(ctrl_cfg, cand, url, timeout_ms=3500)
+            nonlocal owners
+            provider = None
+            if cand not in proxies_map:
+                # Не запрашиваем все подписки, пока в лимит не попала нода провайдера.
+                if owners is None:
+                    try:
+                        owners = provider_by_node(client.get_all_providers())
+                    except ControllerError:
+                        owners = {}
+                provider = owners.get(cand)
+                if not provider:
+                    return "unknown", None
+            ok, delay_ms = probe_proxy_delay(ctrl_cfg, cand, url, provider=provider, timeout_ms=3500)
+            if ok is None:
+                return "unknown", None
             return ("ok" if ok else "fail"), delay_ms
 
         mat = build_compatibility_matrix(

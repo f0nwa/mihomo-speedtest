@@ -183,7 +183,7 @@ class MonitoringWorker:
         rss_fn: Callable[[], int] = read_current_rss_kib,
         now_fn: Callable[[], float] = time.time,
         mono_fn: Callable[[], float] = time.monotonic,
-        service_probe_fn: Optional[Callable[[str, str, int], Tuple[bool, Optional[int]]]] = None,
+        service_probe_fn: Optional[Callable[[str, str, int], Tuple[Optional[bool], Optional[int]]]] = None,
     ) -> None:
         self.client = client
         self.config = config
@@ -545,11 +545,15 @@ class MonitoringWorker:
                     if not nname:
                         continue
                     reg_entry = self._series_by_key.get(f"{prov_name}\x00{nname}") or {}
+                    if pnode.get("id") and pnode["id"] != reg_entry.get("last_node_id"):
+                        reg_entry = {}
+                    # Штатная проверка важнее общего alive, в который попадают и ручные пробы.
+                    alive = reg_entry.get("last_ok")
                     sub_nodes.append({
                         "name": nname,
                         "type": str(pnode.get("type") or ""),
-                        "last_ok": reg_entry.get("last_ok"),
-                        "last_delay_ms": reg_entry.get("last_delay_ms"),
+                        "alive": alive if alive is not None else pnode.get("alive"),
+                        "delay_ms": reg_entry.get("last_delay_ms"),
                     })
                 self.sub_tracker.update_from_snapshot(
                     prov_name,
@@ -845,16 +849,18 @@ class MonitoringWorker:
                 for label, url in targets:
                     if self._stop_event.is_set() or self.coordinator.is_cancelled(acq.lease.job_id):
                         break
-                    ok, delay_ms = self._service_probe_fn(leaf, url, self.config.service_probe_timeout_ms)
+                    # /proxies знает группу, но может не содержать ноду её провайдера.
+                    # В истории по-прежнему разделяем результаты по выбранным нодам.
+                    ok, delay_ms = self._service_probe_fn(group_name, url, self.config.service_probe_timeout_ms)
                     self.service_tracker.record_sample(
                         group_name,
                         url,
                         route=leaf,
                         ts_s=ts_int,
-                        status=("ok" if ok else "fail"),
+                        status="unknown" if ok is None else ("ok" if ok else "fail"),
                         delay_ms=delay_ms,
                     )
-                    if self.config.enable_incidents:
+                    if self.config.enable_incidents and ok is not None:
                         self.incident_engine.observe(
                             object_id=f"service:{group_name}:{label}",
                             kind="service",

@@ -20,6 +20,7 @@ TEST_ROOT = sys.argv[2]
 sys.argv = [sys.argv[0]]
 sys.path.insert(0, ROOT)
 
+from monitoring.api import find_group_alternatives, read_subscriptions
 from monitoring.mihomo_client import ControllerConfig, MihomoClient
 from monitoring.worker import (
     AlreadyRunningError,
@@ -50,18 +51,31 @@ class FakeController:
                 elif self.path == "/proxies":
                     body = json.dumps({
                         "proxies": {
-                            "AI": {"type": "Selector", "now": "FastPool"},
+                            "AI": {"type": "Selector", "now": "FastPool",
+                                   "all": ["FastPool", "Node #1", "Missing", "Duplicate", "WG"]},
                             "Discord": {"type": "Selector", "now": "DIRECT"},
-                            "FastPool": {"type": "URLTest", "now": "Node-1"},
-                            "Node-1": {"type": "Vless"},
+                            "Gone": {"type": "Selector", "now": "OldNode"},
+                            "FastPool": {"type": "URLTest", "now": "Node #1"},
+                            "WG": {"type": "WireGuard"},
                         }
                     }).encode("utf-8")
-                elif self.path.startswith("/proxies/Node-1/delay?"):
+                elif self.path.startswith("/proxies/AI/delay?"):
                     if "claude.ai" in self.path:
                         self.send_response(504)
                         self.end_headers()
                         return
                     body = json.dumps({"delay": 120}).encode("utf-8")
+                elif self.path.startswith("/proxies/WG/delay?"):
+                    body = b'{"delay":88}'
+                elif self.path == "/providers/proxies":
+                    body = json.dumps({"providers": {
+                        "sub a": {"vehicleType": "HTTP", "proxies": [
+                            {"name": "Node #1"}, {"name": "Duplicate"}, {"name": "Missing"}]},
+                        "fast": {"vehicleType": "File", "proxies": [{"name": "Duplicate"}]},
+                        "AI": {"vehicleType": "Compatible", "proxies": [{"name": "Node #1"}]},
+                    }}).encode("utf-8")
+                elif self.path.startswith("/providers/proxies/sub%20a/Node%20%231/healthcheck?"):
+                    body = b'{"delay":91}'
                 elif self.path == "/providers/proxies/sub_a":
                     # Каждые тики выдаём новые отметки времени
                     base_sec = 1766793600 + tick * 60
@@ -256,6 +270,67 @@ class MonitoringWorkerTests(unittest.TestCase):
         self.assertGreaterEqual(worker.status()["skipped_ticks"], 4)
         self.assertEqual(worker.status()["queue_size"], 0)
 
+    def test_subscription_reports_last_check_and_ping_across_repeated_polls(self):
+        cfg = self._cfg("subscriptions")
+        worker = MonitoringWorker(self.client, cfg)
+        for tick in (0, 0, 1):
+            self.fake.tick = tick
+            worker.run_once()
+            sub = read_subscriptions(data_dir=cfg.data_dir)["subscriptions"][0]
+            self.assertEqual(sub["alive_count"], 1)
+            self.assertEqual(sub["avg_delay_ms"], 55 + tick)
+            self.assertIs(sub["nodes"][0]["last_ok"], True)
+
+    def test_subscription_distinguishes_missing_history_from_failure(self):
+        cfg = self._cfg("no_history")
+        worker = MonitoringWorker(self.client, cfg)
+        worker.run_once()
+        self.client.get_provider = lambda name: {
+            "name": name, "vehicleType": "HTTP", "proxies": [
+                {"name": "Live", "alive": True}, {"name": "Down", "alive": False},
+                {"name": "Node-1", "id": "replaced"},
+            ],
+        }
+        worker.run_once()
+        sub = read_subscriptions(data_dir=cfg.data_dir)["subscriptions"][0]
+        self.assertEqual(sub["alive_count"], 1)
+        self.assertIsNone(sub["avg_delay_ms"])
+        self.assertEqual({n["name"]: n["last_ok"] for n in sub["nodes"]},
+                         {"Live": True, "Down": False, "Node-1": None})
+
+    def test_missing_controller_route_does_not_create_service_incident(self):
+        tsv = os.path.join(TEST_ROOT, "gone.tsv")
+        with open(tsv, "w") as fh:
+            fh.write("svc\tgone\tGone\tplatforms\ncheck\tgone\thttps://example.org\n")
+        cfg = self._cfg("gone", services_tsv_path=tsv)
+        clock = [1766793600.0]
+        worker = MonitoringWorker(self.client, cfg, now_fn=lambda: clock[0], mono_fn=lambda: clock[0])
+        for i in range(3):
+            worker.run_once()
+            clock[0] += 300
+        with open(os.path.join(cfg.data_dir, "services_state.json")) as fh:
+            self.assertEqual(json.load(fh)[0]["status"], "unknown")
+        self.assertFalse(worker.incident_engine.list_incidents())
+
+    def test_matrix_probes_provider_node_and_standalone_proxy(self):
+        cfg = self._cfg("matrix")
+        config_path = os.path.join(TEST_ROOT, "matrix.yaml")
+        with open(config_path, "w") as fh:
+            fh.write(f"external-controller: 127.0.0.1:{self.fake.port}\n")
+        tsv = os.path.join(TEST_ROOT, "matrix.tsv")
+        with open(tsv, "w") as fh:
+            fh.write("svc\tai\tAI\tplatforms\ncheck\tai\thttps://chatgpt.com\n")
+        code, result = find_group_alternatives(
+            {"group": "AI", "max_candidates": 5}, data_dir=cfg.data_dir,
+            runtime_dir=cfg.tmp_dir, env_path="", services_tsv=tsv, config_yaml=config_path,
+        )
+        self.assertEqual(code, 200)
+        rows = {r["candidate"]: r for r in result["rows"]}
+        self.assertEqual(rows["Node #1"]["avg_delay_ms"], 91)
+        self.assertEqual(rows["WG"]["avg_delay_ms"], 88)
+        self.assertEqual(rows["Missing"]["status"], "unknown")
+        self.assertEqual(rows["Duplicate"]["status"], "unknown")
+
     def test_worker_checks_proxied_services_and_records_incidents(self):
         tsv_path = os.path.join(TEST_ROOT, "services.tsv")
         with open(tsv_path, "w", encoding="utf-8") as fh:
@@ -296,6 +371,8 @@ class MonitoringWorkerTests(unittest.TestCase):
         self.assertEqual(len(groups), 1)
         self.assertEqual(groups[0]["group"], "AI")
         self.assertEqual(groups[0]["status"], "partial")
+        self.assertEqual(groups[0]["targets"][0]["delay_ms"], 120)
+        self.assertIn("Node #1", groups[0]["targets"][0]["routes"])
 
         inc_path = os.path.join(cfg.data_dir, "incidents", "incidents.json")
         self.assertTrue(os.path.isfile(inc_path))

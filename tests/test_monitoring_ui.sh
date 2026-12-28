@@ -52,6 +52,16 @@ function eq(a, b, what) {
   if (A !== B) { console.error('FAIL: ' + what + '\n  ожидалось ' + B + '\n  получено  ' + A); failed = 1; }
 }
 
+const sub = { active_count: 1, alive_count: 0, nodes: [{ last_ok: null }] };
+eq(M.subscriptionStatus(sub).cls, 'mon-pill-muted', 'нет результатов проверки');
+sub.nodes[0].last_ok = false;
+eq(M.subscriptionStatus(sub).cls, 'mon-pill-err', 'подтверждённый отказ');
+sub.nodes.push({ lifecycle: 'archived', last_ok: null });
+eq(M.subscriptionStatus(sub).cls, 'mon-pill-err', 'архив исключён из расчёта');
+sub.nodes[0].last_ok = true;
+sub.alive_count = 1;
+eq(M.subscriptionStatus(sub).cls, 'mon-pill-ok', 'живая подписка');
+
 // Различение состояний: выключен, ожидание первого снимка, пауза, ошибка, устарело, работает
 eq(M.describeState({ running: false, state: 'stopped' }).code, 'stopped', 'stopped');
 eq(M.describeState({ running: true, state: 'waiting_first_snapshot', last_success_ts: null }).code, 'waiting', 'waiting_first_snapshot');

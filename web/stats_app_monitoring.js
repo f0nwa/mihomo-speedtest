@@ -29,6 +29,20 @@ export function stopMonitoringPolling() {
   }
 }
 
+export function subscriptionStatus(sub) {
+  var total = sub.active_count;
+  var alive = sub.alive_count;
+  var unknown = (sub.nodes || []).filter(function (node) {
+    return node.lifecycle !== 'archived' && typeof node.last_ok !== 'boolean';
+  }).length;
+  if (!total) return { label: '0 нод', cls: 'mon-pill-muted' };
+  if (unknown === total) return { label: 'Нет данных о доступности · всего ' + total, cls: 'mon-pill-muted' };
+  return {
+    label: alive + ' / ' + total + ' живых' + (unknown ? ' · без данных ' + unknown : ''),
+    cls: alive === total ? 'mon-pill-ok' : (alive || unknown ? 'mon-pill-warn' : 'mon-pill-err')
+  };
+}
+
 export function describeState(st) {
   if (!st || !st.running) {
     return {
@@ -1383,10 +1397,8 @@ export function renderMonitoring() {
       var head = el('div', 'mon-head-row');
       var title = el('div', 'mon-title-row');
       title.appendChild(el('strong', null, sub.name));
-      var okRatio = sub.active_count ? (sub.alive_count + ' / ' + sub.active_count + ' живых') : '0 нод';
-      var stCls = sub.alive_count === 0 && sub.active_count > 0 ? 'mon-pill-err'
-        : (sub.alive_count < sub.active_count ? 'mon-pill-warn' : 'mon-pill-ok');
-      title.appendChild(el('span', 'mon-pill ' + stCls, okRatio));
+      var status = subscriptionStatus(sub);
+      title.appendChild(el('span', 'mon-pill ' + status.cls, status.label));
       head.appendChild(title);
 
       var openNodesBtn = el('button', 'small', 'Ноды');
