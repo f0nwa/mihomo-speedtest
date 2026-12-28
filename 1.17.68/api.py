@@ -433,10 +433,28 @@ def read_incidents(*, data_dir: str) -> Dict[str, Any]:
     }
 
 
-def read_services(*, data_dir: str) -> Dict[str, Any]:
+def read_services(
+    *,
+    data_dir: str,
+    services_tsv: Optional[str] = None,
+    config_yaml: Optional[str] = None,
+) -> Dict[str, Any]:
     """Читает историю сервисов по адресам (компоновка B) без обращения к Mihomo."""
     raw = _read_json_file(os.path.join(data_dir, "services_state.json"))
     groups = raw if isinstance(raw, list) else []
+    if services_tsv or config_yaml:
+        from monitoring.services import load_service_icons
+
+        icons = load_service_icons(services_tsv, config_yaml)
+        enriched: List[Dict[str, Any]] = []
+        for g in groups:
+            if isinstance(g, dict):
+                item = dict(g)
+                gname = str(item.get("group") or "")
+                if gname and not item.get("icon"):
+                    item["icon"] = icons.get(gname, "")
+                enriched.append(item)
+        groups = enriched
     return {
         "api_version": API_VERSION,
         "count": len(groups),
@@ -478,16 +496,32 @@ def read_pool_strategy(*, env_path: str) -> Dict[str, Any]:
     }
 
 
-def read_service_targets(*, data_dir: str, services_tsv: Optional[str] = None) -> Dict[str, Any]:
-    """Возвращает эффективный список адресов и режимов проверки сервисов."""
-    from monitoring.services import load_effective_service_plan
+def read_service_targets(
+    *,
+    data_dir: str,
+    services_tsv: Optional[str] = None,
+    config_yaml: Optional[str] = None,
+    runtime_dir: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Возвращает эффективный список адресов, иконок, маршрутов и режимов проверки сервисов."""
+    from monitoring.services import (
+        load_effective_service_plan,
+        load_service_icons,
+        load_service_routes,
+    )
 
     plan = load_effective_service_plan(services_tsv, data_dir)
+    icons = load_service_icons(services_tsv, config_yaml)
+    routes = load_service_routes(runtime_dir)
     out_groups: Dict[str, Dict[str, Any]] = {}
     for gname, gcfg in plan.items():
         bset = set(gcfg["builtin_urls"])
+        rinfo = routes.get(gname) or {}
         out_groups[gname] = {
             "mode": gcfg["mode"],
+            "icon": icons.get(gname, ""),
+            "route_kind": rinfo.get("kind", ""),
+            "route": rinfo.get("route", ""),
             "targets": [
                 {"label": lbl, "url": url, "builtin": url in bset}
                 for lbl, url in gcfg["targets"]
@@ -506,6 +540,8 @@ def update_service_targets(
     *,
     data_dir: str,
     services_tsv: Optional[str] = None,
+    config_yaml: Optional[str] = None,
+    runtime_dir: Optional[str] = None,
 ) -> Tuple[int, Dict[str, Any]]:
     """Применяет пользовательскую правку списка адресов или режима группы."""
     from monitoring.services import mutate_service_targets
@@ -529,7 +565,12 @@ def update_service_targets(
         return 400, {"api_version": API_VERSION, "ok": False, "error": str(exc)}
     except OSError as exc:
         return 503, {"api_version": API_VERSION, "ok": False, "error": str(exc)}
-    res = read_service_targets(data_dir=data_dir, services_tsv=services_tsv)
+    res = read_service_targets(
+        data_dir=data_dir,
+        services_tsv=services_tsv,
+        config_yaml=config_yaml,
+        runtime_dir=runtime_dir,
+    )
     res["ok"] = True
     return 200, res
 
@@ -998,8 +1039,17 @@ def read_summary(
             env_path=env_path,
         ),
         "nodes": read_nodes(data_dir=data_dir)["nodes"],
-        "services": read_services(data_dir=data_dir)["groups"],
-        "service_targets": read_service_targets(data_dir=data_dir, services_tsv=services_tsv)["groups"],
+        "services": read_services(
+            data_dir=data_dir,
+            services_tsv=services_tsv,
+            config_yaml=config_yaml,
+        )["groups"],
+        "service_targets": read_service_targets(
+            data_dir=data_dir,
+            services_tsv=services_tsv,
+            config_yaml=config_yaml,
+            runtime_dir=runtime_dir,
+        )["groups"],
         "service_suggestions_count": suggs_count,
         "settings": read_monitoring_settings(env_path=env_path),
         "subscriptions": read_subscriptions(data_dir=data_dir)["subscriptions"],
