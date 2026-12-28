@@ -30,9 +30,9 @@ command -v node >/dev/null 2>&1 || { echo "SKIP test_stats_diag_ui (функци
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 cp "$JS" "$T/diag.mjs"
 # app-core.js тянет document - для чистых функций хватает заглушки.
-printf '%s\n' "export var app = null; export function el() {} export function card() {} export function clearApp() {}" \
+printf '%s\n' "export var app = null; export var readings = {}; export function el() {} export function card() {} export function clearApp() {}" \
   "export function fetchJson() {} export function nextView() {} export function viewGuard() { return function () { return true; }; }" \
-  "export function showError() {}" > "$T/app-core.js"
+  "export function showError() {} export function showRefresh() {}" > "$T/app-core.js"
 node --check "$T/diag.mjs" || fail "синтаксис stats_app_diag.js"
 node --input-type=module - "$T/diag.mjs" <<'JS'
 import { pathToFileURL } from 'node:url';
