@@ -198,6 +198,47 @@ class ServiceHistoryTests(unittest.TestCase):
             self.assertEqual(loaded["Discord"]["kind"], "direct")
             self.assertEqual(loaded["Discord"]["route"], "DIRECT")
 
+    def test_custom_config_service_group_deepseek_and_route_chain(self):
+        import os, tempfile
+        from monitoring.services import (
+            load_effective_service_plan,
+            resolve_group_route_chain,
+            save_service_routes,
+            load_service_routes,
+        )
+        proxies = {
+            "DeepSeek": {"now": "⚡ Быстрый пул"},
+            "⚡ Быстрый пул": {"now": "[sub1] DE-01"},
+            "[sub1] DE-01": {"type": "VLESS"},
+        }
+        leaf, non_proxy, chain = resolve_group_route_chain(proxies, "DeepSeek")
+        self.assertEqual(leaf, "[sub1] DE-01")
+        self.assertIsNone(non_proxy)
+        self.assertEqual(chain, ["⚡ Быстрый пул", "[sub1] DE-01"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tsv = os.path.join(tmp, "services.default.tsv")
+            with open(tsv, "w", encoding="utf-8") as fh:
+                fh.write("svc\tai\tAI\tplatforms\ncheck\tai\tchatgpt\thttps://chatgpt.com\n")
+            cfg = os.path.join(tmp, "config.yaml")
+            with open(cfg, "w", encoding="utf-8") as fh:
+                fh.write(
+                    "proxy-groups:\n"
+                    "  # --- SERVICE_GROUPS:BEGIN ---\n"
+                    "  - name: DeepSeek\n"
+                    "    icon: https://example.org/deepseek.png\n"
+                    "  # --- SERVICE_GROUPS:END ---\n"
+                )
+            plan = load_effective_service_plan(tsv, tmp, config_yaml=cfg)
+            self.assertIn("DeepSeek", plan)
+            urls = [u for _, u in plan["DeepSeek"]["targets"]]
+            self.assertIn("https://chat.deepseek.com", urls)
+            self.assertIn("https://api.deepseek.com", urls)
+
+            save_service_routes(tmp, {"DeepSeek": {"kind": "proxy", "route": leaf, "chain": chain}})
+            loaded = load_service_routes(tmp)
+            self.assertEqual(loaded["DeepSeek"]["chain"], ["⚡ Быстрый пул", "[sub1] DE-01"])
+
 
 suite = unittest.defaultTestLoader.loadTestsFromTestCase(ServiceHistoryTests)
 result = unittest.TextTestRunner(verbosity=2).run(suite)

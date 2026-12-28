@@ -784,7 +784,9 @@ class MonitoringWorker:
             cur_mtime = 0.0
         targets_changed = cur_mtime != self._service_targets_mtime
 
-        plan = load_effective_service_plan(tsv_path, self.config.data_dir)
+        mihomo_dir = os.environ.get("MIHOMO_DIR", "/opt/etc/mihomo")
+        config_yaml = os.environ.get("CONFIG", os.path.join(mihomo_dir, "config.yaml"))
+        plan = load_effective_service_plan(tsv_path, self.config.data_dir, config_yaml=config_yaml)
         if not plan:
             self._service_targets_mtime = cur_mtime
             self._last_service_check_mono = mono_s
