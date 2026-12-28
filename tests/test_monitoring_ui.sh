@@ -7,8 +7,9 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 JS=$ROOT/web/stats_app_monitoring.js
 [ -f "$JS" ] || fail "нет web/stats_app_monitoring.js"
 
-grep -q '<a href="/monitoring" data-link>Мониторинг</a>' "$ROOT/web/stats_index.html" || fail "нет вкладки Мониторинг в меню"
-grep -q '<a href="/diag" data-link>Диагностика</a>' "$ROOT/web/stats_index.html" || fail "вкладка Диагностика должна быть сохранена"
+grep -q 'href="/monitoring" data-link data-section="monitoring">Мониторинг</a>' "$ROOT/web/stats_index.html" || fail "нет раздела Мониторинг в меню"
+grep -q "path: '/monitoring/diag'" "$ROOT/web/stats_app.js" || fail "подвкладка Диагностика должна быть в Мониторинге"
+grep -q "'/diag': '/monitoring/diag'" "$ROOT/web/stats_app.js" || fail "старый адрес /diag должен перенаправляться на /monitoring/diag"
 grep -q "path === '/monitoring'" "$ROOT/web/stats_app.js" || fail "нет ветки /monitoring в render()"
 grep -q "stopMonitoringPolling()" "$ROOT/web/stats_app.js" || fail "render() не останавливает опрос мониторинга"
 grep -q '"app-monitoring.js": "stats_app_monitoring.js"' "$ROOT/web/stats_httpd.py" || fail "app-monitoring.js не раздаётся"

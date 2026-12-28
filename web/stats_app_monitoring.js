@@ -374,7 +374,7 @@ export function renderMonitoring() {
     }
     var diagBtn = el('button', 'theme-btn', 'Ручная диагностика');
     diagBtn.type = 'button';
-    diagBtn.addEventListener('click', function () { goPath('/diag'); });
+    diagBtn.addEventListener('click', function () { goPath('/monitoring/diag'); });
     actions.appendChild(diagBtn);
 
     top.appendChild(actions);

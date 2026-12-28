@@ -8,7 +8,7 @@ JS=$ROOT/web/stats_app_files.js
 
 [ -f "$JS" ] || fail "1: нет web/stats_app_files.js"
 grep -q '"app-files.js": "stats_app_files.js"' "$ROOT/web/stats_httpd.py" || fail "2: модуль не раздаётся (STATIC_FILES)"
-grep -q 'href="/files" data-link' "$ROOT/web/stats_index.html" || fail "3: нет пункта меню /files"
+grep -q "path: '/files'" "$ROOT/web/stats_app.js" || fail "3: нет подвкладки /files в NAV_LAYOUT"
 grep -q "from './app-files.js'" "$ROOT/web/stats_app.js" || fail "4: app.js не импортирует app-files.js"
 grep -q "path === '/files'" "$ROOT/web/stats_app.js" || fail "5: app.js не маршрутизирует /files"
 grep -q 'filesDirty()' "$ROOT/web/stats_app.js" || fail "6: нет защиты от потери правок"

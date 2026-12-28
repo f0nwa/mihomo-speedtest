@@ -9,7 +9,17 @@ import { buildComponentsCard, componentsAvailable, stopComponentsPolling } from 
 
 // ----- раздел "Обновления" (/api/updates/*) -----
 
-function updatesBadgeEl() { return document.getElementById('updatesBadge'); }
+// Точка новой версии стоит у раздела «Система» и у его страницы
+// «Обновления» (строку страниц app.js перерисовывает при переходах,
+// поэтому последнее состояние запоминается).
+var updatesBadgeOn = false;
+
+export function updatesBadgeVisible() { return updatesBadgeOn; }
+
+function applyUpdatesBadge() {
+  var marks = document.querySelectorAll('[data-badge="updates"]');
+  for (var i = 0; i < marks.length; i++) { marks[i].hidden = !updatesBadgeOn; }
+}
 
 export function refreshUpdatesBadge() {
   // Компоненты (mihomo/zashboard/xkeen) - отдельный запрос: его сбой не
@@ -27,8 +37,8 @@ export function refreshUpdatesBadge() {
       lc.plan.files.some(function (f) {
         return f.state === 'new' || f.state === 'modified' || f.state === 'changed' || f.state === 'missing';
       })) || componentsAvailable(pair[1]);
-    var badge = updatesBadgeEl();
-    if (badge) { badge.hidden = !available; }
+    updatesBadgeOn = available;
+    applyUpdatesBadge();
     // KPI-плитка "ОБНОВЛЕНИЕ" на /stats (buildKpiRow) - тот же расчёт
     // available, что и у бейджа выше, без второго независимого правила
     // (см. комментарий про 'missing' - тот баг уже случился один раз

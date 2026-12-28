@@ -96,14 +96,14 @@ function loadCodeMirror() {
   var cssReady = new Promise(function (resolve) {
     var link = document.createElement('link');
     link.rel = 'stylesheet';
-    link.href = 'codemirror.css';
+    link.href = '/codemirror.css';
     link.onload = resolve;
     link.onerror = resolve;
     document.head.appendChild(link);
   });
   codeMirrorPromise = cssReady.then(function () { return new Promise(function (resolve, reject) {
     var s = document.createElement('script');
-    s.src = 'codemirror.js';
+    s.src = '/codemirror.js';
     s.onload = function () {
       if (window.CodeMirror) { defineYamlMode(window.CodeMirror); resolve(window.CodeMirror); }
       else { reject(new Error('CodeMirror не загрузился')); }

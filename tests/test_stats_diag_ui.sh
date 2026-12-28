@@ -8,10 +8,9 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 JS=$ROOT/web/stats_app_diag.js
 [ -f "$JS" ] || fail "нет web/stats_app_diag.js"
 
-grep -q '<a href="/diag" data-link>Диагностика</a>' "$ROOT/web/stats_index.html" || fail "нет вкладки в меню"
-awk '/href="\/stats"/ { s = NR } /href="\/diag"/ { d = NR } /href="\/settings"/ { t = NR } END { exit !(s < d && d < t) }' "$ROOT/web/stats_index.html" \
-  || fail "вкладка не между «Статистика» и «Настройки»"
-grep -q "path === '/diag'" "$ROOT/web/stats_app.js" || fail "нет ветки /diag в render()"
+grep -q "path: '/monitoring/diag'" "$ROOT/web/stats_app.js" || fail "нет подвкладки /monitoring/diag в NAV_LAYOUT"
+grep -q "'/diag': '/monitoring/diag'" "$ROOT/web/stats_app.js" || fail "нет алиаса /diag -> /monitoring/diag"
+grep -q "path === '/monitoring/diag'" "$ROOT/web/stats_app.js" || fail "нет ветки /monitoring/diag в render()"
 grep -q "stopDiagPolling()" "$ROOT/web/stats_app.js" || fail "render() не останавливает опрос диагностики"
 grep -q '"app-diag.js": "stats_app_diag.js"' "$ROOT/web/stats_httpd.py" || fail "app-diag.js не раздаётся"
 grep -q 'ALL_PROJECT_FILES=.* stats_app_diag.js' "$ROOT/install.sh" || fail "stats_app_diag.js нет в ALL_PROJECT_FILES"

@@ -1,0 +1,68 @@
+#!/bin/sh
+# Тесты двухуровневой навигации (Oh My Boot): 6 разделов в #mainNav,
+# строка подвкладок #subNav, абсолютные пути ресурсов и алиасы старых URL.
+set -eu
+ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+fail() { echo "FAIL: $*" >&2; exit 1; }
+
+HTML=$ROOT/web/stats_index.html
+APP=$ROOT/web/stats_app.js
+CSS=$ROOT/web/stats_style.css
+
+# 1. В шапке ровно 6 разделов верхнего уровня и пустой контейнер #subNav.
+count=$(grep -c 'data-section="' "$HTML")
+[ "$count" = "6" ] || fail "ожидалось 6 разделов в #mainNav, получено $count"
+for sec in stats monitoring config xkeen log system; do
+  grep -q "data-section=\"$sec\"" "$HTML" || fail "нет раздела data-section=\"$sec\""
+done
+grep -q 'id="subNav" class="subnav"' "$HTML" || fail "нет контейнера #subNav"
+
+# 2. Ресурсы подключены абсолютными путями для вложенных SPA-адресов.
+grep -q 'href="/style.css"' "$HTML" || fail "style.css должен подключаться по абсолютному пути /style.css"
+grep -q 'src="/app.js"' "$HTML" || fail "app.js должен подключаться по абсолютному пути /app.js"
+grep -q "link.href = '/codemirror.css'" "$ROOT/web/stats_app_config.js" || fail "codemirror.css должен грузиться по /codemirror.css"
+grep -q "s.src = '/codemirror.js'" "$ROOT/web/stats_app_config.js" || fail "codemirror.js должен грузиться по /codemirror.js"
+
+# 3. Бейдж обновлений привязан к data-badge="updates" на «Системе» и подвкладке.
+grep -q 'data-badge="updates"' "$HTML" || fail "нет точки обновлений на разделе Система"
+grep -q 'data-badge="updates"' "$ROOT/web/stats_app_updates.js" || fail "stats_app_updates.js не обновляет data-badge=updates"
+
+# 4. Стили для #subNav и доступности.
+grep -q '#subNav{' "$CSS" || fail "нет стилей #subNav"
+grep -q '#subNav a\[aria-current="page"\]' "$CSS" || fail "нет стиля активной подвкладки #subNav"
+
+# 5. Проверка чистой логики маршрутизации через node.
+if command -v node >/dev/null 2>&1; then
+  node --input-type=module - "$APP" <<'EOF'
+import fs from 'fs';
+import assert from 'assert';
+
+const src = fs.readFileSync(process.argv[2], 'utf8');
+// Вырезаем объявления NAV_LAYOUT, PATH_ALIASES, canonicalPath, findNavPage.
+const start = src.indexOf('export var NAV_LAYOUT');
+const end = src.indexOf('var subNav = document.getElementById');
+assert(start >= 0 && end > start, 'не найден блок NAV_LAYOUT в stats_app.js');
+const code = src.slice(start, end)
+  .replace(/export var /g, 'var ')
+  .replace(/export function /g, 'function ');
+const fn = new Function(code + '\nreturn { NAV_LAYOUT, PATH_ALIASES, canonicalPath, findNavPage };');
+const { NAV_LAYOUT, PATH_ALIASES, canonicalPath, findNavPage } = fn();
+
+assert.strictEqual(NAV_LAYOUT.length, 6, 'должно быть 6 разделов');
+assert.strictEqual(PATH_ALIASES['/diag'], '/monitoring/diag');
+assert.strictEqual(canonicalPath('/diag'), '/monitoring/diag');
+assert.strictEqual(canonicalPath('/monitoring/diag/'), '/monitoring/diag');
+assert.strictEqual(canonicalPath('/'), '/');
+
+assert.strictEqual(findNavPage('/').section.id, 'stats');
+assert.strictEqual(findNavPage('/stats').section.id, 'stats');
+assert.strictEqual(findNavPage('/diag').section.id, 'monitoring');
+assert.strictEqual(findNavPage('/diag').page.path, '/monitoring/diag');
+assert.strictEqual(findNavPage('/files').section.id, 'config');
+assert.strictEqual(findNavPage('/updates').section.id, 'system');
+assert.strictEqual(findNavPage('/settings').section.id, 'system');
+assert.strictEqual(findNavPage('/unknown').section.id, 'stats');
+EOF
+fi
+
+echo "OK test_nav_layout_ui"
