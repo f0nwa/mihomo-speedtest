@@ -855,6 +855,38 @@ def read_updates_status():
         },
     }
 
+
+def read_diag_status_fast():
+    """Быстрое чтение GET /api/diag без запуска stats_diag.sh.
+
+    При протухшем замке раннера возвращает None, передавая управление
+    штатному stats_diag.sh для корректного сброса и записи ошибки.
+    """
+    run_dir = os.path.join(os.environ.get("TMPROOT", "/tmp"), "mst-diag")
+    lock_dir = os.path.join(run_dir, "lock")
+    if os.path.isdir(lock_dir):
+        lp = (_read_text(os.path.join(lock_dir, "pid")) or "").strip()
+        if lp:
+            pid = _parse_positive_pid(lp)
+            if pid is None or not _pid_is_alive(pid):
+                return None
+
+    for candidate in (
+        os.path.join(run_dir, "state.json"),
+        os.environ.get("DIAG_LAST") or os.path.join(
+            os.environ.get("DIR", "/opt/etc/mihomo-speedtest"), "diag_last.json"
+        ),
+    ):
+        data = _read_json_or_none(candidate)
+        if data is not None:
+            return data
+
+    return {
+        "id": "", "running": False, "stage": "none", "error": "",
+        "started": 0, "finished": 0, "current": "", "total": 0, "done": 0,
+        "services": [],
+    }
+
 # API на скриптах: URL -> (скрипт в каталоге приложения, доп. переменные).
 # MST_CGI_TIMEOUT - таймаут скрипта в секундах (по умолчанию 30).
 API_ROUTES = {
@@ -1893,6 +1925,12 @@ def make_handler(docroot, state_dir=None, runtime_dir=None, app_dir=None):
             if rel == "api/updates/status" and self.command in ("GET", "HEAD"):
                 self._send_json(200, read_updates_status())
                 return
+
+            if rel == "api/diag" and self.command in ("GET", "HEAD"):
+                diag_fast = read_diag_status_fast()
+                if diag_fast is not None:
+                    self._send_json(200, diag_fast)
+                    return
 
             if rel in API_ROUTES:
                 script, env = API_ROUTES[rel]

@@ -539,6 +539,20 @@ def _is_good_suggested_domain(host: str) -> bool:
     return True
 
 
+_CONFIG_RULES_CACHE: Dict[str, Tuple[Tuple[int, int], Set[str], Dict[str, List[str]]]] = {}
+_ICONS_CACHE: Dict[Tuple[str, str], Tuple[Tuple[Any, Any], Dict[str, str]]] = {}
+
+
+def _stat_key(path: Optional[str]) -> Optional[Tuple[int, int]]:
+    if not path:
+        return None
+    try:
+        st = os.stat(path)
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
 def _extract_rules_domains_from_config(config_yaml: Optional[str]) -> Tuple[Set[str], Dict[str, List[str]]]:
     """Читает config.yaml (только чтение) и извлекает:
     - множество имён групп из `proxy-groups:`
@@ -548,6 +562,12 @@ def _extract_rules_domains_from_config(config_yaml: Optional[str]) -> Tuple[Set[
     domains_by_group: Dict[str, List[str]] = {}
     if not config_yaml or not os.path.isfile(config_yaml):
         return groups_in_cfg, domains_by_group
+
+    skey = _stat_key(config_yaml)
+    if skey is not None:
+        cached = _CONFIG_RULES_CACHE.get(config_yaml)
+        if cached is not None and cached[0] == skey:
+            return set(cached[1]), {k: list(v) for k, v in cached[2].items()}
 
     section = ""
     try:
@@ -591,6 +611,12 @@ def _extract_rules_domains_from_config(config_yaml: Optional[str]) -> Tuple[Set[
                         lst.append(host)
     except OSError:
         pass
+    if skey is not None:
+        _CONFIG_RULES_CACHE[config_yaml] = (
+            skey,
+            set(groups_in_cfg),
+            {k: list(v) for k, v in domains_by_group.items()},
+        )
     return groups_in_cfg, domains_by_group
 
 
@@ -745,6 +771,12 @@ def load_service_icons(
 
     Иконки из `proxy-groups:` в `config.yaml` имеют приоритет над встроенными из TSV.
     """
+    cache_id = (tsv_path or "", config_yaml or "")
+    sig = (_stat_key(tsv_path), _stat_key(config_yaml))
+    cached = _ICONS_CACHE.get(cache_id)
+    if cached is not None and cached[0] == sig:
+        return dict(cached[1])
+
     icons: Dict[str, str] = {}
     if tsv_path and os.path.isfile(tsv_path):
         id_to_title: Dict[str, str] = {}
@@ -816,6 +848,7 @@ def load_service_icons(
         except OSError:
             pass
 
+    _ICONS_CACHE[cache_id] = (sig, dict(icons))
     return icons
 
 
