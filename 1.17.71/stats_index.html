@@ -21,19 +21,16 @@
   app.js - ES-модуль, сам подгружает соседние app-*.js.
 -->
 <a href="#app" class="skip-link visually-hidden">Перейти к содержимому</a>
-<div class="wrap">
-<header>
-<div class="header-top">
-<div class="brand"><span class="brand-led" aria-hidden="true"></span><div><h1>MIHOMO-SPEEDTEST</h1><p class="meta">УЗЕЛ УПРАВЛЕНИЯ</p></div></div>
-<button class="theme-btn" id="logoutBtn" type="button" hidden>Выйти</button>
-</div>
+<header class="nav-shell">
+<div class="topbar">
+<div class="topbar-inner">
+<a href="/stats" class="brand" data-link><span class="brand-led" aria-hidden="true"></span><span class="brand-name">MIHOMO-SPEEDTEST</span></a>
 <!--
-  Два уровня меню, как в Oh My Boot: разделы сверху, страницы раздела -
-  строкой #subNav под ними (её строит app.js по NAV_LAYOUT). Ссылка
-  раздела ведёт на его первую страницу. Ресурсы подключены абсолютными
-  путями: страницы вроде /monitoring/diag иначе искали бы их не там.
+  Два уровня меню, как в Oh My Boot: разделы кнопками в .topbar (#mainNav),
+  страницы раздела - underline-вкладками в .subnav-wrap (#subNav), её строит
+  app.js по NAV_LAYOUT. Ссылка раздела ведёт на его первую страницу.
 -->
-<nav id="mainNav" aria-label="Разделы" hidden>
+<nav id="mainNav" class="topnav" aria-label="Разделы" hidden>
 <a href="/stats" data-link data-section="stats">Статистика</a>
 <a href="/monitoring" data-link data-section="monitoring">Мониторинг</a>
 <a href="/config" data-link data-section="config">Конфиг</a>
@@ -41,8 +38,16 @@
 <a href="/log" data-link data-section="log">Журнал</a>
 <a href="/settings" data-link data-section="system">Система<span class="nav-badge" data-badge="updates" hidden></span></a>
 </nav>
+<div class="topbar-end">
+<button class="theme-btn" id="logoutBtn" type="button" hidden>Выйти</button>
+</div>
+</div>
+</div>
+<div class="subnav-wrap" id="subNavWrap" hidden>
 <nav id="subNav" class="subnav" aria-label="Страницы раздела" hidden></nav>
+</div>
 </header>
+<div class="wrap">
 <main id="app" tabindex="-1"></main>
 <footer id="sysFooter" class="sys-footer" hidden>
 <span id="sysFooterLeft"></span>

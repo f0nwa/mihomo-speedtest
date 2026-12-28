@@ -31,23 +31,40 @@ dialog::backdrop{overflow:hidden;overscroll-behavior:contain}
 /* Адаптивная раскладка: панель на всю ширину окна (до 1560 px, дальше
    строки становятся слишком длинными), ряды карточек и плитки сами
    перестраиваются по ширине. */
-.wrap{max-width:1560px;margin:0 auto;padding:16px max(16px,2.5%) 40px}
-header{display:flex;flex-direction:column;gap:0;margin-bottom:20px;border-bottom:1px solid var(--line)}
-.header-top{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:48px;padding-bottom:6px}
-.brand{display:flex;align-items:center;gap:11px}
-.brand-led{width:11px;height:11px;flex:0 0 auto;background:var(--accent);border-radius:2px}
+.wrap{max-width:1560px;margin:0 auto;padding:20px max(16px,2.5%) 40px}
+/* Шапка по образцу Oh My Boot: липкая полноширинная .nav-shell с фоном
+   карточки. Верхний ряд (.topbar) - бренд, разделы кнопками-плашками и
+   кнопка выхода справа; нижний ряд (.subnav-wrap) - underline-вкладки
+   подразделов с бирюзовой полоской активной страницы. */
+.nav-shell{position:sticky;top:0;z-index:20}
+.topbar{background:var(--card);border-bottom:1px solid var(--line)}
+.topbar-inner{max-width:1560px;margin:0 auto;padding:0 max(16px,2.5%);min-height:52px;display:flex;flex-wrap:wrap;align-items:center;gap:8px 20px}
+.brand{display:inline-flex;align-items:center;gap:10px;text-decoration:none;color:var(--text);flex:none}
+.brand:hover{color:var(--text)}
+.brand-led{width:9px;height:9px;flex:0 0 auto;background:var(--accent);border-radius:2px}
+.brand-name{font-size:14px;font-weight:700;letter-spacing:.02em;text-transform:uppercase}
 h1{font-size:16px;margin:0;letter-spacing:.02em;font-weight:700;text-transform:uppercase}
 .meta{color:var(--muted);font-size:12px;margin:2px 0 0}
-/* Вкладки - отдельной строкой; на телефоне листаются вбок. */
+.topbar-end{margin-left:auto;display:flex;align-items:center;gap:8px;flex:none}
+.topbar-end .theme-btn{min-height:32px;padding:0 12px}
+/* Навигация: 1-й уровень - кнопки-плашки (#mainNav), 2-й - underline (#subNav). */
 nav{display:flex;gap:4px;overflow-x:auto;white-space:nowrap;scrollbar-width:thin}
-#mainNav,#subNav{gap:0}
-#mainNav a,#subNav a{flex:none;display:inline-flex;align-items:center;color:var(--muted);text-decoration:none;font-weight:500;padding:0 12px;border-bottom:2px solid transparent}
-#mainNav a{min-height:42px;font-size:13.5px}
-#subNav{border-top:1px solid var(--border)}
-#subNav a{min-height:38px;font-size:13px}
-#mainNav a:hover,#subNav a:hover{color:var(--text);background:var(--hover)}
-#mainNav a[aria-current="page"],#subNav a[aria-current="page"]{color:var(--text);border-bottom-color:var(--accent)}
-#mainNav a:focus-visible,#subNav a:focus-visible,.cx-nitem:focus-visible,.xk-mode button:focus-visible{outline-offset:-3px}
+#mainNav{gap:2px;align-items:center;min-width:0}
+#mainNav a{flex:none;display:inline-flex;align-items:center;gap:6px;min-height:32px;padding:0 10px;border-radius:6px;border:1px solid transparent;color:var(--muted);text-decoration:none;font-size:13.5px;font-weight:500}
+#mainNav a:hover{color:var(--text);background:var(--chip)}
+#mainNav a[aria-current="page"]{color:var(--text);background:var(--chip);border-color:var(--line);font-weight:600}
+.subnav-wrap{background:var(--card);border-bottom:1px solid var(--line)}
+#subNav{max-width:1560px;margin:0 auto;padding:0 calc(max(16px,2.5%) - 12px);gap:4px}
+#subNav a{flex:none;display:inline-flex;align-items:center;gap:6px;min-height:38px;padding:0 12px;color:var(--muted);text-decoration:none;font-size:13px;font-weight:500;border-bottom:2px solid transparent}
+#subNav a:hover{color:var(--text)}
+#subNav a[aria-current="page"]{color:var(--text);border-bottom-color:var(--accent)}
+#mainNav a:focus-visible,#subNav a:focus-visible,.cx-nitem:focus-visible,.xk-mode button:focus-visible{outline-offset:-2px}
+@media (max-width:860px){
+  .topbar-inner{padding-top:8px;padding-bottom:8px;gap:8px 12px}
+  .brand{order:1}
+  .topbar-end{order:2;margin-left:auto}
+  #mainNav{order:3;flex:1 1 100%;padding-top:2px}
+}
 .kpi-row{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;margin-bottom:16px}
 .kpi{min-width:0;display:flex;flex-direction:column;justify-content:space-between;background:var(--card);border:1px solid var(--card-border);border-radius:8px;padding:13px 16px}
 .kpi.kpi-ok{border-color:var(--ok-line);background:var(--ok-bg)}
@@ -1031,6 +1048,10 @@ button.small.cx-svc-back,.cx-svc-back{display:none;margin-bottom:12px}
 .mon-tabs{margin-top:14px;overflow-x:auto;scrollbar-width:thin}
 .mon-tabs button{flex:0 0 auto;white-space:nowrap}
 .mon-schedule-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:10px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg,#0e151b)}
+.mon-settings-strip{display:flex;align-items:center;justify-content:space-between;gap:10px 16px;flex-wrap:wrap;margin-bottom:14px;padding:10px 14px;border:1px solid var(--line);border-radius:8px;background:var(--card)}
+.mon-strip-links{display:inline-flex;align-items:center;gap:6px;font-size:13px;color:var(--muted)}
+.mon-strip-links a{color:var(--accent);text-decoration:none}
+.mon-strip-links a:hover{text-decoration:underline}
 .mon-schedule-bar .hint{margin:0}
 button.small.mon-btn-active{background:var(--accent);color:var(--accent-ink,#0b1318);border-color:var(--accent);font-weight:600}
 .mon-nodes-table .sort-btn{background:none;border:0;color:inherit;font:inherit;font-weight:inherit;padding:0;cursor:pointer;display:inline-flex;align-items:center;gap:4px}

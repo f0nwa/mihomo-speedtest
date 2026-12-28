@@ -1,6 +1,6 @@
 // Раздел «Мониторинг» (/monitoring): пассивный сбор, обзор A, ноды с
 // графиками истории, пауза/запуск/остановка и журнал воркера.
-// Ручная диагностика сохраняется на /diag и доступна переходом отсюда.
+// Ручная диагностика доступна в соседней подвкладке «Диагностика» (/monitoring/diag).
 
 import { app, card, clearApp, el, fetchJson, showError, viewGuard } from './app-core.js';
 
@@ -242,7 +242,7 @@ function parseUrlIntent() {
     var params = new URLSearchParams(location.search || '');
     var tab = params.get('tab');
     var node = params.get('node');
-    if (tab && (tab === 'overview' || tab === 'nodes' || tab === 'services' || tab === 'subscriptions' || tab === 'incidents' || tab === 'tools' || tab === 'logs')) {
+    if (tab && (tab === 'overview' || tab === 'nodes' || tab === 'services' || tab === 'subscriptions' || tab === 'incidents' || tab === 'tools')) {
       viewState.tab = tab;
     }
     if (node) {
@@ -254,16 +254,6 @@ function parseUrlIntent() {
       viewState.urlDrivenQuery = false;
     }
   } catch (e) { /* ignore */ }
-}
-
-function goPath(path) {
-  var a = document.createElement('a');
-  a.href = path;
-  a.setAttribute('data-link', '');
-  a.style.display = 'none';
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
 }
 
 function replaceChildren(node, child) {
@@ -287,10 +277,10 @@ export function renderMonitoring() {
   var subscriptionsData = [];
   var switchesData = [];
   var incidentsData = [];
-  var logsData = [];
+  var notifSummaryText = null;
+  var notifFetched = false;
   var busyAction = false;
   var busyServiceEdit = false;
-  var busySettings = false;
   var suggestionsOpen = false;
   var suggestionsLoading = false;
   var suggestionsData = null;
@@ -303,7 +293,6 @@ export function renderMonitoring() {
   var nodesView = null;
   var incidentsView = null;
   var toolsView = null;
-  var logsView = null;
   var svcOpenState = Object.create(null);
 
   var root = el('div', 'mon-root');
@@ -372,10 +361,6 @@ export function renderMonitoring() {
       stopBtn.addEventListener('click', function () { postControl('stop'); });
       actions.appendChild(stopBtn);
     }
-    var diagBtn = el('button', 'theme-btn', 'Ручная диагностика');
-    diagBtn.type = 'button';
-    diagBtn.addEventListener('click', function () { goPath('/monitoring/diag'); });
-    actions.appendChild(diagBtn);
 
     top.appendChild(actions);
     head.appendChild(top);
@@ -400,8 +385,7 @@ export function renderMonitoring() {
       ['services', 'Сервисы (' + servicesData.length + ')'],
       ['subscriptions', 'Подписки (' + subscriptionsData.length + ')'],
       ['incidents', 'Инциденты (' + incidentsData.length + ')'],
-      ['tools', 'Инструменты'],
-      ['logs', 'Журнал']
+      ['tools', 'Инструменты']
     ].forEach(function (item) {
       var b = el('button', viewState.tab === item[0] ? 'active' : '', item[1]);
       b.type = 'button';
@@ -427,27 +411,6 @@ export function renderMonitoring() {
       var newTabs = headSlot.querySelector('.mon-tabs');
       if (newTabs) { newTabs.scrollLeft = prevScrollLeft; }
     }
-  }
-
-  function postSettings(payload) {
-    if (busySettings) { return; }
-    busySettings = true;
-    fetchJson('/api/v1/monitoring/settings', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload)
-    }).then(function (resp) {
-      busySettings = false;
-      if (!alive()) { return; }
-      if (resp) { settingsData = resp; }
-      syncView(false);
-    })['catch'](function (err) {
-      busySettings = false;
-      if (alive()) {
-        showError('Не удалось сохранить настройки мониторинга: ' + (err && err.message ? err.message : err));
-        syncView(false);
-      }
-    });
   }
 
   function runFindAlternatives(groupName) {
@@ -480,7 +443,7 @@ export function renderMonitoring() {
       var welcome = card();
       welcome.appendChild(el('h3', null, 'Первый запуск пассивного мониторинга'));
       welcome.appendChild(el('p', null, 'Служба мониторинга по умолчанию выключена и не создаёт нагрузки на роутер. После включения она будет читать только штатные проверки Mihomo (без дополнительных запросов к подпискам) и сохранять историю на USB пакетами.'));
-      welcome.appendChild(el('p', 'hint', 'Прежняя ручная проверка сервисов и доменов остаётся доступной по кнопке «Ручная диагностика» (/diag).'));
+      welcome.appendChild(el('p', 'hint', 'Прежняя ручная проверка сервисов и доменов доступна в подвкладке «Диагностика» (/monitoring/diag).'));
       box.appendChild(welcome);
       return box;
     }
@@ -509,71 +472,24 @@ export function renderMonitoring() {
     });
     box.appendChild(kpis);
 
-    if (settingsData) {
-      var setCard = card();
-      setCard.appendChild(el('h3', null, 'Режим мониторинга и стратегия пула'));
-      var grid = el('div', 'mon-settings-grid');
-
-      // 1. Профиль нагрузки
-      var profBox = el('div', 'mon-setting-item');
-      profBox.appendChild(el('label', null, 'Профиль нагрузки воркера'));
-      var profMode = el('div', 'xk-mode');
-      var curProf = settingsData.profile || 'balanced';
-      var profList = (settingsData.profiles && settingsData.profiles.length) ? settingsData.profiles : [
-        { id: 'eco', label: 'Эко', poll_s: 120, service_s: 900 },
-        { id: 'balanced', label: 'Сбалансированный', poll_s: 60, service_s: 300 },
-        { id: 'intensive', label: 'Интенсивный', poll_s: 30, service_s: 60 }
-      ];
-      profList.forEach(function (pr) {
-        var b = el('button', curProf === pr.id ? 'active' : '', pr.label);
-        b.type = 'button';
-        b.disabled = busySettings;
-        b.setAttribute('aria-pressed', curProf === pr.id ? 'true' : 'false');
-        b.title = 'Опрос API каждые ' + pr.poll_s + ' с · проверка сервисов каждые ' + Math.max(1, Math.round(pr.service_s / 60)) + ' мин';
-        b.addEventListener('click', function () {
-          if (curProf === pr.id) { return; }
-          postSettings({ profile: pr.id });
-        });
-        profMode.appendChild(b);
-      });
-      profBox.appendChild(profMode);
-      var activeProfObj = profList.find(function (p) { return p.id === curProf; }) || profList[1];
-      profBox.appendChild(el(
-        'span',
-        'hint',
-        'Опрос API каждые ' + activeProfObj.poll_s + ' с · проверка сервисов раз в ' +
-        Math.max(1, Math.round(activeProfObj.service_s / 60)) + ' мин · применяется воркером на лету.'
-      ));
-      grid.appendChild(profBox);
-
-      // 2. Стратегия быстрого пула
-      var stratBox = el('div', 'mon-setting-item');
-      var stratLbl = el('label', null, 'Стратегия отбора «⚡ Быстрого пула»');
-      stratBox.appendChild(stratLbl);
-      var stratSel = el('select', 'mon-select');
-      stratSel.setAttribute('aria-label', 'Стратегия отбора быстрого пула');
-      stratSel.disabled = busySettings;
-      [
-        ['speed', 'Только скорость (исходная)'],
-        ['stability_threshold', 'Порог стабильности (>= 95%) + скорость'],
-        ['balanced', 'Сбалансированный рейтинг (0-100)'],
-        ['custom_weights', 'Пользовательские веса']
-      ].forEach(function (item) {
-        var o = el('option', null, item[1]);
-        o.value = item[0];
-        stratSel.appendChild(o);
-      });
-      stratSel.value = settingsData.pool_strategy || 'speed';
-      stratSel.addEventListener('change', function () {
-        postSettings({ pool_strategy: stratSel.value });
-      });
-      stratBox.appendChild(stratSel);
-      stratBox.appendChild(el('span', 'hint', 'Сохраняется в monitoring.env (MONITORING_POOL_STRATEGY); боевой config.yaml не меняется.'));
-      grid.appendChild(stratBox);
-
-      setCard.appendChild(grid);
-      box.appendChild(setCard);
-    }
+    // Компактная строка состояния настроек со ссылками в раздел «Система»
+    var profNames = { eco: 'Эко', balanced: 'Сбалансированный', intensive: 'Интенсивный' };
+    var profLabel = profNames[(settingsData && settingsData.profile) || 'balanced'] || 'Сбалансированный';
+    var strip = el('div', 'mon-settings-strip');
+    var stripInfo = el('span', 'hint', 'Профиль: ' + profLabel + ' · Уведомления: ' + (notifSummaryText || 'загрузка…'));
+    strip.appendChild(stripInfo);
+    var stripLinks = el('span', 'mon-strip-links');
+    var profLink = el('a', null, 'Настроить');
+    profLink.href = '/settings/monitoring';
+    profLink.setAttribute('data-link', '');
+    stripLinks.appendChild(profLink);
+    stripLinks.appendChild(document.createTextNode(' · '));
+    var notifLink = el('a', null, 'Уведомления');
+    notifLink.href = '/settings/notifications';
+    notifLink.setAttribute('data-link', '');
+    stripLinks.appendChild(notifLink);
+    strip.appendChild(stripLinks);
+    box.appendChild(strip);
 
     var probs = nodesData.filter(function (n) { return nodeStatusGroup(n) === 'fail'; });
     var probCard = card();
@@ -1613,167 +1529,6 @@ export function renderMonitoring() {
     };
     wrap.appendChild(c);
 
-    // Карточка настроек уведомлений (Telegram / Webhook / тихие часы) - монтируется один раз
-    var nCard = card();
-    nCard.classList.add('mon-notif-card');
-    var nDet = el('details');
-    var nSum = el('summary', 'mon-head-row');
-    nSum.appendChild(el('strong', null, 'Уведомления (Telegram, Webhook, тихие часы)'));
-    var nStatusPill = el('span', 'mon-pill mon-pill-muted', 'Загрузка…');
-    nSum.appendChild(nStatusPill);
-    nDet.appendChild(nSum);
-
-    var nBody = el('div', 'mon-notif-form');
-    var msgLine = el('p', 'hint', '');
-
-    // Тихие часы
-    var qSec = el('div', 'mon-notif-sec');
-    var qCheckLbl = el('label', 'cx-check-row');
-    var qCheck = el('input');
-    qCheck.type = 'checkbox';
-    qCheckLbl.appendChild(qCheck);
-    qCheckLbl.appendChild(el('span', null, 'Тихие часы (откладывать несрочные уведомления в сводку)'));
-    qSec.appendChild(qCheckLbl);
-    var qRow = el('div', 'mon-notif-row');
-    qRow.appendChild(el('span', 'hint', 'С часа (0-23):'));
-    var qStart = el('input');
-    qStart.type = 'number'; qStart.min = '0'; qStart.max = '23'; qStart.value = '23';
-    qRow.appendChild(qStart);
-    qRow.appendChild(el('span', 'hint', 'До часа (0-23):'));
-    var qEnd = el('input');
-    qEnd.type = 'number'; qEnd.min = '0'; qEnd.max = '23'; qEnd.value = '7';
-    qRow.appendChild(qEnd);
-    qSec.appendChild(qRow);
-    nBody.appendChild(qSec);
-
-    // Telegram
-    var tgSec = el('div', 'mon-notif-sec');
-    var tgCheckLbl = el('label', 'cx-check-row');
-    var tgCheck = el('input');
-    tgCheck.type = 'checkbox';
-    tgCheckLbl.appendChild(tgCheck);
-    tgCheckLbl.appendChild(el('span', null, 'Telegram (выключен по умолчанию)'));
-    tgSec.appendChild(tgCheckLbl);
-    var tgRow = el('div', 'mon-notif-row');
-    var tgToken = el('input');
-    tgToken.type = 'password';
-    tgToken.placeholder = 'Bot Token (123456:ABC…)';
-    tgRow.appendChild(tgToken);
-    var tgChat = el('input');
-    tgChat.type = 'text';
-    tgChat.placeholder = 'Chat ID (например, 123456789)';
-    tgRow.appendChild(tgChat);
-    var tgTestBtn = el('button', 'small', 'Тест Telegram');
-    tgTestBtn.type = 'button';
-    tgRow.appendChild(tgTestBtn);
-    tgSec.appendChild(tgRow);
-    nBody.appendChild(tgSec);
-
-    // Webhook
-    var whSec = el('div', 'mon-notif-sec');
-    var whCheckLbl = el('label', 'cx-check-row');
-    var whCheck = el('input');
-    whCheck.type = 'checkbox';
-    whCheckLbl.appendChild(whCheck);
-    whCheckLbl.appendChild(el('span', null, 'Webhook (выключен по умолчанию)'));
-    whSec.appendChild(whCheckLbl);
-    var whRow = el('div', 'mon-notif-row');
-    var whUrl = el('input');
-    whUrl.type = 'url';
-    whUrl.placeholder = 'https://example.com/webhook';
-    whRow.appendChild(whUrl);
-    var whSecInp = el('input');
-    whSecInp.type = 'password';
-    whSecInp.placeholder = 'X-Webhook-Secret (необязательно)';
-    whRow.appendChild(whSecInp);
-    var whTestBtn = el('button', 'small', 'Тест Webhook');
-    whTestBtn.type = 'button';
-    whRow.appendChild(whTestBtn);
-    whSec.appendChild(whRow);
-    nBody.appendChild(whSec);
-
-    var saveRow = el('div', 'mon-actions');
-    var saveBtn = el('button', 'submit', 'Сохранить настройки уведомлений');
-    saveBtn.type = 'button';
-    saveRow.appendChild(saveBtn);
-    nBody.appendChild(saveRow);
-    nBody.appendChild(msgLine);
-    nDet.appendChild(nBody);
-    nCard.appendChild(nDet);
-    wrap.appendChild(nCard);
-
-    function applyNotifConfig(cfg) {
-      if (!cfg) { return; }
-      var qh = cfg.quiet_hours || {};
-      var tg = cfg.telegram || {};
-      var wh = cfg.webhook || {};
-      qCheck.checked = !!qh.enabled;
-      qStart.value = String(qh.start_hour !== undefined ? qh.start_hour : 23);
-      qEnd.value = String(qh.end_hour !== undefined ? qh.end_hour : 7);
-      tgCheck.checked = !!tg.enabled;
-      tgChat.value = tg.chat_id || '';
-      tgToken.value = '';
-      tgToken.placeholder = tg.token_configured ? 'Токен сохранён (оставьте пустым, чтобы не менять)' : 'Bot Token (123456:ABC…)';
-      whCheck.checked = !!wh.enabled;
-      whUrl.value = '';
-      whUrl.placeholder = wh.url_configured ? 'URL сохранён (оставьте пустым, чтобы не менять)' : 'https://example.com/webhook';
-      whSecInp.value = '';
-      whSecInp.placeholder = wh.secret_configured ? 'Секрет сохранён (оставьте пустым)' : 'X-Webhook-Secret (необязательно)';
-
-      var activeCh = [];
-      if (tg.enabled) { activeCh.push('Telegram'); }
-      if (wh.enabled) { activeCh.push('Webhook'); }
-      nStatusPill.textContent = activeCh.length ? ('Активны: ' + activeCh.join(', ')) : 'Внешние каналы выключены';
-      nStatusPill.className = 'mon-pill ' + (activeCh.length ? 'mon-pill-ok' : 'mon-pill-muted');
-    }
-
-    fetchJson('/api/v1/monitoring/notifications').then(function (resp) {
-      if (!alive()) { return; }
-      applyNotifConfig(resp && resp.config);
-    })['catch'](function () {
-      if (alive()) { nStatusPill.textContent = 'Недоступно'; }
-    });
-
-    saveBtn.addEventListener('click', function () {
-      saveBtn.disabled = true;
-      msgLine.textContent = 'Сохранение…';
-      fetchJson('/api/v1/monitoring/notifications', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          quiet_hours: { enabled: qCheck.checked, start_hour: Number(qStart.value), end_hour: Number(qEnd.value) },
-          telegram: { enabled: tgCheck.checked, bot_token: tgToken.value, chat_id: tgChat.value },
-          webhook: { enabled: whCheck.checked, url: whUrl.value, secret_header: whSecInp.value }
-        })
-      }).then(function (resp) {
-        saveBtn.disabled = false;
-        if (!alive()) { return; }
-        applyNotifConfig(resp && resp.config);
-        msgLine.textContent = 'Настройки сохранены и подхвачены воркером.';
-      })['catch'](function (err) {
-        saveBtn.disabled = false;
-        if (alive()) { msgLine.textContent = 'Ошибка сохранения: ' + (err && err.message ? err.message : err); }
-      });
-    });
-
-    function runTestChannel(ch) {
-      msgLine.textContent = 'Отправка тестового сообщения (' + ch + ')…';
-      fetchJson('/api/v1/monitoring/notifications/test', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ channel: ch, explicit_action: true })
-      }).then(function (resp) {
-        if (!alive()) { return; }
-        msgLine.textContent = (resp && resp.ok)
-          ? ('Тест ' + ch + ' доставлен (' + (resp.reason || 'OK') + ').')
-          : ('Тест ' + ch + ' не доставлен: ' + ((resp && resp.reason) || 'проверьте настройки и сохраните их'));
-      })['catch'](function (err) {
-        if (alive()) { msgLine.textContent = 'Ошибка теста ' + ch + ': ' + (err && err.message ? err.message : err); }
-      });
-    }
-    tgTestBtn.addEventListener('click', function () { runTestChannel('telegram'); });
-    whTestBtn.addEventListener('click', function () { runTestChannel('webhook'); });
-
     state.refresh();
     return state;
   }
@@ -1986,38 +1741,6 @@ export function renderMonitoring() {
     return { card: wrap, refresh: function () {} };
   }
 
-  function mountLogsTab() {
-    var c = card();
-    var top = el('div', 'mon-head-row');
-    var heading = el('h3', null, 'Журнал воркера');
-    top.appendChild(heading);
-    var refBtn = el('button', 'small', 'Обновить');
-    refBtn.type = 'button';
-    refBtn.addEventListener('click', function () { loadAll(); });
-    top.appendChild(refBtn);
-    c.appendChild(top);
-    var pre = el('pre', 'mon-log-box');
-    c.appendChild(pre);
-
-    var state = {
-      card: c,
-      refresh: function () {
-        heading.textContent = 'Журнал воркера (' + logsData.length + ')';
-        var prevTop = pre.scrollTop;
-        if (!logsData.length) {
-          pre.textContent = 'Записей журнала пока нет.';
-        } else {
-          pre.textContent = logsData.slice().reverse().map(function (entry) {
-            return '[' + fmtTs(entry.ts) + '] [' + String(entry.level || 'info').toUpperCase() + '] ' + (entry.message || '');
-          }).join('\n');
-        }
-        pre.scrollTop = prevTop;
-      }
-    };
-    state.refresh();
-    return state;
-  }
-
   function syncView(tabChanged) {
     if (!alive()) { return; }
     if (!loaded) {
@@ -2036,7 +1759,6 @@ export function renderMonitoring() {
       nodesView = null;
       incidentsView = null;
       toolsView = null;
-      logsView = null;
       if (viewState.tab === 'nodes') {
         nodesView = mountNodesTab();
         replaceChildren(bodySlot, nodesView.wrap);
@@ -2050,9 +1772,6 @@ export function renderMonitoring() {
       } else if (viewState.tab === 'tools') {
         toolsView = mountToolsTab();
         replaceChildren(bodySlot, toolsView.card);
-      } else if (viewState.tab === 'logs') {
-        logsView = mountLogsTab();
-        replaceChildren(bodySlot, logsView.card);
       } else {
         replaceChildren(bodySlot, renderOverview(statusData));
       }
@@ -2065,8 +1784,6 @@ export function renderMonitoring() {
       incidentsView.refresh();
     } else if (viewState.tab === 'tools' && toolsView) {
       toolsView.refresh();
-    } else if (viewState.tab === 'logs' && logsView) {
-      logsView.refresh();
     } else if (viewState.tab === 'services') {
       var ae = document.activeElement;
       if (ae && bodySlot.contains(ae) && (ae.tagName === 'INPUT' || ae.tagName === 'SELECT')) {
@@ -2093,17 +1810,33 @@ export function renderMonitoring() {
       fetchJson('/api/v1/monitoring/nodes')['catch'](function () { return { nodes: [] }; }),
       fetchJson('/api/v1/monitoring/services')['catch'](function () { return { groups: [] }; }),
       fetchJson('/api/v1/monitoring/switches')['catch'](function () { return { intents: [] }; }),
-      fetchJson('/api/v1/monitoring/incidents')['catch'](function () { return { incidents: [] }; }),
-      fetchJson('/api/v1/monitoring/logs')['catch'](function () { return { logs: [] }; })
+      fetchJson('/api/v1/monitoring/incidents')['catch'](function () { return { incidents: [] }; })
     ]).then(function (res) {
       return {
         status: res[0],
         nodes: (res[1] && res[1].nodes) || [],
         services: (res[2] && res[2].groups) || [],
         switches: (res[3] && res[3].intents) || [],
-        incidents: (res[4] && res[4].incidents) || [],
-        logs: (res[5] && res[5].logs) || []
+        incidents: (res[4] && res[4].incidents) || []
       };
+    });
+  }
+
+  function loadNotifSummaryOnce() {
+    if (notifFetched) { return; }
+    notifFetched = true;
+    fetchJson('/api/v1/monitoring/notifications').then(function (resp) {
+      if (!alive()) { return; }
+      var cfg = resp && resp.config;
+      var ch = [];
+      if (cfg && cfg.telegram && cfg.telegram.enabled) { ch.push('Telegram'); }
+      if (cfg && cfg.webhook && cfg.webhook.enabled) { ch.push('Webhook'); }
+      notifSummaryText = ch.length ? ch.join(', ') : 'выключены';
+      if (loaded && viewState.tab === 'overview') { syncView(false); }
+    })['catch'](function () {
+      if (!alive()) { return; }
+      notifSummaryText = 'недоступны';
+      if (loaded && viewState.tab === 'overview') { syncView(false); }
     });
   }
 
@@ -2126,8 +1859,8 @@ export function renderMonitoring() {
       }
       switchesData = (data && data.switches) || [];
       incidentsData = (data && data.incidents) || [];
-      logsData = (data && data.logs) || [];
       loaded = true;
+      loadNotifSummaryOnce();
       syncView(false);
       schedulePoll();
     })['catch'](function (err) {
