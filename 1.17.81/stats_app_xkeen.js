@@ -8,7 +8,7 @@
 // XKEEN_COMMANDS ниже должен с ним совпадать. Вывод выводится только через
 // textContent, без innerHTML.
 
-import { app, card, clearApp, el, fetchJson, viewGuard } from './app-core.js';
+import { app, card, clearApp, el, fetchJson, readings, showRefresh, viewGuard } from './app-core.js';
 
 var XKEEN_COMMANDS = [
   { title: 'Установка', note: 'Первая установка XKeen и его компонентов. Во время установки XKeen задаёт вопросы - отвечайте в окне команды.', items: [
@@ -720,15 +720,33 @@ function renderLists(host) {
   var guard = viewGuard();
   var root = el('div');
   host.appendChild(root);
-  root.appendChild(el('p', 'hint', 'Загрузка списков XKeen...'));
+  var cached = readings.xkeenLists;
+  var prevSig = '';
+  if (cached) {
+    prevSig = JSON.stringify(cached);
+    xk = { cards: {} };
+    loadFiles(cached);
+    buildLists(root);
+    if (xkSection === 'net') { showRefresh(true); }
+  } else {
+    root.appendChild(el('p', 'hint', 'Загрузка списков XKeen...'));
+  }
   fetchJson('/api/xkeen').then(function (data) {
     if (!guard()) { return; }
+    if (cached && xkSection === 'net') { showRefresh(false); }
+    readings.xkeenLists = data;
+    var nextSig = JSON.stringify(data);
+    if (cached && (nextSig === prevSig || dirtyKeys().length > 0)) { return; }
     xk = { cards: {} };
     loadFiles(data);
     while (root.firstChild) { root.removeChild(root.firstChild); }
     buildLists(root);
   }, function (err) {
     if (!guard()) { return; }
+    if (cached) {
+      if (xkSection === 'net') { showRefresh(false); }
+      return;
+    }
     root.textContent = '';
     if (xkSecs) { xkSecs.net.sub.textContent = 'не удалось прочитать'; }
     root.appendChild(el('p', 'msg-err', 'Не удалось прочитать списки XKeen: ' + (err && err.message ? err.message : err)));

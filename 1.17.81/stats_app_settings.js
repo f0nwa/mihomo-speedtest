@@ -628,11 +628,19 @@ function buildLocalDnsCard(options) {
     }
   }
 
+  var dnsCache = readings.localDns || (readings.localDns = {});
+  if (dnsCache[options.endpoint]) {
+    showState(dnsCache[options.endpoint]);
+  }
+
   fetchJson(options.endpoint).then(function (data) {
+    dnsCache[options.endpoint] = data;
     if (alive()) { showState(data); }
   })['catch'](function (err) {
     if (!alive()) { return; }
-    status.textContent = 'Не удалось проверить локальное имя: ' + err.message;
+    if (!dnsCache[options.endpoint]) {
+      status.textContent = 'Не удалось проверить локальное имя: ' + err.message;
+    }
   });
 
   input.addEventListener('change', function () {
@@ -640,6 +648,7 @@ function buildLocalDnsCard(options) {
     input.disabled = true;
     message.textContent = '';
     fetchJson(options.endpoint, { method: 'POST', body: new URLSearchParams({ enabled: requested ? '1' : '0' }) }).then(function (data) {
+      dnsCache[options.endpoint] = data;
       if (!alive()) { return; }
       showState(data);
       message.className = data.ok ? 'msg-ok' : 'msg-err';
@@ -658,18 +667,38 @@ function buildLocalDnsCard(options) {
 }
 
 export function renderSettings(justSavedMsg) {
-  setLoading();
   var alive = viewGuard();
-  fetchJson('/api/settings').then(function (data) {
-    if (!alive()) { return; }
+  var cached = !justSavedMsg ? readings.speedtestSettings : null;
+  var prevSig = '';
+
+  function draw(data) {
     clearApp();
-    var values = data.values || {};
+    var values = (data && data.values) || {};
     var form = buildSettingsForm(values);
     app.appendChild(form);
     app.appendChild(buildResetStatsCard());
     if (justSavedMsg) { showFormMessage(form, justSavedMsg, 'ok'); }
+  }
+
+  if (cached) {
+    prevSig = JSON.stringify(cached);
+    draw(cached);
+    showRefresh(true);
+  } else {
+    setLoading();
+  }
+
+  fetchJson('/api/settings').then(function (data) {
+    if (!alive()) { return; }
+    if (cached) { showRefresh(false); }
+    readings.speedtestSettings = data;
+    var nextSig = JSON.stringify(data);
+    if (!cached || nextSig !== prevSig) {
+      draw(data);
+    }
   })['catch'](function (err) {
     if (!alive()) { return; }
+    if (cached) { showRefresh(false); return; }
     if (err.message === 'not_implemented') {
       showNotYetMoved('Форма настройки ещё переезжает на новый интерфейс.');
       return;

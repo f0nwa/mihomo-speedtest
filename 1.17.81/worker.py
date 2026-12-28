@@ -45,7 +45,7 @@ from monitoring.services import (
     load_effective_service_plan,
     probe_proxy_delay,
     resolve_group_interval,
-    resolve_group_route,
+    resolve_group_route_chain,
     save_service_routes,
     save_services_snapshot,
 )
@@ -784,7 +784,9 @@ class MonitoringWorker:
             cur_mtime = 0.0
         targets_changed = cur_mtime != self._service_targets_mtime
 
-        plan = load_effective_service_plan(tsv_path, self.config.data_dir)
+        mihomo_dir = os.environ.get("MIHOMO_DIR", "/opt/etc/mihomo")
+        config_yaml = os.environ.get("CONFIG", os.path.join(mihomo_dir, "config.yaml"))
+        plan = load_effective_service_plan(tsv_path, self.config.data_dir, config_yaml=config_yaml)
         if not plan:
             self._service_targets_mtime = cur_mtime
             self._last_service_check_mono = mono_s
@@ -827,22 +829,22 @@ class MonitoringWorker:
                 return
 
             primary_routes: Dict[str, str] = {}
-            group_routes: Dict[str, Dict[str, str]] = {}
+            group_routes: Dict[str, Dict[str, Any]] = {}
             active_groups: List[str] = []
             ts_int = int(now_s)
 
             for group_name in sorted(plan.keys()):
                 gcfg = plan[group_name]
                 targets = gcfg["targets"]
-                leaf, non_proxy = resolve_group_route(proxies_map, group_name)
+                leaf, non_proxy, chain = resolve_group_route_chain(proxies_map, group_name)
                 if leaf:
-                    group_routes[group_name] = {"kind": "proxy", "route": leaf}
+                    group_routes[group_name] = {"kind": "proxy", "route": leaf, "chain": chain}
                 elif non_proxy in ("REJECT", "REJECT-DROP"):
-                    group_routes[group_name] = {"kind": "reject", "route": non_proxy}
+                    group_routes[group_name] = {"kind": "reject", "route": non_proxy, "chain": chain}
                 elif non_proxy:
-                    group_routes[group_name] = {"kind": "direct", "route": non_proxy}
+                    group_routes[group_name] = {"kind": "direct", "route": non_proxy, "chain": chain}
                 else:
-                    group_routes[group_name] = {"kind": "missing", "route": ""}
+                    group_routes[group_name] = {"kind": "missing", "route": "", "chain": []}
                 if not leaf or not targets:
                     self.service_tracker.remove_group(group_name)
                     continue

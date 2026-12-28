@@ -4,7 +4,7 @@
 // 1,5 с, пока проверка идёт. См. docs/superpowers/specs/
 // 2026-10-14-service-diagnostics-design.md.
 
-import { app, card, clearApp, el, fetchJson, showError, viewGuard } from './app-core.js';
+import { app, card, clearApp, el, fetchJson, readings, showError, showRefresh, viewGuard } from './app-core.js';
 
 var LABELS = {
   ok: 'Работает',
@@ -156,13 +156,25 @@ export function renderDiag() {
   var msgBox = el('p', 'hint');
   msgBox.hidden = true;
 
-  function load() {
+  var prevSig = '';
+  function load(background) {
+    if (background) { showRefresh(true); }
     fetchJson('/api/diag').then(function (d) {
       if (!alive()) { return; }
-      draw(d);
+      if (background) { showRefresh(false); }
+      readings.diagSnap = d;
+      var nextSig = JSON.stringify(d);
+      if (!background || d.running || nextSig !== prevSig) {
+        prevSig = nextSig;
+        draw(d);
+      }
       if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
-      if (d.running) { pollTimer = setTimeout(load, POLL_MS); }
-    })['catch'](function (e) { if (alive()) { showError('Не удалось получить состояние диагностики', e); } });
+      if (d.running) { pollTimer = setTimeout(function () { load(false); }, POLL_MS); }
+    })['catch'](function (e) {
+      if (!alive()) { return; }
+      if (background) { showRefresh(false); return; }
+      showError('Не удалось получить состояние диагностики', e);
+    });
   }
 
   function start(btn) {
@@ -358,6 +370,12 @@ export function renderDiag() {
     listTa.value = r.text || ''; savedText = listTa.value;
   })['catch'](function () { /* список - необязательная часть вкладки */ });
 
-  load();
+  if (readings.diagSnap) {
+    prevSig = JSON.stringify(readings.diagSnap);
+    draw(readings.diagSnap);
+    load(true);
+  } else {
+    load(false);
+  }
   loadOne();
 }
