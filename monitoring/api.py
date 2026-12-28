@@ -40,11 +40,21 @@ def default_paths() -> Dict[str, str]:
         fallback_init = os.path.join(base_dir, "monitoring_init.sh")
         if os.path.isfile(fallback_init):
             init_default = fallback_init
+    tsv_default = os.path.join(base_dir, "services.default.tsv")
+    if not os.path.isfile(tsv_default):
+        alt_tsv = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            "config-tools",
+            "services.default.tsv",
+        )
+        if os.path.isfile(alt_tsv):
+            tsv_default = alt_tsv
     return {
         "data_dir": os.environ.get("MONITORING_DATA_DIR", os.path.join(base_dir, "monitoring-data")),
         "runtime_dir": os.environ.get("MONITORING_RUNTIME_DIR", "/tmp/mihomo-speedtest-monitoring"),
         "init_script": os.environ.get("MONITORING_INIT", init_default),
         "env_path": os.environ.get("MONITORING_ENV", os.path.join(base_dir, "monitoring.env")),
+        "services_tsv": os.environ.get("MONITORING_SERVICES_TSV", tsv_default),
     }
 
 
@@ -380,11 +390,68 @@ def read_pool_strategy(*, env_path: str) -> Dict[str, Any]:
     }
 
 
+def read_service_targets(*, data_dir: str, services_tsv: Optional[str] = None) -> Dict[str, Any]:
+    """Возвращает эффективный список адресов и режимов проверки сервисов."""
+    from monitoring.services import load_effective_service_plan
+
+    plan = load_effective_service_plan(services_tsv, data_dir)
+    out_groups: Dict[str, Dict[str, Any]] = {}
+    for gname, gcfg in plan.items():
+        bset = set(gcfg["builtin_urls"])
+        out_groups[gname] = {
+            "mode": gcfg["mode"],
+            "targets": [
+                {"label": lbl, "url": url, "builtin": url in bset}
+                for lbl, url in gcfg["targets"]
+            ],
+            "disabled": list(gcfg["disabled_urls"]),
+        }
+    return {
+        "api_version": API_VERSION,
+        "count": len(out_groups),
+        "groups": out_groups,
+    }
+
+
+def update_service_targets(
+    body: Dict[str, Any],
+    *,
+    data_dir: str,
+    services_tsv: Optional[str] = None,
+) -> Tuple[int, Dict[str, Any]]:
+    """Применяет пользовательскую правку списка адресов или режима группы."""
+    from monitoring.services import mutate_service_targets
+
+    action = str(body.get("action") or "").strip()
+    group_name = str(body.get("group") or "").strip()
+    raw_url = str(body.get("url") or "").strip()
+    label = str(body.get("label") or "").strip()
+    mode = str(body.get("mode") or "").strip()
+    try:
+        mutate_service_targets(
+            data_dir,
+            tsv_path=services_tsv,
+            action=action,
+            group_name=group_name,
+            raw_url=raw_url,
+            label=label,
+            mode=mode,
+        )
+    except ValueError as exc:
+        return 400, {"api_version": API_VERSION, "ok": False, "error": str(exc)}
+    except OSError as exc:
+        return 503, {"api_version": API_VERSION, "ok": False, "error": str(exc)}
+    res = read_service_targets(data_dir=data_dir, services_tsv=services_tsv)
+    res["ok"] = True
+    return 200, res
+
+
 def read_summary(
     *,
     data_dir: str,
     runtime_dir: str,
     env_path: str,
+    services_tsv: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Возвращает сводку для раздела /monitoring за один HTTP-запрос."""
     return {
@@ -396,6 +463,7 @@ def read_summary(
         ),
         "nodes": read_nodes(data_dir=data_dir)["nodes"],
         "services": read_services(data_dir=data_dir)["groups"],
+        "service_targets": read_service_targets(data_dir=data_dir, services_tsv=services_tsv)["groups"],
         "switches": read_switches(data_dir=data_dir)["intents"],
         "incidents": read_incidents(data_dir=data_dir)["incidents"],
         "logs": read_logs(runtime_dir=runtime_dir)["logs"],

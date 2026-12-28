@@ -74,6 +74,46 @@ class ServiceHistoryTests(unittest.TestCase):
         self.assertEqual(resolve_group_interval("rare"), 900)
         self.assertIsNone(resolve_group_interval("manual"))
 
+    def test_custom_service_targets_add_remove_restore_and_mode(self):
+        import os
+        import tempfile
+        from monitoring.services import (
+            load_effective_service_plan,
+            mutate_service_targets,
+            normalize_service_url,
+        )
+
+        self.assertEqual(normalize_service_url("facebook.com"), ("facebook.com", "https://facebook.com"))
+        with self.assertRaises(ValueError):
+            normalize_service_url("ftp://example.com")
+        with self.assertRaises(ValueError):
+            normalize_service_url("bad host")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tsv = os.path.join(tmp, "services.tsv")
+            with open(tsv, "w", encoding="utf-8") as fh:
+                fh.write("svc\tmeta\tMeta\tsocial\ncheck\tmeta\thttps://www.instagram.com\n")
+            data_dir = os.path.join(tmp, "data")
+
+            plan = mutate_service_targets(data_dir, tsv_path=tsv, action="add", group_name="Meta", raw_url="facebook.com")
+            urls = [u for _, u in plan["Meta"]["targets"]]
+            self.assertEqual(urls, ["https://www.instagram.com", "https://facebook.com"])
+
+            plan = mutate_service_targets(data_dir, tsv_path=tsv, action="set_mode", group_name="Meta", mode="frequent")
+            self.assertEqual(plan["Meta"]["mode"], "frequent")
+
+            plan = mutate_service_targets(data_dir, tsv_path=tsv, action="remove", group_name="Meta", raw_url="https://www.instagram.com")
+            self.assertEqual([u for _, u in plan["Meta"]["targets"]], ["https://facebook.com"])
+            self.assertEqual(plan["Meta"]["disabled_urls"], ["https://www.instagram.com"])
+
+            plan = mutate_service_targets(data_dir, tsv_path=tsv, action="restore_builtin", group_name="Meta")
+            self.assertEqual([u for _, u in plan["Meta"]["targets"]], ["https://www.instagram.com", "https://facebook.com"])
+
+            # Новая пользовательская группа вне services.default.tsv
+            plan = mutate_service_targets(data_dir, tsv_path=tsv, action="add", group_name="other", raw_url="https://archive.org")
+            self.assertIn("other", plan)
+            self.assertEqual(load_effective_service_plan(tsv, data_dir)["other"]["targets"], [("archive.org", "https://archive.org")])
+
 
 suite = unittest.defaultTestLoader.loadTestsFromTestCase(ServiceHistoryTests)
 result = unittest.TextTestRunner(verbosity=2).run(suite)

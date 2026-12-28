@@ -1413,6 +1413,32 @@ def make_handler(docroot, state_dir=None, runtime_dir=None, app_dir=None):
                 self._send_json(sc, pl)
                 return
 
+            if sub == "service-targets":
+                if self.command == "POST":
+                    body = self._read_json()
+                    if body is None:
+                        return
+                    sc, pl = monitoring_api.update_service_targets(
+                        body,
+                        data_dir=paths["data_dir"],
+                        services_tsv=paths.get("services_tsv"),
+                    )
+                    self._send_json(sc, pl)
+                    return
+                if self.command in ("GET", "HEAD"):
+                    self._send_json(
+                        200,
+                        monitoring_api.read_service_targets(
+                            data_dir=paths["data_dir"],
+                            services_tsv=paths.get("services_tsv"),
+                        ),
+                    )
+                    return
+                self._send_json_with_headers(
+                    405, {"error": "method_not_allowed"}, (("Allow", "GET, HEAD, POST"),)
+                )
+                return
+
             if sub == "control":
                 if self.command != "POST":
                     self._send_json_with_headers(
@@ -1449,6 +1475,7 @@ def make_handler(docroot, state_dir=None, runtime_dir=None, app_dir=None):
                         data_dir=paths["data_dir"],
                         runtime_dir=paths["runtime_dir"],
                         env_path=paths["env_path"],
+                        services_tsv=paths.get("services_tsv"),
                     ),
                 )
                 return

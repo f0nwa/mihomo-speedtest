@@ -119,6 +119,28 @@ class ServiceHistoryTracker:
         for label, url in targets:
             tmap.setdefault(url, {"label": label, "routes": {}})
 
+    def sync_group_targets(
+        self,
+        group_name: str,
+        targets: Sequence[Tuple[str, str]],
+        *,
+        mode: str = "normal",
+    ) -> None:
+        """Синхронизирует состав адресов группы (удаляет убранные, добавляет новые)."""
+        self.register_group(group_name, targets, mode=mode)
+        grp = self._groups[group_name]
+        allowed = {url for _, url in targets}
+        tmap = grp["targets"]
+        for existing_url in list(tmap.keys()):
+            if existing_url not in allowed:
+                del tmap[existing_url]
+        for label, url in targets:
+            if url in tmap:
+                tmap[url]["label"] = label
+
+    def remove_group(self, group_name: str) -> None:
+        self._groups.pop(group_name, None)
+
     def record_sample(
         self,
         group_name: str,
@@ -216,6 +238,208 @@ def save_services_snapshot(data_dir: str, groups_snapshot: Sequence[Dict[str, ob
 
 
 _BUILTIN_NON_PROXY = {"DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE"}
+MAX_TARGETS_PER_GROUP = 12
+MAX_TOTAL_CUSTOM_TARGETS = 80
+
+
+def normalize_service_url(raw: str) -> Tuple[str, str]:
+    """Нормализует ввод URL/домена -> (label, url). Бросает ValueError при невалидном вводе."""
+    text = str(raw or "").strip()
+    if not text or len(text) > 256 or any(ch.isspace() for ch in text):
+        raise ValueError("Укажите корректный домен или URL (без пробелов, до 256 символов)")
+    if "://" not in text:
+        text = "https://" + text
+    parsed = urllib.parse.urlsplit(text)
+    if parsed.scheme not in ("http", "https"):
+        raise ValueError("Поддерживаются только схемы http и https")
+    host = (parsed.hostname or "").strip().lower()
+    if not host or "." not in host:
+        raise ValueError("Некорректное имя хоста")
+    norm_url = urllib.parse.urlunsplit((
+        parsed.scheme,
+        parsed.netloc,
+        parsed.path or "",
+        parsed.query or "",
+        "",
+    ))
+    return host, norm_url
+
+
+def _service_targets_path(data_dir: str) -> str:
+    return os.path.join(data_dir, "service_targets.json")
+
+
+def load_service_target_overrides(data_dir: str) -> Dict[str, Dict[str, Any]]:
+    """Читает пользовательские правки адресов и режимов из service_targets.json."""
+    path = _service_targets_path(data_dir)
+    if not os.path.isfile(path):
+        return {}
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            raw = json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    groups = raw.get("groups") if isinstance(raw, dict) else None
+    if not isinstance(groups, dict):
+        return {}
+    out: Dict[str, Dict[str, Any]] = {}
+    for gname, item in groups.items():
+        if not isinstance(gname, str) or not gname.strip() or not isinstance(item, dict):
+            continue
+        mode = str(item.get("mode") or "normal").lower()
+        if mode not in SERVICE_MODE_INTERVALS and mode != "inherit":
+            mode = "normal"
+        added: List[Dict[str, str]] = []
+        for t in (item.get("added") or []):
+            if isinstance(t, dict) and isinstance(t.get("url"), str) and t["url"]:
+                added.append({
+                    "label": str(t.get("label") or t["url"]),
+                    "url": t["url"],
+                })
+        disabled = [str(u) for u in (item.get("disabled") or []) if isinstance(u, str) and u]
+        out[gname.strip()] = {
+            "mode": mode,
+            "added": added,
+            "disabled": disabled,
+        }
+    return out
+
+
+def save_service_target_overrides(data_dir: str, groups: Dict[str, Dict[str, Any]]) -> str:
+    """Атомарно сохраняет пользовательские правки service_targets.json."""
+    os.makedirs(data_dir, exist_ok=True)
+    target = _service_targets_path(data_dir)
+    fd, tmp_path = tempfile.mkstemp(prefix=".mst-svctgt-", suffix=".tmp", dir=data_dir)
+    try:
+        payload = json.dumps(
+            {"version": 1, "groups": groups},
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ).encode("utf-8")
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(payload)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, target)
+    finally:
+        if os.path.exists(tmp_path):
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+    return target
+
+
+def load_effective_service_plan(
+    tsv_path: Optional[str],
+    data_dir: str,
+) -> Dict[str, Dict[str, Any]]:
+    """Объединяет встроенные адреса из services.default.tsv и правки из service_targets.json.
+
+    Возвращает {group_name: {"mode": str, "targets": [(label, url), ...],
+                             "builtin_urls": [url, ...], "disabled_urls": [url, ...]}}.
+    """
+    builtins = load_service_checks(tsv_path) if tsv_path else {}
+    overrides = load_service_target_overrides(data_dir)
+    all_groups = sorted(set(builtins.keys()) | set(overrides.keys()))
+    plan: Dict[str, Dict[str, Any]] = {}
+
+    for gname in all_groups:
+        ov = overrides.get(gname) or {}
+        mode = str(ov.get("mode") or "normal")
+        disabled_set = set(ov.get("disabled") or [])
+        builtin_list = builtins.get(gname) or []
+        builtin_urls = [u for _, u in builtin_list]
+
+        targets: List[Tuple[str, str]] = []
+        seen_urls: Set[str] = set()
+        for label, url in builtin_list:
+            if url in disabled_set or url in seen_urls:
+                continue
+            seen_urls.add(url)
+            targets.append((label, url))
+
+        for item in (ov.get("added") or []):
+            url = item["url"]
+            if url in disabled_set or url in seen_urls:
+                continue
+            if len(targets) >= MAX_TARGETS_PER_GROUP:
+                break
+            seen_urls.add(url)
+            targets.append((item.get("label") or url, url))
+
+        plan[gname] = {
+            "mode": mode,
+            "targets": targets,
+            "builtin_urls": builtin_urls,
+            "disabled_urls": sorted(disabled_set),
+        }
+    return plan
+
+
+def mutate_service_targets(
+    data_dir: str,
+    *,
+    tsv_path: Optional[str],
+    action: str,
+    group_name: str,
+    raw_url: str = "",
+    label: str = "",
+    mode: str = "",
+) -> Dict[str, Dict[str, Any]]:
+    """Применяет одно пользовательское изменение к service_targets.json."""
+    gname = str(group_name or "").strip()
+    if not gname or len(gname) > 80:
+        raise ValueError("Укажите корректное имя группы")
+    overrides = load_service_target_overrides(data_dir)
+    builtins = load_service_checks(tsv_path) if tsv_path else {}
+    builtin_urls = {u for _, u in (builtins.get(gname) or [])}
+
+    ov = overrides.setdefault(gname, {"mode": "normal", "added": [], "disabled": []})
+
+    if action == "add":
+        host_label, norm_url = normalize_service_url(raw_url)
+        final_label = str(label or "").strip() or host_label
+        # Если адрес был среди отключённых встроенных - просто включаем обратно
+        if norm_url in ov["disabled"]:
+            ov["disabled"] = [u for u in ov["disabled"] if u != norm_url]
+        if norm_url not in builtin_urls:
+            existing_urls = {t["url"] for t in ov["added"]}
+            if norm_url not in existing_urls:
+                total_custom = sum(len(g.get("added") or []) for g in overrides.values())
+                if total_custom >= MAX_TOTAL_CUSTOM_TARGETS:
+                    raise ValueError(f"Достигнут лимит пользовательских адресов ({MAX_TOTAL_CUSTOM_TARGETS})")
+                effective_cnt = len([u for u in builtin_urls if u not in ov["disabled"]]) + len(ov["added"])
+                if effective_cnt >= MAX_TARGETS_PER_GROUP:
+                    raise ValueError(f"В одной группе не более {MAX_TARGETS_PER_GROUP} адресов")
+                ov["added"].append({"label": final_label, "url": norm_url})
+    elif action == "remove":
+        target_url = str(raw_url or "").strip()
+        if not target_url:
+            raise ValueError("Не указан адрес для удаления")
+        ov["added"] = [t for t in ov["added"] if t.get("url") != target_url]
+        if target_url in builtin_urls and target_url not in ov["disabled"]:
+            ov["disabled"].append(target_url)
+    elif action == "restore_builtin":
+        target_url = str(raw_url or "").strip()
+        if target_url:
+            ov["disabled"] = [u for u in ov["disabled"] if u != target_url]
+        else:
+            ov["disabled"] = []
+    elif action == "set_mode":
+        m = str(mode or "").strip().lower()
+        if m not in SERVICE_MODE_INTERVALS:
+            raise ValueError(f"Неизвестный режим интервала: {mode!r}")
+        ov["mode"] = m
+    else:
+        raise ValueError(f"Неизвестное действие: {action!r}")
+
+    # Удаляем пустую запись, если она полностью совпадает с дефолтом
+    if ov["mode"] == "normal" and not ov["added"] and not ov["disabled"]:
+        overrides.pop(gname, None)
+
+    save_service_target_overrides(data_dir, overrides)
+    return load_effective_service_plan(tsv_path, data_dir)
 
 
 def load_service_checks(tsv_path: str) -> Dict[str, List[Tuple[str, str]]]:
