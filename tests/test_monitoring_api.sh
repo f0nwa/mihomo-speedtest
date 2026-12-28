@@ -231,6 +231,90 @@ class MonitoringApiHttpTests(unittest.TestCase):
         self.assertEqual(errors, [])
         self.assertEqual(self.mihomo_hits, 0)
 
+    def test_radar_api_crud_csrf_and_summary(self):
+        # Без авторизации -> 401
+        st, _ = self._req("GET", "/api/v1/monitoring/radar", auth=False)
+        self.assertEqual(st, 401)
+        # POST без CSRF -> 403
+        st, _ = self._req("POST", "/api/v1/monitoring/radar/config", csrf=False, body={"enabled": True})
+        self.assertEqual(st, 403)
+
+        # Начальное состояние: выключен, 0 находок
+        st, r0 = self._req("GET", "/api/v1/monitoring/radar")
+        self.assertEqual(st, 200)
+        self.assertFalse(r0["enabled"])
+        self.assertEqual(r0["new_count"], 0)
+        self.assertEqual(r0["findings"], [])
+
+        # Кладём 3 находки в RAM-файл radar_findings.json
+        findings_path = os.path.join(self.mon_rt, "radar_findings.json")
+        with open(findings_path, "w", encoding="utf-8") as fh:
+            json.dump({
+                "version": 1,
+                "updated_ts": 1766962000,
+                "enabled": True,
+                "stream_active": True,
+                "queue_size": 0,
+                "new_count": 2,
+                "findings": [
+                    {"base_domain": "cursor.com", "sample_host": "api2.cursor.com", "verdict": "group_ok", "delay_ms": 68, "last_seen_ts": 1766962000},
+                    {"base_domain": "civitai.com", "sample_host": "civitai.com", "verdict": "node_ok", "best_node": "DE-01", "delay_ms": 64, "last_seen_ts": 1766961900},
+                    {"base_domain": "dead.org", "sample_host": "dead.org", "verdict": "unresolved", "last_seen_ts": 1766961800},
+                ],
+            }, fh)
+
+        # Включаем радар и меняем порог
+        st, cfg_res = self._req(
+            "POST",
+            "/api/v1/monitoring/radar/config",
+            csrf=True,
+            body={"enabled": True, "min_failures": 4, "window_s": 240},
+        )
+        self.assertEqual(st, 200)
+        self.assertTrue(cfg_res["ok"])
+        self.assertTrue(cfg_res["radar"]["enabled"])
+        self.assertEqual(cfg_res["radar"]["min_failures"], 4)
+        self.assertEqual(cfg_res["radar"]["window_s"], 240)
+        self.assertEqual(cfg_res["radar"]["new_count"], 2)
+
+        # Сводка /summary содержит radar_new_count и radar_new_domains
+        st, summ = self._req("GET", "/api/v1/monitoring/summary")
+        self.assertEqual(st, 200)
+        self.assertTrue(summ["radar_enabled"])
+        self.assertEqual(summ["radar_new_count"], 2)
+        self.assertEqual(summ["radar_new_domains"], ["cursor.com", "civitai.com"])
+
+        # Перепроверка создаёт radar_recheck.json в runtime_dir
+        st, rc = self._req("POST", "/api/v1/monitoring/radar/recheck", csrf=True, body={"sample_host": "api2.cursor.com"})
+        self.assertEqual(st, 200)
+        self.assertEqual(rc["queued"]["base_domain"], "cursor.com")
+        self.assertTrue(os.path.isfile(os.path.join(self.mon_rt, "radar_recheck.json")))
+
+        # Игнорирование civitai.com
+        st, ig = self._req("POST", "/api/v1/monitoring/radar/dismiss", csrf=True, body={"action": "ignore", "domain": "civitai.com"})
+        self.assertEqual(st, 200)
+        self.assertIn("civitai.com", ig["radar"]["ignored"])
+        self.assertEqual(ig["radar"]["new_count"], 1)
+
+        # Возврат из игнора
+        st, unig = self._req("POST", "/api/v1/monitoring/radar/dismiss", csrf=True, body={"action": "unignore", "domain": "civitai.com"})
+        self.assertEqual(st, 200)
+        self.assertNotIn("civitai.com", unig["radar"]["ignored"])
+
+        # Очистка unresolved (dead.org уходит, cursor.com остаётся)
+        st, cl = self._req("POST", "/api/v1/monitoring/radar/dismiss", csrf=True, body={"action": "clear"})
+        self.assertEqual(st, 200)
+        self.assertEqual([f["base_domain"] for f in cl["radar"]["findings"]], ["cursor.com"])
+
+        # Валидация плохих запросов
+        st, _ = self._req("POST", "/api/v1/monitoring/radar/config", csrf=True, body={"min_failures": 99})
+        self.assertEqual(st, 400)
+        st, _ = self._req("POST", "/api/v1/monitoring/radar/dismiss", csrf=True, body={"action": "bad"})
+        self.assertEqual(st, 400)
+        st, _ = self._req("POST", "/api/v1/monitoring/radar/recheck", csrf=True, body={"domain": "127.0.0.1"})
+        self.assertEqual(st, 400)
+        self.assertEqual(self.mihomo_hits, 0)
+
 
 suite = unittest.defaultTestLoader.loadTestsFromTestCase(MonitoringApiHttpTests)
 result = unittest.TextTestRunner(verbosity=2).run(suite)

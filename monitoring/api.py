@@ -1036,6 +1036,17 @@ def read_summary(
         config_yaml=config_yaml,
     )["groups"]
     suggs_count = sum(len(g.get("suggestions") or []) for g in suggs)
+    radar_state = read_radar(
+        data_dir=data_dir,
+        runtime_dir=runtime_dir,
+        services_tsv=services_tsv,
+        config_yaml=config_yaml,
+    )
+    radar_new_domains = [
+        str(f.get("base_domain") or "")
+        for f in radar_state.get("findings", [])
+        if isinstance(f, dict) and f.get("verdict") in ("group_ok", "node_ok") and f.get("base_domain")
+    ][:5]
     return {
         "api_version": API_VERSION,
         "status": read_worker_status(
@@ -1056,6 +1067,9 @@ def read_summary(
             runtime_dir=runtime_dir,
         )["groups"],
         "service_suggestions_count": suggs_count,
+        "radar_enabled": bool(radar_state.get("enabled", False)),
+        "radar_new_count": int(radar_state.get("new_count", 0)),
+        "radar_new_domains": radar_new_domains,
         "settings": read_monitoring_settings(env_path=env_path),
         "subscriptions": read_subscriptions(data_dir=data_dir)["subscriptions"],
         "switches": read_switches(data_dir=data_dir)["intents"],
@@ -1297,3 +1311,267 @@ def cancel_host_check() -> Tuple[int, Dict[str, Any]]:
     sc, pl = get_global_host_check_manager().cancel()
     pl["api_version"] = API_VERSION
     return sc, pl
+
+
+def read_radar(
+    *,
+    data_dir: str,
+    runtime_dir: str,
+    services_tsv: Optional[str] = None,
+    config_yaml: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Возвращает состояние, настройки и находки радара (0 обращений к Mihomo)."""
+    from monitoring.radar import (
+        _matches_domain_set,
+        load_radar_findings,
+        load_radar_prefs,
+    )
+    from monitoring.services import load_effective_service_plan
+
+    prefs = load_radar_prefs(data_dir)
+    snap = load_radar_findings(runtime_dir)
+    ign_set = set(prefs.get("ignored") or [])
+
+    findings: List[Dict[str, Any]] = []
+    for item in snap.get("findings") or []:
+        if not isinstance(item, dict):
+            continue
+        dom = str(item.get("base_domain") or "")
+        if not dom or _matches_domain_set(dom, ign_set):
+            continue
+        findings.append(item)
+
+    new_count = sum(1 for f in findings if f.get("verdict") in ("group_ok", "node_ok"))
+
+    service_names: List[str] = []
+    try:
+        plan = load_effective_service_plan(services_tsv, data_dir, config_yaml=config_yaml)
+        service_names = sorted(plan.keys(), key=lambda s: s.lower())
+    except Exception:
+        service_names = []
+
+    return {
+        "api_version": API_VERSION,
+        "enabled": bool(prefs.get("enabled", False)),
+        "min_failures": int(prefs.get("min_failures", 3)),
+        "window_s": int(prefs.get("window_s", 180)),
+        "ignored": list(prefs.get("ignored") or []),
+        "stream_active": bool(snap.get("stream_active", False)) if prefs.get("enabled") else False,
+        "queue_size": int(snap.get("queue_size", 0)) if prefs.get("enabled") else 0,
+        "updated_ts": int(snap.get("updated_ts", 0)),
+        "new_count": new_count,
+        "findings": findings,
+        "services": service_names,
+    }
+
+
+def update_radar_config(
+    body: Dict[str, Any],
+    *,
+    data_dir: str,
+    runtime_dir: str,
+    services_tsv: Optional[str] = None,
+    config_yaml: Optional[str] = None,
+) -> Tuple[int, Dict[str, Any]]:
+    """Сохраняет включение/выключение и порог срабатывания радара в radar_prefs.json."""
+    from monitoring.radar import (
+        load_radar_findings,
+        load_radar_prefs,
+        save_radar_findings,
+        save_radar_prefs,
+    )
+
+    if not isinstance(body, dict):
+        return 400, {"api_version": API_VERSION, "ok": False, "error": "invalid_request"}
+
+    cur = load_radar_prefs(data_dir)
+    if "enabled" in body:
+        if not isinstance(body["enabled"], bool):
+            return 400, {"api_version": API_VERSION, "ok": False, "error": "invalid_enabled"}
+        cur["enabled"] = body["enabled"]
+    if "min_failures" in body:
+        try:
+            mf = int(body["min_failures"])
+        except (TypeError, ValueError):
+            return 400, {"api_version": API_VERSION, "ok": False, "error": "invalid_min_failures"}
+        if mf < 2 or mf > 20:
+            return 400, {"api_version": API_VERSION, "ok": False, "error": "invalid_min_failures"}
+        cur["min_failures"] = mf
+    if "window_s" in body:
+        try:
+            ws = int(body["window_s"])
+        except (TypeError, ValueError):
+            return 400, {"api_version": API_VERSION, "ok": False, "error": "invalid_window_s"}
+        if ws < 30 or ws > 1800:
+            return 400, {"api_version": API_VERSION, "ok": False, "error": "invalid_window_s"}
+        cur["window_s"] = ws
+
+    try:
+        saved = save_radar_prefs(data_dir, cur)
+    except OSError as exc:
+        return 500, {"api_version": API_VERSION, "ok": False, "error": str(exc)}
+
+    # Синхронизируем флаг enabled в RAM-снимке, чтобы UI видел изменение мгновенно
+    snap = load_radar_findings(runtime_dir)
+    snap["enabled"] = bool(saved["enabled"])
+    if not saved["enabled"]:
+        snap["stream_active"] = False
+    try:
+        save_radar_findings(runtime_dir, snap)
+    except OSError:
+        pass
+
+    return 200, {
+        "api_version": API_VERSION,
+        "ok": True,
+        "radar": read_radar(
+            data_dir=data_dir,
+            runtime_dir=runtime_dir,
+            services_tsv=services_tsv,
+            config_yaml=config_yaml,
+        ),
+    }
+
+
+def dismiss_radar_finding(
+    body: Dict[str, Any],
+    *,
+    data_dir: str,
+    runtime_dir: str,
+    services_tsv: Optional[str] = None,
+    config_yaml: Optional[str] = None,
+) -> Tuple[int, Dict[str, Any]]:
+    """Скрывает находку, добавляет/удаляет домен в ignored или очищает разобранные."""
+    from monitoring.radar import (
+        MAX_IGNORED_DOMAINS,
+        extract_base_domain,
+        load_radar_findings,
+        load_radar_prefs,
+        normalize_domain,
+        save_radar_findings,
+        save_radar_prefs,
+    )
+
+    if not isinstance(body, dict):
+        return 400, {"api_version": API_VERSION, "ok": False, "error": "invalid_request"}
+
+    action = str(body.get("action") or "dismiss").strip().lower()
+    if action not in ("dismiss", "ignore", "unignore", "clear"):
+        return 400, {"api_version": API_VERSION, "ok": False, "error": "invalid_action"}
+
+    prefs = load_radar_prefs(data_dir)
+    snap = load_radar_findings(runtime_dir)
+    findings = [f for f in (snap.get("findings") or []) if isinstance(f, dict)]
+
+    if action == "clear":
+        raw_doms = body.get("domains")
+        drop_set = set()
+        if isinstance(raw_doms, list):
+            for d in raw_doms:
+                nd = normalize_domain(d)
+                if nd:
+                    drop_set.add(extract_base_domain(nd) or nd)
+        findings = [
+            f for f in findings
+            if f.get("verdict") != "unresolved" and str(f.get("base_domain") or "") not in drop_set
+        ]
+        snap["findings"] = findings
+        snap["new_count"] = sum(1 for f in findings if f.get("verdict") in ("group_ok", "node_ok"))
+        try:
+            save_radar_findings(runtime_dir, snap)
+        except OSError as exc:
+            return 500, {"api_version": API_VERSION, "ok": False, "error": str(exc)}
+    else:
+        raw_dom = body.get("domain")
+        norm = normalize_domain(raw_dom)
+        if not norm:
+            return 400, {"api_version": API_VERSION, "ok": False, "error": "invalid_domain"}
+        base = extract_base_domain(norm) or norm
+
+        if action in ("dismiss", "ignore"):
+            findings = [f for f in findings if str(f.get("base_domain") or "") != base]
+            snap["findings"] = findings
+            snap["new_count"] = sum(1 for f in findings if f.get("verdict") in ("group_ok", "node_ok"))
+            try:
+                save_radar_findings(runtime_dir, snap)
+            except OSError as exc:
+                return 500, {"api_version": API_VERSION, "ok": False, "error": str(exc)}
+
+        if action == "ignore":
+            ign = list(prefs.get("ignored") or [])
+            if base not in ign:
+                if len(ign) >= MAX_IGNORED_DOMAINS:
+                    return 400, {"api_version": API_VERSION, "ok": False, "error": "ignored_limit_reached"}
+                ign.append(base)
+                prefs["ignored"] = ign
+                try:
+                    save_radar_prefs(data_dir, prefs)
+                except OSError as exc:
+                    return 500, {"api_version": API_VERSION, "ok": False, "error": str(exc)}
+        elif action == "unignore":
+            ign = [d for d in (prefs.get("ignored") or []) if d != base and d != norm]
+            prefs["ignored"] = ign
+            try:
+                save_radar_prefs(data_dir, prefs)
+            except OSError as exc:
+                return 500, {"api_version": API_VERSION, "ok": False, "error": str(exc)}
+
+    return 200, {
+        "api_version": API_VERSION,
+        "ok": True,
+        "action": action,
+        "radar": read_radar(
+            data_dir=data_dir,
+            runtime_dir=runtime_dir,
+            services_tsv=services_tsv,
+            config_yaml=config_yaml,
+        ),
+    }
+
+
+def recheck_radar_domain(
+    body: Dict[str, Any],
+    *,
+    runtime_dir: str,
+) -> Tuple[int, Dict[str, Any]]:
+    """Ставит домен в срочную перепроверку воркера через runtime_dir/radar_recheck.json."""
+    from monitoring.radar import (
+        MAX_VERIFY_QUEUE,
+        RADAR_RECHECK_FILENAME,
+        _atomic_write_json_file,
+        extract_base_domain,
+        normalize_domain,
+    )
+
+    if not isinstance(body, dict):
+        return 400, {"api_version": API_VERSION, "ok": False, "error": "invalid_request"}
+
+    raw_host = body.get("sample_host") or body.get("domain")
+    sample = normalize_domain(raw_host)
+    if not sample:
+        return 400, {"api_version": API_VERSION, "ok": False, "error": "invalid_domain"}
+    base = extract_base_domain(sample) or sample
+
+    path = os.path.join(runtime_dir, RADAR_RECHECK_FILENAME)
+    existing = _read_json_file(path)
+    items: List[Dict[str, str]] = []
+    if isinstance(existing, dict) and isinstance(existing.get("domains"), list):
+        for it in existing["domains"]:
+            if isinstance(it, dict) and isinstance(it.get("base_domain"), str) and it["base_domain"] != base:
+                items.append({
+                    "base_domain": it["base_domain"],
+                    "sample_host": str(it.get("sample_host") or it["base_domain"]),
+                })
+    items.insert(0, {"base_domain": base, "sample_host": sample})
+    items = items[:MAX_VERIFY_QUEUE]
+
+    try:
+        _atomic_write_json_file(path, {"ts": int(time.time()), "domains": items}, fsync=False)
+    except OSError as exc:
+        return 500, {"api_version": API_VERSION, "ok": False, "error": str(exc)}
+
+    return 200, {
+        "api_version": API_VERSION,
+        "ok": True,
+        "queued": {"base_domain": base, "sample_host": sample},
+    }
