@@ -45,6 +45,43 @@ class RetentionAndAggregationTests(unittest.TestCase):
         inc = IncidentStore(os.path.join(base, "incidents"), tmp_dir=tmp_dir)
         return raw, rollup, inc
 
+    def test_hour_windows_merge_with_older_history_without_full_day_in_memory(self):
+        import tracemalloc
+        raw, rollup, inc = self._make_stores("windows")
+        rollup.upsert_buckets("5m", aggregate_points_to_buckets([
+            RawPoint(1, BASE_DAY, 25, True),
+            RawPoint(1, BASE_DAY + 3600, 999, True),
+        ], STEP_5M))
+        for h in range(1, 24):
+            raw.append_many(RawPoint(sid, BASE_DAY + h * 3600 + t, 40, True)
+                            for sid in range(1, 51) for t in range(0, 3600, 300))
+            self.assertTrue(raw.flush().ok)
+        tracemalloc.start()
+        try:
+            for _ in range(2):
+                run_retention_cycle(raw, rollup, inc, now_s=BASE_DAY + SEC_PER_DAY,
+                                    policy=RetentionPolicy.profile_full())
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        day = rollup.read_buckets("1d", BASE_DAY, BASE_DAY, series_id=1)[0]
+        self.assertEqual((day.ok_count, day.sum_ms), (277, 11065))
+        self.assertLess(peak, 8 * 1024 * 1024)
+
+    def test_truncated_partition_keeps_expired_source_blocks(self):
+        raw, rollup, inc = self._make_stores("truncated")
+        raw.append(RawPoint(1, BASE_DAY, 50, True))
+        self.assertTrue(raw.flush().ok)
+        run_retention_cycle(raw, rollup, inc, now_s=BASE_DAY, policy=RetentionPolicy())
+        path = rollup._partition_path("5m", BASE_DAY)
+        with open(path, "r+b") as fh:
+            fh.truncate(os.path.getsize(path) - 1)
+        import zlib
+        with self.assertRaises((ValueError, zlib.error)):
+            run_retention_cycle(raw, rollup, inc, now_s=BASE_DAY + 2 * SEC_PER_DAY,
+                                policy=RetentionPolicy())
+        self.assertEqual(len(raw.blocks), 1)
+
     def test_day_boundary_split_and_no_double_count_on_repeat(self):
         raw, rollup, inc = self._make_stores("boundary")
         # 2 точки за 23:55 и 23:59 первого дня, 2 точки за 00:00 и 00:04 второго дня
