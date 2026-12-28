@@ -11,7 +11,7 @@ import { app, card, clearApp, el, fetchJson, logoutBtn, mainNav, nextView, sessi
 import { renderStats, stopProgressPolling } from './app-stats.js';
 import { renderSettings, renderSettingsAccess, renderSettingsMonitoring, renderSettingsNotifications } from './app-settings.js';
 import { refreshUpdatesBadge, renderUpdates, stopUpdateJobPolling, updatesBadgeVisible } from './app-updates.js';
-import { renderLog, stopLogPolling } from './app-log.js';
+import { renderLog, renderMonitoringLog, stopLogPolling } from './app-log.js';
 import { configDirty, leaveConfig, renderConfig } from './app-config.js';
 import { renderXkeen, stopXkeenPolling, xkeenDirty } from './app-xkeen.js';
 import { filesDirty, renderFiles, stopFiles } from './app-files.js';
@@ -39,7 +39,8 @@ export var NAV_LAYOUT = [
     { path: '/xkeen', label: 'XKeen' }
   ] },
   { id: 'log', title: 'Журнал', pages: [
-    { path: '/log', label: 'Журнал' }
+    { path: '/log', label: 'Замеры', title: 'Журнал замеров' },
+    { path: '/log/monitoring', label: 'Мониторинг', title: 'Журнал мониторинга' }
   ] },
   { id: 'system', title: 'Система', pages: [
     { path: '/settings', label: 'Быстрый пул' },
@@ -206,6 +207,7 @@ function render(path) {
   else if (path === '/settings/notifications') { renderSettingsNotifications(); }
   else if (path === '/settings/access') { renderSettingsAccess(); }
   else if (path === '/log') { renderLog(); }
+  else if (path === '/log/monitoring') { renderMonitoringLog(); }
   else if (path === '/config') { renderConfig(); }
   else if (path === '/xkeen') { renderXkeen(); }
   else if (path === '/files') { renderFiles(); }
