@@ -1903,6 +1903,20 @@ export function renderMonitoring() {
             provider_name: n.provider_name, last_ok: n.last_ok, quality: n.quality };
         })
       };
+      // Безопасный снимок всех вкладок мониторинга в памяти вкладки (без
+      // секретов уведомлений и без журналов; сбрасывается при выходе/401).
+      cache.monFull = {
+        time: lastRead,
+        status: statusData,
+        nodes: nodesData,
+        services: servicesData,
+        service_targets: serviceTargetsData,
+        settings: settingsData,
+        subscriptions: subscriptionsData,
+        service_suggestions_count: suggestionsCount,
+        switches: switchesData,
+        incidents: incidentsData
+      };
       showRefresh(false);
       loadNotifSummaryOnce();
       syncView(false);
@@ -1917,8 +1931,22 @@ export function renderMonitoring() {
     });
   }
 
+  var fullSnap = readings.monFull;
   var snapshot = readings.overview;
-  if (snapshot && viewState.tab === 'overview') {
+  if (fullSnap) {
+    overviewOnly = false;
+    loaded = true;
+    lastRead = fullSnap.time;
+    statusData = fullSnap.status;
+    nodesData = fullSnap.nodes;
+    servicesData = fullSnap.services;
+    serviceTargetsData = fullSnap.service_targets;
+    settingsData = fullSnap.settings;
+    subscriptionsData = fullSnap.subscriptions;
+    suggestionsCount = fullSnap.service_suggestions_count;
+    switchesData = fullSnap.switches;
+    incidentsData = fullSnap.incidents;
+  } else if (snapshot && viewState.tab === 'overview') {
     overviewOnly = loaded = true;
     lastRead = snapshot.time;
     statusData = snapshot.status;

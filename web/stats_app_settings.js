@@ -2,7 +2,7 @@
 // Фильтр нод (какие ноды не проверять и не брать в группы) правится в
 // конструкторе конфига, блок «Исключения нод».
 
-import { app, card, clearApp, el, fetchJson, setLoading, showError, showFormMessage, showNotYetMoved, viewGuard } from './app-core.js';
+import { app, card, clearApp, el, fetchJson, readings, setLoading, showError, showFormMessage, showNotYetMoved, showRefresh, viewGuard } from './app-core.js';
 import { describeState } from './app-monitoring.js';
 
 // ----- раздел "Настройки" (/api/settings) -----
@@ -699,23 +699,18 @@ export function renderSettingsAccess() {
 // Страница «Система -> Мониторинг» (/settings/monitoring): управление
 // фоновой службой мониторинга и выбор профиля нагрузки воркера.
 export function renderSettingsMonitoring() {
-  setLoading();
   var alive = viewGuard();
   var busyControl = false;
   var busyProfile = false;
+  var hasCached = !!(readings.status && readings.monSettings);
+  if (!hasCached) { setLoading(); }
 
-  function loadAndRender(savedMsg) {
-    Promise.all([
-      fetchJson('/api/v1/monitoring/status')['catch'](function () { return null; }),
-      fetchJson('/api/v1/monitoring/settings')
-    ]).then(function (pair) {
-      if (!alive()) { return; }
-      clearApp();
-      var st = pair[0];
-      var cfg = pair[1] || {};
+  function draw(st, cfg, savedMsg) {
+    clearApp();
+    cfg = cfg || {};
 
-      // 1. Состояние службы и управление
-      var info = describeState(st);
+    // 1. Состояние службы и управление
+    var info = describeState(st);
       var svcCard = card();
       var head = el('div', 'mon-head-row');
       var left = el('div', 'mon-head-left');
@@ -815,12 +810,41 @@ export function renderSettingsMonitoring() {
       ));
       profCard.appendChild(msg);
       app.appendChild(profCard);
+  }
+
+  var prevSig = '';
+  function loadAndRender(savedMsg, background) {
+    if (background) { showRefresh(true); }
+    Promise.all([
+      fetchJson('/api/v1/monitoring/status')['catch'](function () { return null; }),
+      fetchJson('/api/v1/monitoring/settings')
+    ]).then(function (pair) {
+      if (!alive()) { return; }
+      showRefresh(false);
+      var st = pair[0];
+      var cfg = pair[1] || {};
+      readings.status = st;
+      readings.statusTime = Date.now();
+      readings.monSettings = cfg;
+      var nextSig = JSON.stringify([st, cfg]);
+      if (!background || savedMsg || nextSig !== prevSig) {
+        prevSig = nextSig;
+        draw(st, cfg, savedMsg);
+      }
     })['catch'](function (err) {
-      if (alive()) { showError('Не удалось загрузить настройки мониторинга: ', err); }
+      if (!alive()) { return; }
+      showRefresh(false);
+      if (!background) { showError('Не удалось загрузить настройки мониторинга: ', err); }
     });
   }
 
-  loadAndRender();
+  if (hasCached) {
+    prevSig = JSON.stringify([readings.status, readings.monSettings]);
+    draw(readings.status, readings.monSettings);
+    loadAndRender(null, true);
+  } else {
+    loadAndRender(null, false);
+  }
 }
 
 // Страница «Система -> Уведомления» (/settings/notifications): открытая
