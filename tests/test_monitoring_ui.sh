@@ -20,6 +20,7 @@ grep -q '/api/v1/monitoring/service-targets' "$JS" || fail "нет редакт�
 grep -q '/api/v1/monitoring/service-suggestions' "$JS" || fail "нет предложений /api/v1/monitoring/service-suggestions"
 grep -q '/api/v1/monitoring/find-alternatives' "$JS" || fail "нет подбора замены /api/v1/monitoring/find-alternatives"
 grep -q '/api/v1/monitoring/settings' "$JS" || fail "нет настроек /api/v1/monitoring/settings"
+grep -q '/api/v1/monitoring/node-prefs' "$JS" || fail "нет управления нодами /api/v1/monitoring/node-prefs"
 grep -q '/api/v1/monitoring/status' "$JS" || fail "нет чтения /api/v1/monitoring/status"
 grep -q "el('div', 'kpi-value'" "$JS" || fail "KPI должны использовать класс kpi-value"
 ! grep -q "el('div', 'kpi-val'" "$JS" || fail "устаревший класс kpi-val"

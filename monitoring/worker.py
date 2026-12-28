@@ -33,6 +33,7 @@ from monitoring.passive_parser import (
     PassiveCollector,
     detect_generation_change,
 )
+from monitoring.quality import NodeMetrics, compute_node_rating, detect_degradation
 from monitoring.retention import (
     IncidentStore,
     RetentionPolicy,
@@ -220,6 +221,7 @@ class MonitoringWorker:
         self.collector = PassiveCollector()
 
         self._series_by_key: Dict[str, Dict[str, object]] = {}
+        self._node_window: Dict[str, Deque[Tuple[int, bool, int]]] = {}
         self._next_series_id: int = 1
         self._provider_ids: Dict[str, List[str]] = {}
         self._provider_gen: Dict[str, int] = {}
@@ -509,6 +511,8 @@ class MonitoringWorker:
                     entry["last_ok"] = ev.ok
                     entry["last_delay_ms"] = ev.delay_ms
                     entry["quality"] = ev.quality
+                if ev.quality == "verified":
+                    self._update_node_quality(f"{ev.provider_name}\x00{ev.node_name}", entry, ts_s, ev.ok, ev.delay_ms)
                 if self.config.enable_incidents and ev.quality == "verified":
                     self.incident_engine.observe(
                         object_id=f"node:{ev.provider_name}:{ev.node_name}",
@@ -589,6 +593,58 @@ class MonitoringWorker:
 
         self._write_heartbeat()
         return self.status()
+
+    def _update_node_quality(
+        self,
+        key: str,
+        entry: Dict[str, object],
+        ts_s: int,
+        ok: bool,
+        delay_ms: int,
+    ) -> None:
+        win = self._node_window.get(key)
+        if win is None:
+            win = deque(maxlen=60)
+            self._node_window[key] = win
+        win.append((ts_s, ok, int(delay_ms or 0)))
+        n = len(win)
+        ok_cnt = sum(1 for _, is_ok, _ in win if is_ok)
+        uptime_pct = round((ok_cnt / float(n)) * 100.0, 2)
+        err_pct = round(((n - ok_cnt) / float(n)) * 100.0, 2)
+        ok_delays = sorted(d for _, is_ok, d in win if is_ok and d > 0)
+        med = float(ok_delays[len(ok_delays) // 2]) if ok_delays else None
+        p95 = float(ok_delays[min(len(ok_delays) - 1, int(len(ok_delays) * 0.95))]) if ok_delays else None
+        res = compute_node_rating(
+            NodeMetrics(
+                sample_count=n,
+                uptime_pct=uptime_pct,
+                coverage_pct=100.0,
+                median_ms=med,
+                p95_ms=p95,
+                error_rate_pct=err_pct,
+            ),
+            min_samples=10,
+        )
+        entry["rating_score"] = res.score
+        entry["rating_status"] = res.status
+        entry["uptime_pct"] = uptime_pct
+        degraded = False
+        if n >= 12:
+            half = n // 2
+            base_slice = list(win)[:half]
+            cur_slice = list(win)[half:]
+            b_ok = [d for _, o, d in base_slice if o and d > 0]
+            c_ok = [d for _, o, d in cur_slice if o and d > 0]
+            b_med = float(sorted(b_ok)[len(b_ok) // 2]) if b_ok else None
+            c_med = float(sorted(c_ok)[len(c_ok) // 2]) if c_ok else None
+            b_up = (sum(1 for _, o, _ in base_slice if o) / float(len(base_slice))) * 100.0
+            c_up = (sum(1 for _, o, _ in cur_slice if o) / float(len(cur_slice))) * 100.0
+            deg = detect_degradation(
+                NodeMetrics(sample_count=len(base_slice), uptime_pct=b_up, coverage_pct=100.0, median_ms=b_med),
+                NodeMetrics(sample_count=len(cur_slice), uptime_pct=c_up, coverage_pct=100.0, median_ms=c_med),
+            )
+            degraded = deg.degraded
+        entry["degraded"] = degraded
 
     def _persist_incidents_if_changed(self) -> None:
         dicts = [inc.to_dict() for inc in self.incident_engine.list_incidents()]

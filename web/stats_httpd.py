@@ -1433,6 +1433,22 @@ def make_handler(docroot, state_dir=None, runtime_dir=None, app_dir=None):
                 self._send_json(sc, pl)
                 return
 
+            if sub == "node-prefs":
+                if self.command == "POST":
+                    body = self._read_json()
+                    if body is None:
+                        return
+                    sc, pl = monitoring_api.update_node_prefs(body, data_dir=paths["data_dir"])
+                    self._send_json(sc, pl)
+                    return
+                if self.command in ("GET", "HEAD"):
+                    self._send_json(200, monitoring_api.read_node_prefs(data_dir=paths["data_dir"]))
+                    return
+                self._send_json_with_headers(
+                    405, {"error": "method_not_allowed"}, (("Allow", "GET, HEAD, POST"),)
+                )
+                return
+
             if sub == "settings":
                 if self.command == "POST":
                     body = self._read_json()

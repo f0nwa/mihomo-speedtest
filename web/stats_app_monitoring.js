@@ -90,10 +90,16 @@ export function filterMonitoringNodes(nodes, opts) {
   var prov = (opts && opts.provider) || '';
   return (nodes || []).filter(function (n) {
     if (prov && n.provider_name !== prov) { return false; }
-    var grp = nodeStatusGroup(n);
-    if (st !== 'all' && grp !== st) { return false; }
+    if (st === 'fav') {
+      if (!n.favorite) { return false; }
+    } else if (st === 'excluded') {
+      if (!n.excluded) { return false; }
+    } else if (st !== 'all') {
+      var grp = nodeStatusGroup(n);
+      if (grp !== st) { return false; }
+    }
     if (q) {
-      var hay = (String(n.node_name || '') + ' ' + String(n.provider_name || '') + ' ' + String(n.node_type || '')).toLowerCase();
+      var hay = (String(n.node_name || '') + ' ' + String(n.provider_name || '') + ' ' + String(n.node_type || '') + ' ' + String((n.tags || []).join(' '))).toLowerCase();
       if (hay.indexOf(q) < 0) { return false; }
     }
     return true;
@@ -109,6 +115,10 @@ export function sortMonitoringNodes(nodes, sortKey, sortDir) {
       cmp = String(a.node_name || '').localeCompare(String(b.node_name || ''));
     } else if (sortKey === 'provider') {
       cmp = String(a.provider_name || '').localeCompare(String(b.provider_name || ''));
+    } else if (sortKey === 'rating') {
+      var ra = (typeof a.rating_score === 'number') ? a.rating_score : -1;
+      var rb = (typeof b.rating_score === 'number') ? b.rating_score : -1;
+      cmp = rb - ra;
     } else if (sortKey === 'delay') {
       var da = (typeof a.last_delay_ms === 'number' && a.last_delay_ms > 0) ? a.last_delay_ms : 999999;
       var db = (typeof b.last_delay_ms === 'number' && b.last_delay_ms > 0) ? b.last_delay_ms : 999999;
@@ -657,7 +667,7 @@ export function renderMonitoring() {
 
     var statusBtns = el('div', 'mon-status-btns');
     var statusBtnMap = {};
-    [['all', 'Все'], ['ok', 'Доступны'], ['fail', 'Сбой'], ['unknown', 'Нет данных']].forEach(function (item) {
+    [['all', 'Все'], ['ok', 'Доступны'], ['fail', 'Сбой'], ['unknown', 'Нет данных'], ['fav', '★ Избранные']].forEach(function (item) {
       var b = el('button', 'small', item[1]);
       b.type = 'button';
       b.addEventListener('click', function () {
@@ -677,8 +687,8 @@ export function renderMonitoring() {
     var thead = el('thead');
     var trH = el('tr');
     var sortBtns = [];
-    [['name', 'Нода'], ['provider', 'Подписка'], ['status', 'Статус'], ['delay', 'Задержка, мс']].forEach(function (col, idx) {
-      var th = el('th', idx === 3 ? 'col-num' : null);
+    [['name', 'Нода'], ['provider', 'Подписка'], ['status', 'Статус'], ['rating', 'Рейтинг'], ['delay', 'Задержка, мс']].forEach(function (col, idx) {
+      var th = el('th', idx >= 3 ? 'col-num' : null);
       var btn = el('button', 'sort-btn', col[1]);
       btn.type = 'button';
       btn.addEventListener('click', function () {
@@ -695,7 +705,7 @@ export function renderMonitoring() {
       th.appendChild(btn);
       trH.appendChild(th);
     });
-    trH.appendChild(el('th', null, 'История'));
+    trH.appendChild(el('th', null, 'Действия'));
     thead.appendChild(trH);
     tbl.appendChild(thead);
 
@@ -773,14 +783,37 @@ export function renderMonitoring() {
       if (!filtered.length) {
         var emptyRow = el('tr');
         var td = el('td', 'hint', nodesData.length ? 'По текущим фильтрам нод не найдено.' : 'Нод пока нет в реестре мониторинга.');
-        td.colSpan = 5;
+        td.colSpan = 6;
         emptyRow.appendChild(td);
         frag.appendChild(emptyRow);
       } else {
         filtered.forEach(function (n) {
           var tr = el('tr');
           var tdName = el('td', 'node-cell');
-          tdName.appendChild(el('div', 'node-name', n.node_name));
+          var nHead = el('div', 'mon-node-head');
+          var starBtn = el('button', 'mon-star-btn' + (n.favorite ? ' on' : ''), n.favorite ? '★' : '☆');
+          starBtn.type = 'button';
+          starBtn.title = n.favorite ? 'Убрать из избранного' : 'В избранное';
+          starBtn.addEventListener('click', function () {
+            var nextFav = !n.favorite;
+            n.favorite = nextFav;
+            updateNodesTable();
+            fetchJson('/api/v1/monitoring/node-prefs', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ record_id: n.record_id || (n.provider_name + ':' + n.node_name), favorite: nextFav })
+            })['catch'](function (err) {
+              n.favorite = !nextFav;
+              updateNodesTable();
+              showError('Не удалось обновить избранное: ' + (err && err.message ? err.message : err));
+            });
+          });
+          nHead.appendChild(starBtn);
+          nHead.appendChild(el('div', 'node-name', n.node_name));
+          if (n.excluded) {
+            nHead.appendChild(el('span', 'mon-pill mon-pill-muted', 'Исключена'));
+          }
+          tdName.appendChild(nHead);
           if (n.node_type) { tdName.appendChild(el('small', 'node-provider', n.node_type)); }
           tr.appendChild(tdName);
           tr.appendChild(el('td', null, n.provider_name || '-'));
@@ -790,8 +823,23 @@ export function renderMonitoring() {
           var tdSt = el('td');
           tdSt.appendChild(el('span', 'mon-pill ' + stCls, stLbl));
           tr.appendChild(tdSt);
+
+          var tdRate = el('td', 'col-num');
+          if (typeof n.rating_score === 'number') {
+            var rVal = Math.round(n.rating_score);
+            var rCls = rVal >= 80 ? 'mon-pill-ok' : (rVal >= 50 ? 'mon-pill-warn' : 'mon-pill-err');
+            var rPill = el('span', 'mon-pill ' + rCls, String(rVal) + (n.degraded ? ' ↓' : ''));
+            rPill.title = (typeof n.uptime_pct === 'number' ? ('Доступность: ' + n.uptime_pct + '%') : '') +
+              (n.degraded ? ' · обнаружена деградация' : '');
+            tdRate.appendChild(rPill);
+          } else {
+            tdRate.appendChild(el('span', 'hint', 'мало данных'));
+          }
+          tr.appendChild(tdRate);
+
           tr.appendChild(el('td', 'col-num', (typeof n.last_delay_ms === 'number' && n.last_delay_ms > 0) ? String(n.last_delay_ms) : '-'));
           var tdAct = el('td');
+          var actWrap = el('div', 'mon-row-actions');
           var isSel = viewState.selectedNodeId === n.series_id;
           var gBtn = el('button', 'small' + (isSel ? ' mon-btn-active' : ''), isSel ? 'Открыт' : 'График');
           gBtn.type = 'button';
@@ -800,7 +848,26 @@ export function renderMonitoring() {
             updateChart(false);
             updateNodesTable();
           });
-          tdAct.appendChild(gBtn);
+          actWrap.appendChild(gBtn);
+
+          var exBtn = el('button', 'small', n.excluded ? 'Вернуть' : 'Исключить');
+          exBtn.type = 'button';
+          exBtn.addEventListener('click', function () {
+            var nextEx = !n.excluded;
+            n.excluded = nextEx;
+            updateNodesTable();
+            fetchJson('/api/v1/monitoring/node-prefs', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ record_id: n.record_id || (n.provider_name + ':' + n.node_name), excluded: nextEx })
+            })['catch'](function (err) {
+              n.excluded = !nextEx;
+              updateNodesTable();
+              showError('Не удалось обновить исключение: ' + (err && err.message ? err.message : err));
+            });
+          });
+          actWrap.appendChild(exBtn);
+          tdAct.appendChild(actWrap);
           tr.appendChild(tdAct);
           frag.appendChild(tr);
         });

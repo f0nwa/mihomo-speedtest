@@ -248,29 +248,101 @@ def read_worker_status(
 
 def read_nodes(*, data_dir: str) -> Dict[str, Any]:
     """Возвращает список наблюдаемых нод из локального реестра без обхода Mihomo."""
+    from monitoring.node_prefs import NodePrefsStore
+
     reg = _read_json_file(os.path.join(data_dir, "series_registry.json"))
+    prefs_map = NodePrefsStore(data_dir).load_all() if os.path.isdir(data_dir) else {}
+    now_s = int(time.time())
     items: List[Dict[str, Any]] = []
     if isinstance(reg, dict) and isinstance(reg.get("series"), dict):
         for entry in reg["series"].values():
             if not isinstance(entry, dict):
                 continue
+            prov = str(entry.get("provider_name", ""))
+            nname = str(entry.get("node_name", ""))
+            rec_id = f"{prov}:{nname}"
+            pref = prefs_map.get(rec_id)
             items.append({
                 "series_id": entry.get("series_id"),
-                "provider_name": entry.get("provider_name", ""),
+                "record_id": rec_id,
+                "provider_name": prov,
                 "provider_kind": entry.get("provider_kind", ""),
-                "node_name": entry.get("node_name", ""),
+                "node_name": nname,
                 "node_type": entry.get("node_type", ""),
                 "generation": entry.get("generation", 1),
                 "last_seen_ts": entry.get("last_seen_ts"),
                 "last_ok": entry.get("last_ok"),
                 "last_delay_ms": entry.get("last_delay_ms"),
                 "quality": entry.get("quality", "unknown"),
+                "rating_score": entry.get("rating_score"),
+                "rating_status": entry.get("rating_status", "insufficient_data"),
+                "uptime_pct": entry.get("uptime_pct"),
+                "degraded": bool(entry.get("degraded", False)),
+                "favorite": bool(pref.favorite) if pref else False,
+                "excluded": bool(pref.is_excluded_at(now_s)) if pref else False,
+                "priority": int(pref.priority) if pref else 0,
+                "tags": list(pref.tags) if pref else [],
+                "note": str(pref.note) if pref else "",
             })
     items.sort(key=lambda x: (str(x.get("provider_name", "")), str(x.get("node_name", ""))))
     return {
         "api_version": API_VERSION,
         "count": len(items),
         "nodes": items,
+    }
+
+
+def read_node_prefs(*, data_dir: str) -> Dict[str, Any]:
+    """Читает все пользовательские метаданные нод из node_prefs.json."""
+    from monitoring.node_prefs import NodePrefsStore
+
+    prefs = NodePrefsStore(data_dir).load_all() if os.path.isdir(data_dir) else {}
+    return {
+        "api_version": API_VERSION,
+        "count": len(prefs),
+        "prefs": {k: v.to_dict() for k, v in sorted(prefs.items())},
+    }
+
+
+def update_node_prefs(body: Dict[str, Any], *, data_dir: str) -> Tuple[int, Dict[str, Any]]:
+    """Обновляет пользовательские метаданные ноды (избранное, исключение, заметка, метки, приоритет)."""
+    from monitoring.node_prefs import NodePreference, NodePrefsStore
+
+    rec_id = str(body.get("record_id") or "").strip()
+    if not rec_id or len(rec_id) > 200:
+        return 400, {"api_version": API_VERSION, "ok": False, "error": "Не указан record_id ноды"}
+
+    store = NodePrefsStore(data_dir)
+    existing = store.load_all().get(rec_id) or NodePreference(record_id=rec_id)
+
+    if "favorite" in body:
+        existing.favorite = bool(body["favorite"])
+    if "excluded" in body:
+        existing.excluded = bool(body["excluded"])
+        if not existing.excluded:
+            existing.exclude_until_s = None
+    if "exclude_until_s" in body:
+        u = body["exclude_until_s"]
+        existing.exclude_until_s = None if u is None else int(u)
+    if "priority" in body:
+        try:
+            existing.priority = max(-100, min(100, int(body["priority"])))
+        except (TypeError, ValueError):
+            return 400, {"api_version": API_VERSION, "ok": False, "error": "Некорректный приоритет"}
+    if "note" in body:
+        existing.note = str(body["note"] or "").strip()[:300]
+    if "tags" in body and isinstance(body["tags"], list):
+        existing.tags = sorted({str(t).strip()[:32] for t in body["tags"] if str(t).strip()})[:12]
+
+    try:
+        store.upsert(existing)
+    except OSError as exc:
+        return 503, {"api_version": API_VERSION, "ok": False, "error": str(exc)}
+
+    return 200, {
+        "api_version": API_VERSION,
+        "ok": True,
+        "pref": existing.to_dict(),
     }
 
 

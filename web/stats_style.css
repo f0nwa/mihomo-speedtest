@@ -1089,6 +1089,11 @@ button.small.mon-btn-active{background:var(--accent);color:var(--accent-ink,#0b1
 .mon-quota-fill{height:100%;background:var(--accent,#2dd4bf);border-radius:999px}
 .mon-quota-fill.warn{background:#fbbf24}
 .mon-quota-fill.err{background:#f87171}
+.mon-node-head{display:flex;align-items:center;gap:6px}
+.mon-star-btn{background:none;border:0;padding:0 2px;cursor:pointer;font-size:15px;line-height:1;color:var(--muted)}
+.mon-star-btn.on{color:#fbbf24}
+.mon-star-btn:hover{color:#fbbf24}
+.mon-row-actions{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
 @media (max-width:660px){
   .mon-actions button,.mon-periods button,.mon-status-btns button{min-height:44px}
   .mon-search,.mon-select{flex:1 1 100%}
