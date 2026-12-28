@@ -30,6 +30,7 @@ grep -q 'data-badge="updates"' "$ROOT/web/stats_app_updates.js" || fail "stats_a
 # 4. Стили шапки OMB: .nav-shell, кнопки #mainNav, GitHub, .btn-ghost и underline #subNav.
 grep -q '\.nav-shell{' "$CSS" || fail "нет стилей .nav-shell"
 grep -q '\.topbar{' "$CSS" || fail "нет стилей .topbar"
+grep -q 'class="brand-logo"' "$HTML" || fail "в шапке должен быть логотип .brand-logo вместо квадрата"
 grep -q 'class="github-top-btn" href="https://github.com/f0nwa/mihomo-speedtest"' "$HTML" || fail "нет ссылки на GitHub в шапке"
 grep -q '\.github-top-btn{' "$CSS" || fail "нет стилей .github-top-btn"
 grep -q '\.btn-ghost{' "$CSS" || fail "нет стилей .btn-ghost"

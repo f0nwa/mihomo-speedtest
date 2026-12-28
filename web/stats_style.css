@@ -39,9 +39,9 @@ dialog::backdrop{overflow:hidden;overscroll-behavior:contain}
 .nav-shell{position:sticky;top:0;z-index:20}
 .topbar{background:var(--card);border-bottom:1px solid var(--line)}
 .topbar-inner{max-width:1560px;margin:0 auto;padding:0 max(16px,2.5%);min-height:52px;display:flex;flex-wrap:wrap;align-items:center;gap:8px 20px}
-.brand{display:inline-flex;align-items:center;gap:10px;text-decoration:none;color:var(--text);flex:none}
+.brand{display:inline-flex;align-items:center;gap:9px;text-decoration:none;color:var(--text);flex:none}
 .brand:hover{color:var(--text)}
-.brand-led{width:9px;height:9px;flex:0 0 auto;background:var(--accent);border-radius:2px}
+.brand-logo{width:24px;height:24px;border-radius:5px;flex:none;display:block}
 .brand-name{font-size:14px;font-weight:700;letter-spacing:.02em;text-transform:uppercase}
 h1{font-size:16px;margin:0;letter-spacing:.02em;font-weight:700;text-transform:uppercase}
 .meta{color:var(--muted);font-size:12px;margin:2px 0 0}

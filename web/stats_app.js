@@ -81,6 +81,9 @@ export function findNavPage(path) {
 
 var subNav = document.getElementById('subNav');
 var subNavWrap = document.getElementById('subNavWrap');
+var brandLogo = document.getElementById('brandLogo');
+var faviconLink = document.querySelector('link[rel="icon"]');
+if (brandLogo && faviconLink) { brandLogo.src = faviconLink.href; }
 
 function setSubNavHidden(hide) {
   if (subNav) { subNav.hidden = hide; }
