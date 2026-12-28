@@ -2,10 +2,11 @@
 // графиками истории, пауза/запуск/остановка и журнал воркера.
 // Ручная диагностика доступна в соседней подвкладке «Диагностика» (/monitoring/diag).
 
-import { app, card, clearApp, el, fetchJson, fetchReading, readings, showRefresh, warnRefresh, showError, viewGuard } from './app-core.js';
+import { app, card, clearApp, el, fetchJson, fetchReading, readings, showRefresh, warnRefresh, viewGuard } from './app-core.js';
 
 var POLL_MS = 15000;
 var pollTimer = null;
+var hcPollTimer = null;
 var visibilityListener = null;
 
 var initialState = {
@@ -36,6 +37,10 @@ export function stopMonitoringPolling() {
   if (pollTimer) {
     clearTimeout(pollTimer);
     pollTimer = null;
+  }
+  if (hcPollTimer) {
+    clearTimeout(hcPollTimer);
+    hcPollTimer = null;
   }
 }
 
@@ -78,6 +83,14 @@ export function describeState(st) {
       detail: 'Сбор приостановлен пользователем' + (st.pause_reason ? ' (' + st.pause_reason + ')' : '') + '.'
     };
   }
+  if (st.memory_guard_active) {
+    return {
+      code: 'memory',
+      label: 'Лимит памяти',
+      cls: 'mon-pill-warn',
+      detail: 'Опрос пропущен из-за нехватки памяти. Восстановление автоматическое.'
+    };
+  }
   if (st.state === 'error' || st.api_available === false) {
     return {
       code: 'error',
@@ -99,7 +112,7 @@ export function describeState(st) {
       code: 'stale',
       label: 'Данные устарели',
       cls: 'mon-pill-warn',
-      detail: 'Последний успешный снимок был слишком давно; проверьте состояние Mihomo.'
+      detail: 'Давно нет успешного снимка. Проверьте журнал мониторинга.'
     };
   }
   return {
@@ -230,6 +243,24 @@ function fmtAge(sec) {
   return Math.floor(m / 60) + ' ч ' + (m % 60) + ' мин назад';
 }
 
+export function snapshotAge(st, cachedMs) {
+  if (st.last_success_ts == null) { return '-'; }
+  var age = typeof st.data_age_s === 'number'
+    ? st.data_age_s + Math.max(0, cachedMs || 0) / 1000
+    : Date.now() / 1000 - st.last_success_ts;
+  return fmtAge(age);
+}
+
+export function memoryCard(st) {
+  var used = st.rss_kib == null ? '-' : Math.round(st.rss_kib / 1024);
+  var limit = st.max_rss_kib ? Math.round(st.max_rss_kib / 1024) : '-';
+  var warning = st.running && !st.paused && st.memory_guard_active;
+  var value = st.rss_kib == null ? '-' : used + ' / ' + limit + ' МиБ';
+  var detail = warning && st.memory_consecutive_skips
+    ? 'Пропущено опросов подряд: ' + st.memory_consecutive_skips : 'занято / лимит';
+  return ['Память воркера', value, detail, warning ? 'kpi-warn' : ''];
+}
+
 export function filterIncidents(items, opts) {
   var st = (opts && opts.incStatus) || 'all';
   var sev = (opts && opts.incSeverity) || 'all';
@@ -310,10 +341,28 @@ export function renderMonitoring() {
 
   var root = el('div', 'mon-root');
   var headSlot = el('div', 'mon-head-slot');
+  var noticeSlot = el('div', 'mon-notice-slot');
   var bodySlot = el('div', 'mon-body-slot');
   root.appendChild(headSlot);
+  root.appendChild(noticeSlot);
   root.appendChild(bodySlot);
   app.appendChild(root);
+
+  function clearNotice() {
+    replaceChildren(noticeSlot, null);
+  }
+
+  function showNotice(text) {
+    var box = el('div', 'msg-err mon-notice');
+    box.setAttribute('role', 'alert');
+    box.appendChild(el('span', 'mon-notice-text', text));
+    var closeBtn = el('button', 'xk-x', '✕');
+    closeBtn.type = 'button';
+    closeBtn.setAttribute('aria-label', 'Скрыть сообщение');
+    closeBtn.addEventListener('click', clearNotice);
+    box.appendChild(closeBtn);
+    replaceChildren(noticeSlot, box);
+  }
 
   function postControl(action) {
     if (busyAction) { return; }
@@ -330,7 +379,7 @@ export function renderMonitoring() {
     })['catch'](function (err) {
       busyAction = false;
       if (alive()) {
-        showError('Не удалось выполнить действие мониторинга: ' + (err && err.message ? err.message : err));
+        showNotice('Не удалось выполнить действие мониторинга: ' + (err && err.message ? err.message : err));
         updateHeader();
       }
     });
@@ -445,7 +494,7 @@ export function renderMonitoring() {
     })['catch'](function (err) {
       altLoadingByGroup[groupName] = false;
       if (alive()) {
-        showError('Подбор замены для «' + groupName + '»: ' + (err && err.message ? err.message : err));
+        showNotice('Подбор замены для «' + groupName + '»: ' + (err && err.message ? err.message : err));
         syncView(false);
       }
     });
@@ -458,7 +507,7 @@ export function renderMonitoring() {
       var welcome = card();
       welcome.appendChild(el('h3', null, 'Первый запуск пассивного мониторинга'));
       welcome.appendChild(el('p', null, 'Служба мониторинга по умолчанию выключена и не создаёт нагрузки на роутер. После включения она будет читать только штатные проверки Mihomo (без дополнительных запросов к подпискам) и сохранять историю на USB пакетами.'));
-      welcome.appendChild(el('p', 'hint', 'Прежняя ручная проверка сервисов и доменов доступна в подвкладке «Диагностика» (/monitoring/diag).'));
+      welcome.appendChild(el('p', 'hint', 'Разовая проверка домена и подбор лучшей ноды доступны во вкладке «Инструменты» даже при выключенном мониторинге.'));
       box.appendChild(welcome);
       return box;
     }
@@ -476,8 +525,10 @@ export function renderMonitoring() {
       ['Нод в наблюдении', String(nodesData.length), 'из реестра', ''],
       ['Доступны', String(okCnt), 'последний снимок', okCnt > 0 ? 'kpi-ok' : ''],
       ['Сбой / Нет данных', failCnt + ' / ' + unkCnt, 'требуют внимания', failCnt > 0 ? 'kpi-warn' : ''],
-      ['Свежесть', fmtAge(st.heartbeat_age_s), st.last_success_ts ? fmtTs(st.last_success_ts) : 'нет снимка', ''],
-      ['Память воркера', st.rss_kib ? (Math.round(st.rss_kib / 1024) + ' МиБ') : '-', st.max_rss_kib ? ('лимит ' + Math.round(st.max_rss_kib / 1024) + ' МиБ') : '', '']
+      ['Последний снимок', snapshotAge(st, Date.now() - lastRead),
+        st.last_success_ts == null ? 'нет снимка' : fmtTs(st.last_success_ts),
+        st.stale && st.last_success_ts != null ? 'kpi-warn' : ''],
+      memoryCard(st)
     ].forEach(function (item) {
       var k = el('div', 'kpi' + (item[3] ? ' ' + item[3] : ''));
       k.appendChild(el('div', 'kpi-label', item[0]));
@@ -760,7 +811,7 @@ export function renderMonitoring() {
             })['catch'](function (err) {
               n.favorite = !nextFav;
               updateNodesTable();
-              showError('Не удалось обновить избранное: ' + (err && err.message ? err.message : err));
+              showNotice('Не удалось обновить избранное: ' + (err && err.message ? err.message : err));
             });
           });
           nHead.appendChild(starBtn);
@@ -818,7 +869,7 @@ export function renderMonitoring() {
             })['catch'](function (err) {
               n.excluded = !nextEx;
               updateNodesTable();
-              showError('Не удалось обновить исключение: ' + (err && err.message ? err.message : err));
+              showNotice('Не удалось обновить исключение: ' + (err && err.message ? err.message : err));
             });
           });
           actWrap.appendChild(exBtn);
@@ -844,21 +895,49 @@ export function renderMonitoring() {
 
   function openSwitchDialog(groupName, currentNow, candidates, canVerifyPrev, preselectNode) {
     var dlg = el('dialog', 'xk-dialog mon-switch-dialog');
-    dlg.appendChild(el('h3', null, 'Переключение группы «' + groupName + '»'));
-    dlg.appendChild(el('p', 'hint', 'Меняется только собственный Selector группы. config.yaml и общие группы не изменяются.'));
-    dlg.appendChild(el('p', null, 'Текущий выбор: ' + (currentNow || '-')));
+    var titleId = 'mon-switch-title';
+    dlg.setAttribute('aria-labelledby', titleId);
 
-    var selNode = el('select', 'mon-select');
+    var head = el('div', 'xk-head');
+    var titleEl = el('h3', 'mon-switch-title', 'Переключение группы «' + groupName + '»');
+    titleEl.id = titleId;
+    head.appendChild(titleEl);
+    head.appendChild(el('span', 'xk-grow'));
+    var closeX = el('button', 'xk-x', '✕');
+    closeX.type = 'button';
+    closeX.setAttribute('aria-label', 'Закрыть');
+    closeX.addEventListener('click', function () { dlg.close(); });
+    head.appendChild(closeX);
+    dlg.appendChild(head);
+
+    var body = el('div', 'mon-switch-body');
+    body.appendChild(el('p', 'hint', 'Меняется только собственный Selector группы. config.yaml и общие группы не изменяются.'));
+    var curBox = el('div', 'mon-switch-current');
+    curBox.appendChild(document.createTextNode('Текущий выбор: '));
+    curBox.appendChild(el('strong', null, currentNow || '-'));
+    body.appendChild(curBox);
+
+    var nodeField = el('div', 'mon-switch-field');
+    var nodeLbl = el('label', null, 'Новая нода');
+    nodeLbl.htmlFor = 'mon-switch-node';
+    var selNode = el('select');
+    selNode.id = 'mon-switch-node';
+    selNode.autofocus = true;
     (candidates || []).forEach(function (c) {
       var o = el('option', null, c);
       o.value = c;
       selNode.appendChild(o);
     });
     if (preselectNode) { selNode.value = preselectNode; }
-    dlg.appendChild(el('label', null, 'Новая нода'));
-    dlg.appendChild(selNode);
+    nodeField.appendChild(nodeLbl);
+    nodeField.appendChild(selNode);
+    body.appendChild(nodeField);
 
-    var selDur = el('select', 'mon-select');
+    var durField = el('div', 'mon-switch-field');
+    var durLbl = el('label', null, 'Срок переключения');
+    durLbl.htmlFor = 'mon-switch-dur';
+    var selDur = el('select');
+    selDur.id = 'mon-switch-dur';
     var durs = [['30m', 'На 30 минут'], ['1h', 'На 1 час'], ['3h', 'На 3 часа']];
     if (canVerifyPrev) { durs.push(['until_recovery', 'До восстановления прежнего маршрута']); }
     durs.push(['manual', 'До ручного возврата']);
@@ -867,17 +946,24 @@ export function renderMonitoring() {
       o.value = d[0];
       selDur.appendChild(o);
     });
-    dlg.appendChild(el('label', null, 'Срок переключения'));
-    dlg.appendChild(selDur);
+    durField.appendChild(durLbl);
+    durField.appendChild(selDur);
+    body.appendChild(durField);
+    var dlgErr = el('p', 'msg-err', '');
+    dlgErr.hidden = true;
+    dlgErr.setAttribute('role', 'alert');
+    body.appendChild(dlgErr);
+    dlg.appendChild(body);
 
-    var btns = el('div', 'mon-actions');
+    var foot = el('div', 'xk-foot mon-switch-foot');
     var cancelBtn = el('button', 'theme-btn', 'Отмена');
     cancelBtn.type = 'button';
-    cancelBtn.addEventListener('click', function () { dlg.close(); dlg.remove(); });
+    cancelBtn.addEventListener('click', function () { dlg.close(); });
     var okBtn = el('button', 'submit', 'Подтвердить переключение');
     okBtn.type = 'button';
     okBtn.addEventListener('click', function () {
       okBtn.disabled = true;
+      dlgErr.hidden = true;
       fetchJson('/api/v1/monitoring/switch', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -890,16 +976,17 @@ export function renderMonitoring() {
         })
       }).then(function () {
         dlg.close();
-        dlg.remove();
         if (alive()) { loadAll(); }
       })['catch'](function (err) {
         okBtn.disabled = false;
-        showError('Не удалось переключить селектор: ' + (err && err.message ? err.message : err));
+        dlgErr.textContent = 'Не удалось переключить селектор: ' + (err && err.message ? err.message : err);
+        dlgErr.hidden = false;
       });
     });
-    btns.appendChild(cancelBtn);
-    btns.appendChild(okBtn);
-    dlg.appendChild(btns);
+    foot.appendChild(cancelBtn);
+    foot.appendChild(okBtn);
+    dlg.appendChild(foot);
+    dlg.addEventListener('close', function () { dlg.remove(); });
     document.body.appendChild(dlg);
     if (typeof dlg.showModal === 'function') { dlg.showModal(); }
   }
@@ -920,7 +1007,7 @@ export function renderMonitoring() {
     })['catch'](function (err) {
       busyServiceEdit = false;
       if (alive()) {
-        showError('Не удалось обновить список адресов: ' + (err && err.message ? err.message : err));
+        showNotice('Не удалось обновить список адресов: ' + (err && err.message ? err.message : err));
       }
     });
   }
@@ -940,7 +1027,7 @@ export function renderMonitoring() {
     })['catch'](function (err) {
       suggestionsLoading = false;
       if (alive()) {
-        showError('Не удалось загрузить предложения адресов: ' + (err && err.message ? err.message : err));
+        showNotice('Не удалось загрузить предложения адресов: ' + (err && err.message ? err.message : err));
         syncView(false);
       }
     });
@@ -1106,12 +1193,32 @@ export function renderMonitoring() {
     addSubmit.type = 'submit';
     addBar.appendChild(addSubmit);
 
+    var addErr = el('p', 'msg-err mon-svc-add-err', '');
+    addErr.hidden = true;
+    addErr.setAttribute('role', 'alert');
+    addBar.appendChild(addErr);
+
+    function clearAddErr() {
+      grpInput.classList.remove('input-err');
+      urlInput.classList.remove('input-err');
+      addErr.hidden = true;
+    }
+    grpInput.addEventListener('input', clearAddErr);
+    urlInput.addEventListener('input', clearAddErr);
+
     addBar.addEventListener('submit', function (ev) {
       ev.preventDefault();
       var g = grpInput.value.trim();
       var u = urlInput.value.trim();
+      clearAddErr();
       if (!g || !u) {
-        showError('Укажите имя группы и домен/URL для проверки.');
+        if (!g) { grpInput.classList.add('input-err'); }
+        if (!u) { urlInput.classList.add('input-err'); }
+        addErr.textContent = !g && !u
+          ? 'Укажите имя группы и домен/URL для добавления.'
+          : (!g ? 'Укажите имя группы.' : 'Укажите домен или URL для добавления в группу «' + g + '».');
+        addErr.hidden = false;
+        (!g ? grpInput : urlInput).focus();
         return;
       }
       svcOpenState[g] = true;
@@ -1126,7 +1233,7 @@ export function renderMonitoring() {
       var swBox = el('div', 'mon-prob-list');
       activeSwitches.forEach(function (sw) {
         var row = el('div', 'mon-prob-row');
-        row.appendChild(el('span', null, 'Временный маршрут ' + sw.group + ': ' + sw.previous_now + ' -> ' + sw.target_node +
+        row.appendChild(el('div', 'mon-prob-meta', 'Временный маршрут ' + sw.group + ': ' + sw.previous_now + ' -> ' + sw.target_node +
           (sw.state === 'conflict' ? (' (конфликт: ' + (sw.conflict_reason || '') + ')') : '')));
         var revBtn = el('button', 'small', 'Вернуть ' + sw.previous_now);
         revBtn.type = 'button';
@@ -1136,7 +1243,7 @@ export function renderMonitoring() {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ intent_id: sw.intent_id, force: sw.state === 'conflict' })
           }).then(function () { if (alive()) { loadAll(); } })
-            ['catch'](function (err) { showError('Не удалось вернуть маршрут: ' + (err && err.message ? err.message : err)); });
+            ['catch'](function (err) { showNotice('Не удалось вернуть маршрут: ' + (err && err.message ? err.message : err)); });
         });
         row.appendChild(revBtn);
         swBox.appendChild(row);
@@ -1145,7 +1252,7 @@ export function renderMonitoring() {
     }
 
     if (!visibleGroups.length) {
-      c.appendChild(el('p', 'hint', 'Данных активных проверок сервисов пока нет. Включите мониторинг или откройте «Ручную диагностику» (/diag).'));
+      c.appendChild(el('p', 'hint', 'Данных активных проверок сервисов пока нет. Включите мониторинг или воспользуйтесь «Проверкой хоста» во вкладке «Инструменты».'));
       return c;
     }
 
@@ -1437,7 +1544,7 @@ export function renderMonitoring() {
       }
 
       if (sub.last_error) {
-        box.appendChild(el('div', 'mon-pill mon-pill-warn', 'Ошибка API: ' + sub.last_error));
+        box.appendChild(el('div', 'mon-sub-err', 'Ошибка API: ' + sub.last_error));
       }
 
       var q = sub.quota || { status: 'no_data' };
@@ -1545,7 +1652,7 @@ export function renderMonitoring() {
       filtered.forEach(function (it) {
         var active = it.resolved_at_s === null || it.resolved_at_s === undefined;
         var row = el('div', 'mon-prob-row');
-        var info = el('div');
+        var info = el('div', 'mon-prob-meta');
         var headLine = el('div', 'mon-title-row');
         headLine.appendChild(el('span', 'mon-pill ' + (active ? 'mon-pill-err' : 'mon-pill-ok'), active ? 'Активен' : 'Восстановлен'));
         headLine.appendChild(el('span', 'mon-pill ' + (it.severity === 'crit' ? 'mon-pill-err' : 'mon-pill-warn'), it.severity === 'crit' ? 'Критично' : 'Внимание'));
@@ -1575,8 +1682,504 @@ export function renderMonitoring() {
     return state;
   }
 
+  function mountHostCheckCard() {
+    var hcCard = card();
+    hcCard.appendChild(el('h3', null, 'Проверка хоста и подбор лучшей ноды'));
+    hcCard.appendChild(el('p', 'hint', 'Проверяет доступность домена или URL через выбранную область маршрутов Mihomo и ранжирует ноды по задержке до хоста и стабильности.'));
+
+    var form = el('form', 'hc-form');
+    var rowMain = el('div', 'hc-row-main');
+
+    var hostField = el('div', 'hc-field');
+    var hostLbl = el('label', null, 'Домен или URL');
+    hostLbl.htmlFor = 'mon-hc-host';
+    var hostIn = el('input');
+    hostIn.id = 'mon-hc-host';
+    hostIn.type = 'text';
+    hostIn.placeholder = 'tmdb.org или https://api.openai.com';
+    hostField.appendChild(hostLbl);
+    hostField.appendChild(hostIn);
+    rowMain.appendChild(hostField);
+
+    var scopeField = el('div', 'hc-field');
+    var scopeLbl = el('label', null, 'Область проверки');
+    scopeLbl.htmlFor = 'mon-hc-scope';
+    var scopeSel = el('select');
+    scopeSel.id = 'mon-hc-scope';
+    [
+      ['group', 'Группа из конфига'],
+      ['fast', '⚡ Быстрый пул'],
+      ['provider', 'Подписка'],
+      ['all_alive', 'Все живые ноды'],
+      ['node', 'Конкретная нода']
+    ].forEach(function (it) {
+      var o = el('option', null, it[1]);
+      o.value = it[0];
+      scopeSel.appendChild(o);
+    });
+    scopeField.appendChild(scopeLbl);
+    scopeField.appendChild(scopeSel);
+    rowMain.appendChild(scopeField);
+
+    var targetField = el('div', 'hc-field');
+    var targetLbl = el('label', null, 'Группа');
+    targetLbl.htmlFor = 'mon-hc-target';
+    var targetSel = el('select');
+    targetSel.id = 'mon-hc-target';
+    targetField.appendChild(targetLbl);
+    targetField.appendChild(targetSel);
+    rowMain.appendChild(targetField);
+
+    var runBtn = el('button', 'submit', 'Подобрать ноду');
+    runBtn.type = 'submit';
+    rowMain.appendChild(runBtn);
+    form.appendChild(rowMain);
+
+    var rowOpts = el('div', 'hc-row-opts');
+    var optsLeft = el('div', 'hc-opts-left');
+    var directLbl = el('label', 'hc-check');
+    var directChk = el('input');
+    directChk.type = 'checkbox';
+    directChk.checked = true;
+    directLbl.appendChild(directChk);
+    directLbl.appendChild(el('span', null, 'Сравнить с DIRECT (с роутера)'));
+    optsLeft.appendChild(directLbl);
+
+    var limitWrap = el('label', 'hc-limit');
+    limitWrap.appendChild(el('span', null, 'Лимит нод:'));
+    var limitSel = el('select');
+    limitSel.setAttribute('aria-label', 'Лимит проверяемых нод');
+    ['15', '30', '50'].forEach(function (v) {
+      var o = el('option', null, v);
+      o.value = v;
+      if (v === '30') { o.selected = true; }
+      limitSel.appendChild(o);
+    });
+    limitWrap.appendChild(limitSel);
+    optsLeft.appendChild(limitWrap);
+    rowOpts.appendChild(optsLeft);
+
+    var exWrap = el('div', 'hc-examples');
+    exWrap.appendChild(el('span', null, 'Примеры:'));
+    ['tmdb.org', 'chat.deepseek.com', 'api.openai.com'].forEach(function (h) {
+      var b = el('button', 'hc-ex-btn', h);
+      b.type = 'button';
+      b.addEventListener('click', function () {
+        hostIn.value = h;
+        hostIn.classList.remove('input-err');
+        hcErr.hidden = true;
+      });
+      exWrap.appendChild(b);
+    });
+    rowOpts.appendChild(exWrap);
+    form.appendChild(rowOpts);
+
+    var hcErr = el('p', 'msg-err hc-form-err', '');
+    hcErr.hidden = true;
+    hcErr.setAttribute('role', 'alert');
+    form.appendChild(hcErr);
+    hcCard.appendChild(form);
+
+    var resSlot = el('div', 'hc-res-slot');
+    hcCard.appendChild(resSlot);
+
+    var meta = { groups: [], providers: [], nodes: [], has_fast_pool: false };
+    var lastState = null;
+    var curFilter = 'all';
+
+    function copyNodeName(name, btn) {
+      function markCopied() {
+        var orig = btn.textContent;
+        btn.textContent = 'Скопировано';
+        setTimeout(function () { if (alive()) { btn.textContent = orig; } }, 1400);
+      }
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(name).then(markCopied)['catch'](function () {});
+      }
+    }
+
+    function populateTargets(preferVal) {
+      var sc = scopeSel.value;
+      var prev = preferVal !== undefined ? preferVal : targetSel.value;
+      while (targetSel.firstChild) { targetSel.removeChild(targetSel.firstChild); }
+      var items = [];
+      if (sc === 'group') {
+        targetField.hidden = false;
+        targetLbl.textContent = 'Группа';
+        items = (meta.groups || []).map(function (g) {
+          return { value: g.name, label: g.name + ' (' + g.type + ')' };
+        });
+      } else if (sc === 'provider') {
+        targetField.hidden = false;
+        targetLbl.textContent = 'Подписка';
+        items = (meta.providers || []).map(function (p) {
+          return { value: p.name, label: p.name + ' (' + p.count + ' нод)' };
+        });
+      } else if (sc === 'node') {
+        targetField.hidden = false;
+        targetLbl.textContent = 'Нода';
+        items = (meta.nodes || []).map(function (n) {
+          return { value: n.name, label: n.name + (n.provider ? (' · ' + n.provider) : '') };
+        });
+      } else {
+        targetField.hidden = true;
+      }
+      items.forEach(function (it) {
+        var o = el('option', null, it.label);
+        o.value = it.value;
+        targetSel.appendChild(o);
+      });
+      if (prev && items.some(function (x) { return x.value === prev; })) {
+        targetSel.value = prev;
+      }
+      limitWrap.hidden = (sc === 'node');
+      runBtn.textContent = (sc === 'node') ? 'Проверить ноду' : 'Подобрать ноду';
+    }
+
+    scopeSel.addEventListener('change', function () { populateTargets(); });
+    hostIn.addEventListener('input', function () {
+      hostIn.classList.remove('input-err');
+      hcErr.hidden = true;
+    });
+
+    function hostStatusMeta(code) {
+      if (code === 'ok') { return ['Работает', 'mon-pill-ok']; }
+      if (code === 'blocked') { return ['Не пускает хост', 'mon-pill-warn']; }
+      if (code === 'dead') { return ['Нода не отвечает', 'mon-pill-err']; }
+      return ['Нет данных', 'mon-pill-muted'];
+    }
+
+    function renderHostCheckState(st) {
+      lastState = st;
+      while (resSlot.firstChild) { resSlot.removeChild(resSlot.firstChild); }
+      if (!st || (!st.running && !st.id)) {
+        resSlot.appendChild(el('p', 'hint hc-empty-hint', 'Введите домен или URL, выберите область проверки и нажмите «Подобрать ноду». Проверка не меняет маршруты автоматически и не пишет временные файлы на USB.'));
+        runBtn.disabled = false;
+        return;
+      }
+
+      runBtn.disabled = !!st.running;
+
+      if (st.running) {
+        var prog = el('div', 'hc-progress');
+        var top = el('div', 'hc-progress-top');
+        var okCnt = (st.counts && st.counts.ok) || 0;
+        var label = 'Проверяю ' + (st.host || st.url) +
+          ' · проверено ' + (st.checked || 0) + ' из ' + (st.total || 0) +
+          ' (подходят: ' + okCnt + ')' +
+          ' · прошло ' + Math.round(st.elapsed_s || 0) + ' с';
+        top.appendChild(el('span', null, label));
+        var canBtn = el('button', 'small danger', 'Остановить');
+        canBtn.type = 'button';
+        canBtn.addEventListener('click', function () {
+          canBtn.disabled = true;
+          fetchJson('/api/v1/monitoring/host-check/cancel', { method: 'POST' })
+            .then(function () { if (alive()) { pollHostCheck(); } })
+            ['catch'](function () { canBtn.disabled = false; });
+        });
+        top.appendChild(canBtn);
+        prog.appendChild(top);
+
+        var bar = el('div', 'hc-bar');
+        var pct = st.total ? Math.min(100, Math.round((st.checked || 0) * 100 / st.total)) : 0;
+        var fill = el('div', 'hc-bar-fill');
+        fill.style.width = pct + '%';
+        bar.appendChild(fill);
+        prog.appendChild(bar);
+        if (st.current_candidate) {
+          prog.appendChild(el('div', 'hint', 'Текущая проверка: ' + st.current_candidate));
+        }
+        resSlot.appendChild(prog);
+      }
+
+      if (st.error) {
+        var errP = el('p', 'msg-err', 'Ошибка проверки: ' + st.error);
+        errP.setAttribute('role', 'alert');
+        resSlot.appendChild(errP);
+      }
+
+      var results = st.results || [];
+      var counts = st.counts || { ok: 0, blocked: 0, dead: 0, unknown: 0 };
+      var canSwitchGroup = !!(st.can_switch && st.scope === 'group' && st.target);
+      var allCandNames = results.map(function (r) { return r.name; });
+
+      if (!st.running || results.length || st.direct_result) {
+        var summary = el('div', 'hc-summary');
+
+        var bestBox = el('div', 'hc-box' + (st.best ? ' best' : ''));
+        bestBox.appendChild(el('div', 'hc-box-lbl', 'Лучшая нода для ' + (st.host || st.url)));
+        if (st.best) {
+          bestBox.appendChild(el('div', 'hc-box-val', st.best.name));
+          var bParts = ['Работает'];
+          if (typeof st.best.delay_ms === 'number') { bParts.push(st.best.delay_ms + ' мс'); }
+          if (typeof st.best.rating === 'number') { bParts.push('рейтинг ' + st.best.rating); }
+          if (st.best.provider) { bParts.push(st.best.provider); }
+          bestBox.appendChild(el('div', 'hc-box-sub', bParts.join(' · ')));
+          var bAct = el('div', 'hc-box-act');
+          if (canSwitchGroup) {
+            var swBest = el('button', 'submit', 'Переключить ' + st.target);
+            swBest.type = 'button';
+            swBest.addEventListener('click', function () {
+              openSwitchDialog(st.target, st.current_now, allCandNames, true, st.best.name);
+            });
+            bAct.appendChild(swBest);
+          }
+          var cpBest = el('button', 'small', 'Копировать');
+          cpBest.type = 'button';
+          cpBest.addEventListener('click', function () { copyNodeName(st.best.name, cpBest); });
+          bAct.appendChild(cpBest);
+          bestBox.appendChild(bAct);
+        } else {
+          bestBox.appendChild(el('div', 'hc-box-val', st.running ? 'Поиск…' : 'Подходящая нода не найдена'));
+          bestBox.appendChild(el('div', 'hc-box-sub', st.running ? 'Ожидаем первый успешный ответ.' : 'Ни одна из проверенных нод не открыла хост.'));
+        }
+        summary.appendChild(bestBox);
+
+        if (st.scope === 'group' || st.scope === 'fast') {
+          var curBox = el('div', 'hc-box');
+          var grpTitle = st.scope === 'fast' ? '⚡ Быстрый пул' : ('группы «' + st.target + '»');
+          curBox.appendChild(el('div', 'hc-box-lbl', 'Текущий маршрут ' + grpTitle));
+          var chainTxt = (st.group_chain && st.group_chain.length) ? st.group_chain.join(' -> ') : (st.current_now || '-');
+          curBox.appendChild(el('div', 'hc-box-val', chainTxt));
+          var curRow = results.filter(function (r) { return r.is_current; })[0];
+          if (curRow) {
+            var cSub = el('div', 'hc-box-sub');
+            var cMeta = hostStatusMeta(curRow.status);
+            cSub.appendChild(el('span', 'mon-pill ' + cMeta[1], cMeta[0]));
+            if (typeof curRow.delay_ms === 'number') {
+              cSub.appendChild(document.createTextNode(' · ' + curRow.delay_ms + ' мс'));
+            } else if (typeof curRow.control_ms === 'number') {
+              cSub.appendChild(document.createTextNode(' · контрольный тест ' + curRow.control_ms + ' мс (нода жива)'));
+            }
+            curBox.appendChild(cSub);
+          } else {
+            curBox.appendChild(el('div', 'hc-box-sub', 'Текущий выбор: ' + (st.current_now || '-')));
+          }
+          summary.appendChild(curBox);
+        }
+
+        if (st.compare_direct) {
+          var dirBox = el('div', 'hc-box');
+          dirBox.appendChild(el('div', 'hc-box-lbl', 'Сравнение с DIRECT (с роутера)'));
+          var dr = st.direct_result;
+          if (!dr) {
+            dirBox.appendChild(el('div', 'hc-box-val', st.running ? 'Проверяется…' : '-'));
+          } else {
+            var dPill = dr.status === 'ok'
+              ? ['Доступен напрямую', 'mon-pill-ok']
+              : (dr.status === 'blocked' ? ['Отказ хоста', 'mon-pill-warn'] : ['Недоступен напрямую', 'mon-pill-err']);
+            var dVal = el('div', 'hc-box-val');
+            dVal.appendChild(el('span', 'mon-pill ' + dPill[1], dPill[0]));
+            dirBox.appendChild(dVal);
+            dirBox.appendChild(el('div', 'hc-box-sub', (dr.detail || '') + (typeof dr.delay_ms === 'number' ? (' · ' + dr.delay_ms + ' мс') : '')));
+          }
+          summary.appendChild(dirBox);
+        }
+
+        resSlot.appendChild(summary);
+      }
+
+      if (results.length) {
+        var headBar = el('div', 'hc-res-head');
+        var infoTxt = 'Проверено ' + (st.checked || results.length) + ' из ' + (st.total || results.length) +
+          ' за ' + Math.round(st.elapsed_s || 0) + ' с · работают: ' + (counts.ok || 0) +
+          ', не пускает: ' + (counts.blocked || 0) + ', сбой: ' + ((counts.dead || 0) + (counts.unknown || 0)) +
+          (st.cancelled ? ' (остановлено)' : '');
+        headBar.appendChild(el('div', 'hint', infoTxt));
+
+        var fltWrap = el('div', 'hc-filters');
+        [
+          ['all', 'Все (' + results.length + ')'],
+          ['ok', 'Работают (' + (counts.ok || 0) + ')'],
+          ['blocked', 'Не пускает (' + (counts.blocked || 0) + ')'],
+          ['dead', 'Сбой (' + ((counts.dead || 0) + (counts.unknown || 0)) + ')']
+        ].forEach(function (f) {
+          var fb = el('button', 'small' + (curFilter === f[0] ? ' mon-btn-active' : ''), f[1]);
+          fb.type = 'button';
+          fb.addEventListener('click', function () {
+            curFilter = f[0];
+            renderHostCheckState(lastState);
+          });
+          fltWrap.appendChild(fb);
+        });
+        headBar.appendChild(fltWrap);
+        resSlot.appendChild(headBar);
+
+        var shown = results.filter(function (r) {
+          if (curFilter === 'all') { return true; }
+          if (curFilter === 'dead') { return r.status === 'dead' || r.status === 'unknown'; }
+          return r.status === curFilter;
+        });
+
+        var scWrap = el('div', 'table-scroll hc-table-wrap');
+        scWrap.tabIndex = 0;
+        var tbl = el('table', 'hc-table');
+        var thead = el('thead');
+        var htr = el('tr');
+        [
+          ['Нода', ''],
+          ['Результат', ''],
+          ['Задержка', 'col-num'],
+          ['Рейтинг', 'col-num'],
+          ['Детали', ''],
+          ['Действие', 'col-num']
+        ].forEach(function (h) {
+          var th = el('th', h[1] || null, h[0]);
+          th.setAttribute('scope', 'col');
+          htr.appendChild(th);
+        });
+        thead.appendChild(htr);
+        tbl.appendChild(thead);
+
+        var tbody = el('tbody');
+        if (!shown.length) {
+          var etr = el('tr');
+          var etd = el('td', 'hint', 'По выбранному фильтру нод нет.');
+          etd.colSpan = 6;
+          etr.appendChild(etd);
+          tbody.appendChild(etr);
+        } else {
+          shown.forEach(function (r) {
+            var tr = el('tr');
+            var tdName = el('td');
+            tdName.setAttribute('data-label', 'Нода');
+            var nmMain = el('div', 'hc-node-main');
+            nmMain.appendChild(el('span', null, r.name));
+            if (r.is_best) { nmMain.appendChild(el('span', 'hc-tag-mini', 'Лучшая')); }
+            if (r.is_current) { nmMain.appendChild(el('span', 'hc-tag-mini hc-tag-cur', 'Текущая')); }
+            tdName.appendChild(nmMain);
+            var subMeta = [r.provider, r.node_type].filter(Boolean).join(' · ');
+            if (subMeta) { tdName.appendChild(el('div', 'node-provider', subMeta)); }
+            tr.appendChild(tdName);
+
+            var tdSt = el('td');
+            tdSt.setAttribute('data-label', 'Результат');
+            var sm = hostStatusMeta(r.status);
+            tdSt.appendChild(el('span', 'mon-pill ' + sm[1], sm[0]));
+            tr.appendChild(tdSt);
+
+            var tdMs = el('td', 'col-num');
+            tdMs.setAttribute('data-label', 'Задержка');
+            tdMs.textContent = typeof r.delay_ms === 'number'
+              ? (r.delay_ms + ' мс')
+              : (typeof r.control_ms === 'number' ? (r.control_ms + ' мс (ctrl)') : '-');
+            tr.appendChild(tdMs);
+
+            var tdRat = el('td', 'col-num');
+            tdRat.setAttribute('data-label', 'Рейтинг');
+            tdRat.textContent = typeof r.rating === 'number' ? String(r.rating) : '-';
+            tr.appendChild(tdRat);
+
+            var tdDet = el('td');
+            tdDet.setAttribute('data-label', 'Детали');
+            tdDet.appendChild(el('span', 'hint', r.detail || '-'));
+            tr.appendChild(tdDet);
+
+            var tdAct = el('td', 'col-num');
+            tdAct.setAttribute('data-label', 'Действие');
+            if (r.status === 'ok' && canSwitchGroup && !r.is_current) {
+              var swB = el('button', 'small', 'Переключить');
+              swB.type = 'button';
+              swB.addEventListener('click', function () {
+                openSwitchDialog(st.target, st.current_now, allCandNames, true, r.name);
+              });
+              tdAct.appendChild(swB);
+            } else {
+              var cpB = el('button', 'small', 'Копировать');
+              cpB.type = 'button';
+              cpB.addEventListener('click', function () { copyNodeName(r.name, cpB); });
+              tdAct.appendChild(cpB);
+            }
+            tr.appendChild(tdAct);
+            tbody.appendChild(tr);
+          });
+        }
+        tbl.appendChild(tbody);
+        scWrap.appendChild(tbl);
+        resSlot.appendChild(scWrap);
+      }
+    }
+
+    function pollHostCheck() {
+      if (hcPollTimer) { clearTimeout(hcPollTimer); hcPollTimer = null; }
+      fetchJson('/api/v1/monitoring/host-check').then(function (st) {
+        if (!alive()) { return; }
+        renderHostCheckState(st);
+        if (st && st.running) {
+          hcPollTimer = setTimeout(pollHostCheck, 1000);
+        }
+      })['catch'](function () {
+        if (alive()) { renderHostCheckState(lastState); }
+      });
+    }
+
+    form.addEventListener('submit', function (ev) {
+      ev.preventDefault();
+      var h = hostIn.value.trim();
+      hcErr.hidden = true;
+      hostIn.classList.remove('input-err');
+      if (!h) {
+        hostIn.classList.add('input-err');
+        hcErr.textContent = 'Укажите домен или URL для проверки.';
+        hcErr.hidden = false;
+        hostIn.focus();
+        return;
+      }
+      var sc = scopeSel.value;
+      var tgt = targetField.hidden ? '' : targetSel.value;
+      if (!targetField.hidden && !tgt) {
+        hcErr.textContent = 'Выберите цель в выбранной области проверки.';
+        hcErr.hidden = false;
+        return;
+      }
+      runBtn.disabled = true;
+      curFilter = 'all';
+      fetchJson('/api/v1/monitoring/host-check/start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          host: h,
+          scope: sc,
+          target: tgt,
+          limit: Number(limitSel.value) || 30,
+          compare_direct: !!directChk.checked
+        })
+      }).then(function (resp) {
+        if (!alive()) { return; }
+        if (resp && resp.state) { renderHostCheckState(resp.state); }
+        pollHostCheck();
+      })['catch'](function (err) {
+        runBtn.disabled = false;
+        if (alive()) {
+          hcErr.textContent = 'Не удалось запустить проверку: ' + (err && err.message ? err.message : err);
+          hcErr.hidden = false;
+        }
+      });
+    });
+
+    populateTargets();
+    renderHostCheckState(null);
+    fetchJson('/api/v1/monitoring/host-check/meta').then(function (m) {
+      if (!alive() || !m) { return; }
+      meta = m;
+      populateTargets(lastState && lastState.scope === scopeSel.value ? lastState.target : undefined);
+    })['catch'](function () {});
+    fetchJson('/api/v1/monitoring/host-check').then(function (st) {
+      if (!alive() || !st) { return; }
+      if (st.host && !hostIn.value) { hostIn.value = st.host; }
+      if (st.scope) { scopeSel.value = st.scope; populateTargets(st.target); }
+      renderHostCheckState(st);
+      if (st.running) { hcPollTimer = setTimeout(pollHostCheck, 1000); }
+    })['catch'](function () {});
+
+    return hcCard;
+  }
+
   function mountToolsTab() {
     var wrap = el('div', 'mon-tools-wrap');
+
+    // 0. Проверка хоста и подбор лучшей ноды через Mihomo
+    wrap.appendChild(mountHostCheckCard());
 
     // 1. Локальные сетевые инструменты (с роутера)
     var tCard = card();
@@ -1803,6 +2406,7 @@ export function renderMonitoring() {
       return;
     }
     if (tabChanged || mountedTab !== viewState.tab) {
+      clearNotice();
       mountedTab = viewState.tab;
       nodesView = null;
       incidentsView = null;

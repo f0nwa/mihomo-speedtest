@@ -98,7 +98,10 @@ export function showError(prefix, err) {
   clearApp();
   var p = document.createElement('p');
   p.className = 'msg-err';
-  p.textContent = prefix + (err && err.message ? err.message : String(err));
+  var detail = (arguments.length > 1 && err !== undefined && err !== null)
+    ? (err && err.message ? err.message : String(err))
+    : '';
+  p.textContent = prefix + detail;
   app.appendChild(p);
 }
 
