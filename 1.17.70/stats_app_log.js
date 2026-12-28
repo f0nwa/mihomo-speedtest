@@ -1,6 +1,6 @@
 // Вкладка «Журнал» (/log): живой журнал speedtest2.sh и службы.
 
-import { app, card, clearApp, el, fetchJson } from './app-core.js';
+import { app, card, clearApp, el, fetchJson, viewGuard } from './app-core.js';
 
 // ----- вкладка «Журнал» (/log): живой журнал speedtest2.sh и службы -----
 // Пока вкладка открыта, раз в LOG_POLL_MS опрашиваем /api/log (см.
@@ -13,12 +13,15 @@ import { app, card, clearApp, el, fetchJson } from './app-core.js';
 // (el()), без innerHTML - содержимое журнала в браузере не исполняется.
 var LOG_POLL_MS = 2000;
 var LOG_RETRY_MS = 5000;
+var MON_LOG_POLL_MS = 15000;
 var LOG_MAX_LINES = 2000;
 var logPollTimer = null;
 var logView = null;
+var monLogPollTimer = null;
 
 export function stopLogPolling() {
   if (logPollTimer) { clearTimeout(logPollTimer); logPollTimer = null; }
+  if (monLogPollTimer) { clearTimeout(monLogPollTimer); monLogPollTimer = null; }
   logView = null;
 }
 
@@ -97,4 +100,69 @@ export function renderLog() {
   var view = { gen: '', offset: 0, pre: pre, status: status, autoScroll: auto };
   logView = view;
   logPollTick(view);
+}
+
+function fmtMonLogTs(ts) {
+  if (!ts) { return '-'; }
+  var d = new Date(Number(ts) * 1000);
+  if (!isFinite(d.getTime())) { return '-'; }
+  var p = function (n) { return (n < 10 ? '0' : '') + n; };
+  return p(d.getDate()) + '.' + p(d.getMonth() + 1) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
+}
+
+// Страница «Журнал -> Мониторинг» (/log/monitoring): журнал фонового
+// воркера мониторинга (/api/v1/monitoring/logs).
+export function renderMonitoringLog() {
+  stopLogPolling();
+  clearApp();
+  var alive = viewGuard();
+  var c = card();
+  var top = el('div', 'mon-head-row');
+  var heading = el('h2', null, 'Журнал воркера мониторинга');
+  top.appendChild(heading);
+  var refBtn = el('button', 'small', 'Обновить');
+  refBtn.type = 'button';
+  top.appendChild(refBtn);
+  c.appendChild(top);
+  var status = el('p', 'hint', 'Загрузка журнала…');
+  status.setAttribute('role', 'status');
+  c.appendChild(status);
+  var pre = el('pre', 'mon-log-box');
+  pre.setAttribute('role', 'log');
+  pre.setAttribute('aria-live', 'polite');
+  c.appendChild(pre);
+  app.appendChild(c);
+
+  function load() {
+    if (!alive()) { return; }
+    if (monLogPollTimer) { clearTimeout(monLogPollTimer); monLogPollTimer = null; }
+    refBtn.disabled = true;
+    fetchJson('/api/v1/monitoring/logs').then(function (data) {
+      refBtn.disabled = false;
+      if (!alive()) { return; }
+      var logs = (data && data.logs) || [];
+      heading.textContent = 'Журнал воркера мониторинга (' + logs.length + ')';
+      var prevTop = pre.scrollTop;
+      if (!logs.length) {
+        pre.textContent = 'Записей журнала пока нет.';
+      } else {
+        pre.textContent = logs.slice().reverse().map(function (entry) {
+          return '[' + fmtMonLogTs(entry.ts) + '] [' + String(entry.level || 'info').toUpperCase() + '] ' + (entry.message || '');
+        }).join('\n');
+      }
+      pre.scrollTop = prevTop;
+      status.className = 'hint';
+      status.textContent = 'Обновляется каждые 15 с, пока открыта вкладка.';
+      monLogPollTimer = setTimeout(load, MON_LOG_POLL_MS);
+    })['catch'](function (err) {
+      refBtn.disabled = false;
+      if (!alive()) { return; }
+      status.className = 'hint msg-err';
+      status.textContent = 'Не удалось загрузить журнал: ' + (err && err.message ? err.message : err);
+      monLogPollTimer = setTimeout(load, MON_LOG_POLL_MS);
+    });
+  }
+
+  refBtn.addEventListener('click', load);
+  load();
 }
