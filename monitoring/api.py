@@ -475,8 +475,15 @@ def read_summary(
     runtime_dir: str,
     env_path: str,
     services_tsv: Optional[str] = None,
+    config_yaml: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Возвращает сводку для раздела /monitoring за один HTTP-запрос."""
+    suggs = read_service_suggestions(
+        data_dir=data_dir,
+        services_tsv=services_tsv,
+        config_yaml=config_yaml,
+    )["groups"]
+    suggs_count = sum(len(g.get("suggestions") or []) for g in suggs)
     return {
         "api_version": API_VERSION,
         "status": read_worker_status(
@@ -487,6 +494,7 @@ def read_summary(
         "nodes": read_nodes(data_dir=data_dir)["nodes"],
         "services": read_services(data_dir=data_dir)["groups"],
         "service_targets": read_service_targets(data_dir=data_dir, services_tsv=services_tsv)["groups"],
+        "service_suggestions_count": suggs_count,
         "switches": read_switches(data_dir=data_dir)["intents"],
         "incidents": read_incidents(data_dir=data_dir)["incidents"],
         "logs": read_logs(runtime_dir=runtime_dir)["logs"],

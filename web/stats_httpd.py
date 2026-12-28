@@ -1476,6 +1476,7 @@ def make_handler(docroot, state_dir=None, runtime_dir=None, app_dir=None):
                         runtime_dir=paths["runtime_dir"],
                         env_path=paths["env_path"],
                         services_tsv=paths.get("services_tsv"),
+                        config_yaml=paths.get("config_yaml"),
                     ),
                 )
                 return

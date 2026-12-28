@@ -1072,6 +1072,10 @@ button.small.mon-btn-active{background:var(--accent);color:var(--accent-ink,#0b1
 .mon-sugg-group{display:flex;flex-direction:column;gap:6px;padding-top:8px;border-top:1px solid var(--hairline,var(--line))}
 .mon-sugg-group:first-of-type{padding-top:0;border-top:0}
 .mon-sugg-chips{display:flex;flex-wrap:wrap;gap:6px}
+.mon-sugg-btn{display:inline-flex;align-items:center;gap:8px}
+.mon-pulse-dot{width:8px;height:8px;border-radius:50%;background:var(--accent,#2dd4bf);flex:0 0 auto;box-shadow:0 0 0 0 rgba(45,212,191,.65);animation:monPulse 1.8s ease-in-out infinite}
+@keyframes monPulse{0%{opacity:1;box-shadow:0 0 0 0 rgba(45,212,191,.65)}55%{opacity:.45;box-shadow:0 0 0 6px rgba(45,212,191,0)}100%{opacity:1;box-shadow:0 0 0 0 rgba(45,212,191,0)}}
+@media (prefers-reduced-motion:reduce){.mon-pulse-dot{animation:none}}
 @media (max-width:660px){
   .mon-actions button,.mon-periods button,.mon-status-btns button{min-height:44px}
   .mon-search,.mon-select{flex:1 1 100%}

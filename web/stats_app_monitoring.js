@@ -259,6 +259,7 @@ export function renderMonitoring() {
   var suggestionsOpen = false;
   var suggestionsLoading = false;
   var suggestionsData = null;
+  var suggestionsCount = 0;
   var mountedTab = null;
 
   // Ссылки на живые узлы текущей вкладки для точечного обновления без сброса DOM
@@ -792,6 +793,9 @@ export function renderMonitoring() {
       suggestionsLoading = false;
       if (!alive()) { return; }
       suggestionsData = (resp && resp.groups) || [];
+      suggestionsCount = suggestionsData.reduce(function (acc, g) {
+        return acc + ((g.suggestions && g.suggestions.length) || 0);
+      }, 0);
       syncView(false);
     })['catch'](function (err) {
       suggestionsLoading = false;
@@ -823,8 +827,17 @@ export function renderMonitoring() {
 
     var topRow = el('div', 'mon-head-row');
     topRow.appendChild(el('h3', null, 'Сервисы по адресам (' + servicesData.length + ')'));
-    var suggBtn = el('button', 'theme-btn', suggestionsOpen ? 'Скрыть предложения' : 'Предложения из конфига');
+    var suggBtn = el('button', 'theme-btn mon-sugg-btn');
     suggBtn.type = 'button';
+    if (!suggestionsOpen && suggestionsCount > 0) {
+      var dot = el('span', 'mon-pulse-dot');
+      dot.setAttribute('aria-hidden', 'true');
+      suggBtn.appendChild(dot);
+    }
+    var suggLabel = suggestionsOpen
+      ? 'Скрыть предложения'
+      : ('Предложения из конфига' + (suggestionsCount > 0 ? ' (' + suggestionsCount + ')' : ''));
+    suggBtn.appendChild(el('span', null, suggLabel));
     suggBtn.addEventListener('click', function () {
       suggestionsOpen = !suggestionsOpen;
       if (suggestionsOpen) {
@@ -859,6 +872,7 @@ export function renderMonitoring() {
               postServiceTarget({ action: 'add', group: sg.group, url: it.url }, function () {
                 sg.suggestions = sg.suggestions.filter(function (x) { return x.url !== it.url; });
                 suggestionsData = suggestionsData.filter(function (x) { return x.suggestions && x.suggestions.length; });
+                suggestionsCount = Math.max(0, suggestionsCount - 1);
               });
             });
             chips.appendChild(b);
@@ -1013,7 +1027,9 @@ export function renderMonitoring() {
 
         var right = el('div', 'mon-svc-target-right');
         right.appendChild(el('span', 'mon-pill ' + tm[1], tm[0]));
-        right.appendChild(el('span', 'hint', (typeof t.delay_ms === 'number' && t.delay_ms > 0) ? (t.delay_ms + ' мс') : '-'));
+        if (typeof t.delay_ms === 'number' && t.delay_ms > 0) {
+          right.appendChild(el('span', 'hint', t.delay_ms + ' мс'));
+        }
         var delBtn = el('button', 'small', 'Удалить');
         delBtn.type = 'button';
         delBtn.addEventListener('click', function () {
@@ -1293,6 +1309,9 @@ export function renderMonitoring() {
       nodesData = (data && data.nodes) || [];
       servicesData = (data && data.services) || [];
       if (data && data.service_targets) { serviceTargetsData = data.service_targets; }
+      if (data && typeof data.service_suggestions_count === 'number') {
+        suggestionsCount = data.service_suggestions_count;
+      }
       switchesData = (data && data.switches) || [];
       incidentsData = (data && data.incidents) || [];
       logsData = (data && data.logs) || [];
