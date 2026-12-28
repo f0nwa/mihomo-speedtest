@@ -1213,3 +1213,87 @@ def control_worker(
             data_dir=data_dir, runtime_dir=runtime_dir, env_path=env_path
         ),
     }
+
+
+def read_host_check_meta(*, config_yaml: Optional[str]) -> Tuple[int, Dict[str, Any]]:
+    """Возвращает списки групп, подписок и нод для формы проверки хоста."""
+    from monitoring.host_check import collect_host_check_meta
+    from monitoring.mihomo_client import ControllerError, MihomoClient, load_controller_config
+
+    if not config_yaml or not os.path.isfile(config_yaml):
+        return 503, {"api_version": API_VERSION, "ok": False, "error": "Файл config.yaml не найден."}
+    try:
+        ctrl_cfg = load_controller_config(config_yaml)
+        client = MihomoClient(ctrl_cfg)
+        pr = client.get_proxies()
+        proxies_map = pr.get("proxies") if isinstance(pr, dict) else {}
+        providers_payload = client.get_all_providers()
+    except ControllerError as exc:
+        return 503, {"api_version": API_VERSION, "ok": False, "error": f"Контроллер Mihomo недоступен: {exc}"}
+
+    meta = collect_host_check_meta(proxies_map or {}, providers_payload or {})
+    meta["api_version"] = API_VERSION
+    meta["ok"] = True
+    return 200, meta
+
+
+def read_host_check_status() -> Dict[str, Any]:
+    """Возвращает текущее состояние и результаты последней проверки хоста."""
+    from monitoring.host_check import get_global_host_check_manager
+
+    st = get_global_host_check_manager().get_status()
+    st["api_version"] = API_VERSION
+    return st
+
+
+def start_host_check(
+    body: Dict[str, Any],
+    *,
+    data_dir: str,
+    runtime_dir: str,
+    config_yaml: Optional[str],
+) -> Tuple[int, Dict[str, Any]]:
+    """Запускает фоновую проверку хоста и подбор лучшей ноды."""
+    from monitoring.host_check import DEFAULT_LIMIT, get_global_host_check_manager
+
+    raw_host = str(body.get("host") or body.get("url") or "")
+    scope = str(body.get("scope") or "group").strip()
+    target = str(body.get("target") or "").strip()
+    compare_direct = bool(body.get("compare_direct", True))
+    try:
+        limit = int(body.get("limit", DEFAULT_LIMIT))
+    except (TypeError, ValueError):
+        limit = DEFAULT_LIMIT
+
+    rating_by_name: Dict[str, int] = {}
+    try:
+        nodes_resp = read_nodes(data_dir=data_dir)
+        for n in nodes_resp.get("nodes") or []:
+            nm = n.get("node_name")
+            rt = n.get("quality_score")
+            if isinstance(nm, str) and nm and isinstance(rt, (int, float)):
+                rating_by_name[nm] = int(round(rt))
+    except Exception:
+        pass
+
+    sc, pl = get_global_host_check_manager().start(
+        raw_host=raw_host,
+        scope=scope,
+        target=target,
+        limit=limit,
+        compare_direct=compare_direct,
+        runtime_dir=runtime_dir,
+        config_yaml=config_yaml,
+        rating_by_name=rating_by_name,
+    )
+    pl["api_version"] = API_VERSION
+    return sc, pl
+
+
+def cancel_host_check() -> Tuple[int, Dict[str, Any]]:
+    """Останавливает текущую проверку хоста."""
+    from monitoring.host_check import get_global_host_check_manager
+
+    sc, pl = get_global_host_check_manager().cancel()
+    pl["api_version"] = API_VERSION
+    return sc, pl

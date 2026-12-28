@@ -1661,6 +1661,53 @@ def make_handler(docroot, state_dir=None, runtime_dir=None, app_dir=None):
                 self._send_json(sc, pl)
                 return
 
+            if sub == "host-check/meta":
+                if self.command not in ("GET", "HEAD"):
+                    self._send_json_with_headers(
+                        405, {"error": "method_not_allowed"}, (("Allow", "GET, HEAD"),)
+                    )
+                    return
+                sc, pl = monitoring_api.read_host_check_meta(config_yaml=paths.get("config_yaml"))
+                self._send_json(sc, pl)
+                return
+
+            if sub == "host-check":
+                if self.command not in ("GET", "HEAD"):
+                    self._send_json_with_headers(
+                        405, {"error": "method_not_allowed"}, (("Allow", "GET, HEAD"),)
+                    )
+                    return
+                self._send_json(200, monitoring_api.read_host_check_status())
+                return
+
+            if sub == "host-check/start":
+                if self.command != "POST":
+                    self._send_json_with_headers(
+                        405, {"error": "method_not_allowed"}, (("Allow", "POST"),)
+                    )
+                    return
+                body = self._read_json()
+                if body is None:
+                    return
+                sc, pl = monitoring_api.start_host_check(
+                    body,
+                    data_dir=paths["data_dir"],
+                    runtime_dir=paths["runtime_dir"],
+                    config_yaml=paths.get("config_yaml"),
+                )
+                self._send_json(sc, pl)
+                return
+
+            if sub == "host-check/cancel":
+                if self.command != "POST":
+                    self._send_json_with_headers(
+                        405, {"error": "method_not_allowed"}, (("Allow", "POST"),)
+                    )
+                    return
+                sc, pl = monitoring_api.cancel_host_check()
+                self._send_json(sc, pl)
+                return
+
             if sub == "report":
                 if self.command not in ("GET", "HEAD"):
                     self._send_json_with_headers(
