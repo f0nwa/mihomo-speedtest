@@ -2,12 +2,13 @@
 // графиками истории, пауза/запуск/остановка и журнал воркера.
 // Ручная диагностика доступна в соседней подвкладке «Диагностика» (/monitoring/diag).
 
-import { app, card, clearApp, el, fetchJson, showError, viewGuard } from './app-core.js';
+import { app, card, clearApp, el, fetchJson, fetchReading, readings, showRefresh, warnRefresh, showError, viewGuard } from './app-core.js';
 
 var POLL_MS = 15000;
 var pollTimer = null;
+var visibilityListener = null;
 
-var viewState = {
+var initialState = {
   tab: 'overview',
   query: '',
   urlDrivenQuery: false,
@@ -22,7 +23,16 @@ var viewState = {
   incQuery: ''
 };
 
+var viewState = Object.assign({}, initialState);
+export function resetMonitoringFilters() {
+  viewState = Object.assign({}, initialState);
+}
+
 export function stopMonitoringPolling() {
+  if (visibilityListener) {
+    document.removeEventListener('visibilitychange', visibilityListener);
+    visibilityListener = null;
+  }
   if (pollTimer) {
     clearTimeout(pollTimer);
     pollTimer = null;
@@ -269,6 +279,9 @@ export function renderMonitoring() {
 
   var loaded = false;
   var loadingNow = false;
+  var lastRead = 0;
+  var overviewOnly = false;
+  var cachedCounts = null;
   var statusData = null;
   var nodesData = [];
   var servicesData = [];
@@ -277,8 +290,8 @@ export function renderMonitoring() {
   var subscriptionsData = [];
   var switchesData = [];
   var incidentsData = [];
-  var notifSummaryText = null;
-  var notifFetched = false;
+  var notifSummaryText = readings.notifLabel || null;
+  var notifFetched = !!notifSummaryText;
   var busyAction = false;
   var busyServiceEdit = false;
   var suggestionsOpen = false;
@@ -304,6 +317,7 @@ export function renderMonitoring() {
 
   function postControl(action) {
     if (busyAction) { return; }
+    if (Date.now() - lastRead >= POLL_MS) { loadAll(); return; }
     busyAction = true;
     updateHeader();
     fetchJson('/api/v1/monitoring/control', {
@@ -336,28 +350,29 @@ export function renderMonitoring() {
     top.appendChild(left);
 
     var actions = el('div', 'mon-actions');
+    var unavailable = busyAction || Date.now() - lastRead >= POLL_MS;
     if (!st || !st.running) {
       var startBtn = el('button', 'submit', busyAction ? 'Запускаю…' : 'Включить мониторинг');
       startBtn.type = 'button';
-      startBtn.disabled = busyAction;
+      startBtn.disabled = unavailable;
       startBtn.addEventListener('click', function () { postControl('start'); });
       actions.appendChild(startBtn);
     } else {
       var pauseBtn = el('button', 'theme-btn', st.paused ? 'Продолжить' : 'Пауза');
       pauseBtn.type = 'button';
-      pauseBtn.disabled = busyAction;
+      pauseBtn.disabled = unavailable;
       pauseBtn.addEventListener('click', function () { postControl(st.paused ? 'resume' : 'pause'); });
       actions.appendChild(pauseBtn);
 
       var restartBtn = el('button', 'theme-btn', 'Перезапустить');
       restartBtn.type = 'button';
-      restartBtn.disabled = busyAction;
+      restartBtn.disabled = unavailable;
       restartBtn.addEventListener('click', function () { postControl('restart'); });
       actions.appendChild(restartBtn);
 
       var stopBtn = el('button', 'theme-btn danger', 'Остановить');
       stopBtn.type = 'button';
-      stopBtn.disabled = busyAction;
+      stopBtn.disabled = unavailable;
       stopBtn.addEventListener('click', function () { postControl('stop'); });
       actions.appendChild(stopBtn);
     }
@@ -382,9 +397,9 @@ export function renderMonitoring() {
     [
       ['overview', 'Обзор'],
       ['nodes', 'Ноды (' + nodesData.length + ')'],
-      ['services', 'Сервисы (' + servicesData.length + ')'],
-      ['subscriptions', 'Подписки (' + subscriptionsData.length + ')'],
-      ['incidents', 'Инциденты (' + incidentsData.length + ')'],
+      ['services', 'Сервисы (' + (overviewOnly ? cachedCounts.services : servicesData.length) + ')'],
+      ['subscriptions', 'Подписки (' + (overviewOnly ? cachedCounts.subscriptions : subscriptionsData.length) + ')'],
+      ['incidents', 'Инциденты (' + (overviewOnly ? cachedCounts.incidents : incidentsData.length) + ')'],
       ['tools', 'Инструменты']
     ].forEach(function (item) {
       var b = el('button', viewState.tab === item[0] ? 'active' : '', item[1]);
@@ -1754,6 +1769,12 @@ export function renderMonitoring() {
 
     updateHeader();
 
+    if (overviewOnly && viewState.tab !== 'overview') {
+      // Снимок обзора не содержит адресов сервисов и данных редакторов.
+      // До полного ответа оставляем на экране последнюю сводку.
+      if (!loadingNow) { loadAll(); }
+      return;
+    }
     if (tabChanged || mountedTab !== viewState.tab) {
       mountedTab = viewState.tab;
       nodesView = null;
@@ -1797,11 +1818,12 @@ export function renderMonitoring() {
     }
   }
 
-  function schedulePoll() {
-    stopMonitoringPolling();
+  function schedulePoll(delay) {
+    if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
+    if (!alive() || document.hidden) { return; }
     pollTimer = setTimeout(function () {
-      if (alive()) { loadAll(); }
-    }, POLL_MS);
+      if (alive() && !document.hidden) { loadAll(); }
+    }, delay);
   }
 
   function fetchLegacyAll() {
@@ -1825,6 +1847,7 @@ export function renderMonitoring() {
   function loadNotifSummaryOnce() {
     if (notifFetched) { return; }
     notifFetched = true;
+    var cache = readings;
     fetchJson('/api/v1/monitoring/notifications').then(function (resp) {
       if (!alive()) { return; }
       var cfg = resp && resp.config;
@@ -1832,6 +1855,7 @@ export function renderMonitoring() {
       if (cfg && cfg.telegram && cfg.telegram.enabled) { ch.push('Telegram'); }
       if (cfg && cfg.webhook && cfg.webhook.enabled) { ch.push('Webhook'); }
       notifSummaryText = ch.length ? ch.join(', ') : 'выключены';
+      cache.notifLabel = notifSummaryText;
       if (loaded && viewState.tab === 'overview') { syncView(false); }
     })['catch'](function () {
       if (!alive()) { return; }
@@ -1841,36 +1865,75 @@ export function renderMonitoring() {
   }
 
   function loadAll() {
-    if (loadingNow) { return; }
+    if (loadingNow || !alive()) { return; }
+    var cache = readings;
     loadingNow = true;
-    fetchJson('/api/v1/monitoring/summary')['catch'](function () {
+    if (loaded) { showRefresh(true); }
+    fetchReading('/api/v1/monitoring/summary')['catch'](function (err) {
+      // Только старое API. При сетевом сбое не умножаем нагрузку пятью запросами.
+      if (!alive() || (err.status !== 404 && err.status !== 501)) { throw err; }
       return fetchLegacyAll();
     }).then(function (data) {
       loadingNow = false;
       if (!alive()) { return; }
-      statusData = data && data.status ? data.status : null;
-      nodesData = (data && data.nodes) || [];
-      servicesData = (data && data.services) || [];
-      if (data && data.service_targets) { serviceTargetsData = data.service_targets; }
-      if (data && data.settings) { settingsData = data.settings; }
-      if (data && Array.isArray(data.subscriptions)) { subscriptionsData = data.subscriptions; }
-      if (data && typeof data.service_suggestions_count === 'number') {
-        suggestionsCount = data.service_suggestions_count;
-      }
-      switchesData = (data && data.switches) || [];
-      incidentsData = (data && data.incidents) || [];
+      if (cache !== readings) { loadAll(); return; }
+      if (!data || !data.status || !Array.isArray(data.nodes)) { throw new Error('Неполная сводка'); }
+      statusData = data.status;
+      nodesData = data.nodes;
+      servicesData = data.services || [];
+      serviceTargetsData = data.service_targets || {};
+      settingsData = data.settings || null;
+      subscriptionsData = data.subscriptions || [];
+      suggestionsCount = data.service_suggestions_count || 0;
+      switchesData = data.switches || [];
+      incidentsData = data.incidents || [];
+      lastRead = Date.now();
+      overviewOnly = false;
       loaded = true;
+      // Оставляем только поля для обзора. Журнал, настройки, заметки,
+      // адреса проверок и ответы на команды не попадают в снимок.
+      cache.status = statusData;
+      cache.statusTime = lastRead;
+      cache.overview = {
+        time: lastRead, status: statusData, profile: settingsData && settingsData.profile,
+        counts: { services: servicesData.length, subscriptions: subscriptionsData.length,
+          incidents: incidentsData.length },
+        nodes: nodesData.map(function (n) {
+          return { series_id: n.series_id, node_name: n.node_name, node_type: n.node_type,
+            provider_name: n.provider_name, last_ok: n.last_ok, quality: n.quality };
+        })
+      };
+      showRefresh(false);
       loadNotifSummaryOnce();
       syncView(false);
-      schedulePoll();
-    })['catch'](function (err) {
+      schedulePoll(POLL_MS);
+    })['catch'](function () {
       loadingNow = false;
       if (!alive()) { return; }
-      showError('Не удалось загрузить состояние мониторинга: ' + (err && err.message ? err.message : err));
-      schedulePoll();
+      if (!loaded) { replaceChildren(bodySlot, null); }
+      else { updateHeader(); }
+      warnRefresh(lastRead, loadAll);
+      schedulePoll(POLL_MS);
     });
   }
 
+  var snapshot = readings.overview;
+  if (snapshot && viewState.tab === 'overview') {
+    overviewOnly = loaded = true;
+    lastRead = snapshot.time;
+    statusData = snapshot.status;
+    nodesData = snapshot.nodes;
+    settingsData = { profile: snapshot.profile };
+    cachedCounts = snapshot.counts;
+  }
+  visibilityListener = function () {
+    if (!alive()) { return; }
+    var remaining = lastRead + POLL_MS - Date.now();
+    if (!document.hidden && remaining <= 0) { updateHeader(); loadAll(); }
+    else { schedulePoll(remaining); }
+  };
+  document.addEventListener('visibilitychange', visibilityListener);
   syncView(true);
-  loadAll();
+  if (loaded) { loadNotifSummaryOnce(); }
+  visibilityListener();
 }

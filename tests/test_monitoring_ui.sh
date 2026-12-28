@@ -52,6 +52,7 @@ T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 cp "$JS" "$T/mon.mjs"
 printf '%s\n' "export var app = null; export function el() {} export function card() {} export function clearApp() {}" \
   "export function fetchJson() {} export function viewGuard() { return function () { return true; }; }" \
+  "export function fetchReading() {} export var readings = {}; export function showRefresh() {} export function warnRefresh() {}" \
   "export function showError() {}" > "$T/app-core.js"
 node --check "$T/mon.mjs" || fail "синтаксис stats_app_monitoring.js"
 node --input-type=module - "$T/mon.mjs" <<'JS'

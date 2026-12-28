@@ -4,11 +4,11 @@
 // $DIR/stats_app*.js, stats_httpd.py раздаёт их как /app.js и /app-*.js.
 //
 // Порядок модулей не важен: модули ссылаются друг на друга только внутри
-// функций, состояние общее только через session (app-core.js),
+// функций, состояние общее через session и readings (app-core.js),
 // configDirty()/leaveConfig() (app-config.js) и экспортируемые функции.
 
-import { app, card, clearApp, el, fetchJson, logoutBtn, mainNav, nextView, session, setLoading, setUnauthorizedHandler, showError, showFormMessage } from './app-core.js';
-import { renderStats, stopProgressPolling, switchStatsView } from './app-stats.js';
+import { app, card, clearApp, el, fetchJson, logoutBtn, mainNav, nextView, resetReadings, session, setLoading, setUnauthorizedHandler, showError, showFormMessage } from './app-core.js';
+import { renderStats, resetStatsFilters, stopProgressPolling, switchStatsView } from './app-stats.js';
 import { renderSettings, renderSettingsAccess, renderSettingsMonitoring, renderSettingsNotifications } from './app-settings.js';
 import { refreshUpdatesBadge, resetUpdatesBadge, renderUpdates, stopUpdateJobPolling, updatesBadgeVisible } from './app-updates.js';
 import { renderLog, renderMonitoringLog, stopLogPolling } from './app-log.js';
@@ -16,7 +16,7 @@ import { configDirty, leaveConfig, renderConfig } from './app-config.js';
 import { renderXkeen, stopXkeenPolling, xkeenDirty } from './app-xkeen.js';
 import { filesDirty, renderFiles, stopFiles } from './app-files.js';
 import { renderDiag, stopDiagPolling } from './app-diag.js';
-import { renderMonitoring, stopMonitoringPolling } from './app-monitoring.js';
+import { renderMonitoring, resetMonitoringFilters, stopMonitoringPolling } from './app-monitoring.js';
 
 // Меню в два уровня по образцу Oh My Boot (internal/control/nav.go): разделы в
 // шапке (#mainNav, ссылки с data-section в stats_index.html), у раздела с
@@ -256,10 +256,15 @@ function fmtUptime(sec) {
 
 function fmtPercent(v) { return (v === null || v === undefined) ? '-' : (v + '%'); }
 
+var footerBusy = false;
+var footerTime = 0;
 function refreshSystemFooter() {
+  if (document.hidden || footerBusy || !session.auth) { return; }
   var els = sysFooterEls();
   if (!els.el) { return; }
+  footerBusy = true;
   fetchJson('/api/system').then(function (data) {
+    footerTime = Date.now();
     if (!session.auth) { return; }
     var fw = data.release_version ? ('FIRMWARE v' + data.release_version) : 'FIRMWARE -';
     els.left.textContent = fw + ' \u00b7 UPTIME ' + fmtUptime(data.uptime_seconds);
@@ -268,7 +273,8 @@ function refreshSystemFooter() {
     els.right.textContent = 'CPU ' + fmtPercent(data.cpu_percent) + ' \u00b7 MEM ' +
       fmtPercent(data.mem_percent) + ' \u00b7 mihomo core ' + mihomo;
     els.el.hidden = false;
-  })['catch'](function () { /* футер - необязательная подсказка, сетевая ошибка не должна ломать страницу */ });
+  })['catch'](function () { /* футер - необязательная подсказка, сетевая ошибка не должна ломать страницу */ })
+    .then(function () { footerBusy = false; });
 }
 
 var SYSTEM_FOOTER_POLL_MS = 30000;
@@ -280,7 +286,17 @@ function startSystemFooterPolling() {
   systemFooterPollTimer = setInterval(refreshSystemFooter, SYSTEM_FOOTER_POLL_MS);
 }
 
+document.addEventListener('visibilitychange', function () {
+  if (!session.auth) { return; }
+  if (systemFooterPollTimer) { clearInterval(systemFooterPollTimer); systemFooterPollTimer = null; }
+  if (document.hidden) { return; }
+  if (Date.now() - footerTime >= SYSTEM_FOOTER_POLL_MS) { refreshSystemFooter(); }
+  systemFooterPollTimer = setInterval(refreshSystemFooter, SYSTEM_FOOTER_POLL_MS);
+});
+
 function stopSystemFooterPolling() {
+  footerBusy = false;
+  footerTime = 0;
   if (systemFooterPollTimer) { clearInterval(systemFooterPollTimer); systemFooterPollTimer = null; }
   var footer = sysFooterEls().el;
   if (footer) { footer.hidden = true; }
@@ -290,7 +306,13 @@ function setAuthenticatedUi(authenticated) {
   // auth-mode (экран входа без шапки) включает только renderAuthForm().
   document.body.classList.remove('auth-mode');
   mainNav.hidden = !authenticated;
-  if (!authenticated) { resetUpdatesBadge(); setSubNavHidden(true); }
+  if (!authenticated) {
+    resetReadings();
+    resetStatsFilters();
+    resetMonitoringFilters();
+    resetUpdatesBadge();
+    setSubNavHidden(true);
+  }
   logoutBtn.hidden = !authenticated;
   if (authenticated) { startSystemFooterPolling(); } else { stopSystemFooterPolling(); }
 }
