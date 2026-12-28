@@ -158,6 +158,7 @@ class WorkerConfig:
     service_check_interval_s: float = 300.0
     service_probe_timeout_ms: int = 4000
     enable_incidents: bool = True
+    env_path: Optional[str] = None
 
 
 class MonitoringWorker:
@@ -230,6 +231,10 @@ class MonitoringWorker:
         self._last_service_check_mono: Optional[float] = None
         self._group_last_check_mono: Dict[str, float] = {}
         self._service_targets_mtime: float = 0.0
+        self._env_mtime: float = 0.0
+        self._active_poll_interval_s: float = float(config.poll_interval_s)
+        self._active_service_interval_s: float = float(config.service_check_interval_s)
+        self._active_profile: str = "balanced"
         self._last_incidents_sig: str = ""
         self._last_service_skip_logged: bool = False
         self._last_poll_ts: Optional[float] = None
@@ -372,9 +377,40 @@ class MonitoringWorker:
         elif action == "resume" and self._paused:
             self.resume()
 
+    def _reload_profile_if_changed(self) -> None:
+        ep = self.config.env_path
+        if not ep or not os.path.isfile(ep):
+            return
+        try:
+            mt = os.path.getmtime(ep)
+        except OSError:
+            return
+        if mt == self._env_mtime:
+            return
+        self._env_mtime = mt
+        prof = "balanced"
+        try:
+            with open(ep, "r", encoding="utf-8", errors="replace") as fh:
+                for line in fh:
+                    s = line.strip()
+                    if s.startswith("MONITORING_PROFILE="):
+                        cand = s.split("=", 1)[1].strip().strip("'\"").lower()
+                        if cand in ("eco", "balanced", "intensive"):
+                            prof = cand
+        except OSError:
+            return
+        from monitoring.scheduler import ProfileSpec
+        spec = ProfileSpec.preset(prof)
+        if prof != self._active_profile:
+            self._log("info", f"Профиль нагрузки изменён на {prof} (опрос {int(spec.http_poll_s)} с, сервисы {int(spec.service_s)} с)")
+        self._active_profile = prof
+        self._active_poll_interval_s = float(spec.http_poll_s)
+        self._active_service_interval_s = float(spec.service_s)
+
     def run_once(self) -> Dict[str, object]:
         """Выполняет один шаг пассивного опроса без накопления очереди."""
         self._poll_control_file()
+        self._reload_profile_if_changed()
         now_s = self._now()
         mono_s = self._mono()
         self._last_poll_ts = now_s
@@ -530,7 +566,7 @@ class MonitoringWorker:
 
     def _run_service_checks(self, now_s: float, mono_s: float) -> None:
         tsv_path = self.config.services_tsv_path
-        default_interval_s = float(self.config.service_check_interval_s)
+        default_interval_s = float(self._active_service_interval_s)
         if not tsv_path and not os.path.isfile(os.path.join(self.config.data_dir, "service_targets.json")):
             return
         if default_interval_s <= 0:
@@ -667,7 +703,7 @@ class MonitoringWorker:
                 if max_ticks is not None and ticks >= max_ticks:
                     break
 
-                next_tick_mono += self.config.poll_interval_s
+                next_tick_mono += self._active_poll_interval_s
                 sleep_s = max(0.0, next_tick_mono - self._mono())
                 if sleep_s > 0:
                     self._stop_event.wait(timeout=sleep_s)
@@ -701,9 +737,10 @@ class MonitoringWorker:
             "series_count": len(self._series_by_key),
             "rss_kib": self._rss_fn(),
             "max_rss_kib": self.config.max_rss_kib,
-            "poll_interval_s": int(self.config.poll_interval_s),
+            "poll_interval_s": int(self._active_poll_interval_s),
             "flush_interval_s": int(self.config.flush_interval_s),
-            "service_check_interval_s": int(self.config.service_check_interval_s),
+            "service_check_interval_s": int(self._active_service_interval_s),
+            "profile": self._active_profile,
             "memory_guard_active": self._memory_guard_active,
             "memory_throttled_count": self._memory_throttled_count,
             "storage": self.raw_store.status(),
@@ -754,9 +791,22 @@ def main() -> int:
     config_yaml = os.environ.get("CONFIG", os.path.join(mihomo_dir, "config.yaml"))
     data_dir = os.environ.get("MONITORING_DATA_DIR", os.path.join(base_dir, "monitoring-data"))
     tmp_dir = os.environ.get("MONITORING_RUNTIME_DIR", "/tmp/mihomo-speedtest-monitoring")
-    poll_s = float(os.environ.get("MONITORING_POLL_INTERVAL", "60"))
+    env_path = os.environ.get("MONITORING_ENV", os.path.join(base_dir, "monitoring.env"))
+    raw_prof = os.environ.get("MONITORING_PROFILE", "").strip().lower()
+    if not raw_prof and os.path.isfile(env_path):
+        try:
+            with open(env_path, "r", encoding="utf-8", errors="replace") as fh:
+                for line in fh:
+                    s = line.strip()
+                    if s.startswith("MONITORING_PROFILE="):
+                        raw_prof = s.split("=", 1)[1].strip().strip("'\"").lower()
+        except OSError:
+            pass
+    from monitoring.scheduler import ProfileSpec
+    prof_spec = ProfileSpec.preset(raw_prof if raw_prof in ("eco", "balanced", "intensive") else "balanced")
+    poll_s = float(os.environ.get("MONITORING_POLL_INTERVAL", str(int(prof_spec.http_poll_s))))
     flush_s = float(os.environ.get("MONITORING_FLUSH_INTERVAL", "1800"))
-    service_s = float(os.environ.get("MONITORING_SERVICE_INTERVAL", "300"))
+    service_s = float(os.environ.get("MONITORING_SERVICE_INTERVAL", str(int(prof_spec.service_s))))
     max_rss_kib = int(os.environ.get("MONITORING_MAX_RSS_KIB", str(48 * 1024)))
     services_tsv = os.environ.get("MONITORING_SERVICES_TSV", os.path.join(base_dir, "services.default.tsv"))
     if not os.path.isfile(services_tsv):
@@ -779,6 +829,7 @@ def main() -> int:
         max_rss_kib=max_rss_kib,
         services_tsv_path=(services_tsv or None),
         service_check_interval_s=service_s,
+        env_path=env_path,
     )
     worker = MonitoringWorker(client, wcfg)
     install_signal_handlers(worker)

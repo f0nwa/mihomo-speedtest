@@ -251,15 +251,19 @@ export function renderMonitoring() {
   var nodesData = [];
   var servicesData = [];
   var serviceTargetsData = {};
+  var settingsData = null;
   var switchesData = [];
   var incidentsData = [];
   var logsData = [];
   var busyAction = false;
   var busyServiceEdit = false;
+  var busySettings = false;
   var suggestionsOpen = false;
   var suggestionsLoading = false;
   var suggestionsData = null;
   var suggestionsCount = 0;
+  var altLoadingByGroup = Object.create(null);
+  var altMatrixByGroup = Object.create(null);
   var mountedTab = null;
 
   // Ссылки на живые узлы текущей вкладки для точечного обновления без сброса DOM
@@ -389,6 +393,50 @@ export function renderMonitoring() {
     }
   }
 
+  function postSettings(payload) {
+    if (busySettings) { return; }
+    busySettings = true;
+    fetchJson('/api/v1/monitoring/settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    }).then(function (resp) {
+      busySettings = false;
+      if (!alive()) { return; }
+      if (resp) { settingsData = resp; }
+      syncView(false);
+    })['catch'](function (err) {
+      busySettings = false;
+      if (alive()) {
+        showError('Не удалось сохранить настройки мониторинга: ' + (err && err.message ? err.message : err));
+        syncView(false);
+      }
+    });
+  }
+
+  function runFindAlternatives(groupName) {
+    if (altLoadingByGroup[groupName]) { return; }
+    altLoadingByGroup[groupName] = true;
+    svcOpenState[groupName] = true;
+    syncView(false);
+    fetchJson('/api/v1/monitoring/find-alternatives', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ group: groupName })
+    }).then(function (resp) {
+      altLoadingByGroup[groupName] = false;
+      if (!alive()) { return; }
+      altMatrixByGroup[groupName] = resp;
+      syncView(false);
+    })['catch'](function (err) {
+      altLoadingByGroup[groupName] = false;
+      if (alive()) {
+        showError('Подбор замены для «' + groupName + '»: ' + (err && err.message ? err.message : err));
+        syncView(false);
+      }
+    });
+  }
+
   function renderOverview(st) {
     var box = el('div', 'mon-overview');
 
@@ -453,6 +501,73 @@ export function renderMonitoring() {
       probCard.appendChild(ul);
     }
     box.appendChild(probCard);
+
+    if (settingsData) {
+      var setCard = card();
+      setCard.appendChild(el('h3', null, 'Режим мониторинга и стратегия пула'));
+      var grid = el('div', 'mon-settings-grid');
+
+      // 1. Профиль нагрузки
+      var profBox = el('div', 'mon-setting-item');
+      profBox.appendChild(el('label', null, 'Профиль нагрузки воркера'));
+      var profMode = el('div', 'xk-mode');
+      var curProf = settingsData.profile || 'balanced';
+      var profList = (settingsData.profiles && settingsData.profiles.length) ? settingsData.profiles : [
+        { id: 'eco', label: 'Эко', poll_s: 120, service_s: 900 },
+        { id: 'balanced', label: 'Сбалансированный', poll_s: 60, service_s: 300 },
+        { id: 'intensive', label: 'Интенсивный', poll_s: 30, service_s: 60 }
+      ];
+      profList.forEach(function (pr) {
+        var b = el('button', curProf === pr.id ? 'active' : '', pr.label);
+        b.type = 'button';
+        b.disabled = busySettings;
+        b.setAttribute('aria-pressed', curProf === pr.id ? 'true' : 'false');
+        b.title = 'Опрос API каждые ' + pr.poll_s + ' с · проверка сервисов каждые ' + Math.max(1, Math.round(pr.service_s / 60)) + ' мин';
+        b.addEventListener('click', function () {
+          if (curProf === pr.id) { return; }
+          postSettings({ profile: pr.id });
+        });
+        profMode.appendChild(b);
+      });
+      profBox.appendChild(profMode);
+      var activeProfObj = profList.find(function (p) { return p.id === curProf; }) || profList[1];
+      profBox.appendChild(el(
+        'span',
+        'hint',
+        'Опрос API каждые ' + activeProfObj.poll_s + ' с · проверка сервисов раз в ' +
+        Math.max(1, Math.round(activeProfObj.service_s / 60)) + ' мин · применяется воркером на лету.'
+      ));
+      grid.appendChild(profBox);
+
+      // 2. Стратегия быстрого пула
+      var stratBox = el('div', 'mon-setting-item');
+      var stratLbl = el('label', null, 'Стратегия отбора «⚡ Быстрого пула»');
+      stratBox.appendChild(stratLbl);
+      var stratSel = el('select', 'mon-select');
+      stratSel.setAttribute('aria-label', 'Стратегия отбора быстрого пула');
+      stratSel.disabled = busySettings;
+      [
+        ['speed', 'Только скорость (исходная)'],
+        ['stability_threshold', 'Порог стабильности (>= 95%) + скорость'],
+        ['balanced', 'Сбалансированный рейтинг (0-100)'],
+        ['custom_weights', 'Пользовательские веса']
+      ].forEach(function (item) {
+        var o = el('option', null, item[1]);
+        o.value = item[0];
+        stratSel.appendChild(o);
+      });
+      stratSel.value = settingsData.pool_strategy || 'speed';
+      stratSel.addEventListener('change', function () {
+        postSettings({ pool_strategy: stratSel.value });
+      });
+      stratBox.appendChild(stratSel);
+      stratBox.appendChild(el('span', 'hint', 'Сохраняется в monitoring.env (MONITORING_POOL_STRATEGY); боевой config.yaml не меняется.'));
+      grid.appendChild(stratBox);
+
+      setCard.appendChild(grid);
+      box.appendChild(setCard);
+    }
+
     return box;
   }
 
@@ -703,7 +818,7 @@ export function renderMonitoring() {
     return state;
   }
 
-  function openSwitchDialog(groupName, currentNow, candidates, canVerifyPrev) {
+  function openSwitchDialog(groupName, currentNow, candidates, canVerifyPrev, preselectNode) {
     var dlg = el('dialog', 'xk-dialog mon-switch-dialog');
     dlg.appendChild(el('h3', null, 'Переключение группы «' + groupName + '»'));
     dlg.appendChild(el('p', 'hint', 'Меняется только собственный Selector группы. config.yaml и общие группы не изменяются.'));
@@ -715,6 +830,7 @@ export function renderMonitoring() {
       o.value = c;
       selNode.appendChild(o);
     });
+    if (preselectNode) { selNode.value = preselectNode; }
     dlg.appendChild(el('label', null, 'Новая нода'));
     dlg.appendChild(selNode);
 
@@ -1079,6 +1195,14 @@ export function renderMonitoring() {
       gAddBtn.type = 'submit';
       ed.appendChild(gAddBtn);
 
+      var findBtn = el('button', 'small', altLoadingByGroup[grp.group] ? 'Ищу замену…' : 'Подобрать замену');
+      findBtn.type = 'button';
+      findBtn.disabled = !!altLoadingByGroup[grp.group];
+      findBtn.addEventListener('click', function () {
+        runFindAlternatives(grp.group);
+      });
+      ed.appendChild(findBtn);
+
       ed.addEventListener('submit', function (ev) {
         ev.preventDefault();
         var u = gUrl.value.trim();
@@ -1089,6 +1213,69 @@ export function renderMonitoring() {
         });
       });
       details.appendChild(ed);
+
+      // Матрица подобранных альтернатив для этой группы (если запускалась)
+      var mat = altMatrixByGroup[grp.group];
+      if (mat && mat.rows) {
+        var mBox = el('div', 'mon-matrix-box');
+        var mHead = el('div', 'mon-matrix-head');
+        var chainText = (mat.chain && mat.chain.length) ? mat.chain.join(' -> ') : (mat.current_now || '-');
+        mHead.appendChild(el(
+          'span',
+          'hint',
+          'Подбор замены (' + mat.checked_candidates + ' из ' + mat.total_candidates + ' проверено · текущий путь: ' + chainText + ')'
+        ));
+        var hideMatBtn = el('button', 'small', 'Скрыть');
+        hideMatBtn.type = 'button';
+        hideMatBtn.addEventListener('click', function () {
+          delete altMatrixByGroup[grp.group];
+          syncView(false);
+        });
+        mHead.appendChild(hideMatBtn);
+        mBox.appendChild(mHead);
+
+        var allCandNames = mat.rows.map(function (r) { return r.candidate; });
+        var matStatusMeta = {
+          full_ok: ['Все OK', 'mon-pill-ok'],
+          partial: ['Частично', 'mon-pill-warn'],
+          fail: ['Сбой', 'mon-pill-err'],
+          unknown: ['Нет данных', 'mon-pill-muted']
+        };
+        if (!mat.rows.length) {
+          mBox.appendChild(el('p', 'hint', 'Подходящих кандидатов для проверки не найдено.'));
+        } else {
+          mat.rows.forEach(function (r) {
+            var rEl = el('div', 'mon-matrix-row');
+            var info = el('div', 'mon-prob-meta');
+            info.appendChild(el('div', 'node-name', r.candidate + (r.candidate === mat.current_now ? ' (текущий)' : '')));
+            var cellsWrap = el('div', 'mon-matrix-cells');
+            (r.cells || []).forEach(function (cell) {
+              var host = cell.url;
+              try { host = new URL(cell.url).hostname || cell.url; } catch (e) { /* ignore */ }
+              var cCls = cell.status === 'ok' ? 'mon-pill-ok' : (cell.status === 'fail' ? 'mon-pill-err' : 'mon-pill-muted');
+              var cTxt = host + (cell.status === 'ok' && cell.delay_ms ? (' ' + cell.delay_ms + ' мс') : (cell.status === 'fail' ? ' сбой' : ' ?'));
+              cellsWrap.appendChild(el('span', 'mon-pill ' + cCls, cTxt));
+            });
+            info.appendChild(cellsWrap);
+            rEl.appendChild(info);
+
+            var rRight = el('div', 'mon-svc-target-right');
+            var rm = matStatusMeta[r.status] || matStatusMeta.unknown;
+            rRight.appendChild(el('span', 'mon-pill ' + rm[1], rm[0]));
+            if (r.candidate !== mat.current_now) {
+              var swBtn = el('button', 'small', 'Переключить');
+              swBtn.type = 'button';
+              swBtn.addEventListener('click', function () {
+                openSwitchDialog(grp.group, mat.current_now, allCandNames, !!mat.can_verify_previous, r.candidate);
+              });
+              rRight.appendChild(swBtn);
+            }
+            rEl.appendChild(rRight);
+            mBox.appendChild(rEl);
+          });
+        }
+        details.appendChild(mBox);
+      }
 
       list.appendChild(details);
     });
@@ -1309,6 +1496,7 @@ export function renderMonitoring() {
       nodesData = (data && data.nodes) || [];
       servicesData = (data && data.services) || [];
       if (data && data.service_targets) { serviceTargetsData = data.service_targets; }
+      if (data && data.settings) { settingsData = data.settings; }
       if (data && typeof data.service_suggestions_count === 'number') {
         suggestionsCount = data.service_suggestions_count;
       }
