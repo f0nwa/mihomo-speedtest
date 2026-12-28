@@ -37,27 +37,37 @@ dialog::backdrop{overflow:hidden;overscroll-behavior:contain}
    кнопка выхода справа; нижний ряд (.subnav-wrap) - underline-вкладки
    подразделов с бирюзовой полоской активной страницы. */
 .nav-shell{position:sticky;top:0;z-index:20}
+.nav-shell.refreshing::after{content:"";position:absolute;inset:auto 0 0;height:2px;pointer-events:none;background:linear-gradient(var(--accent),var(--accent)) no-repeat;background-size:35% 100%;animation:refresh-progress 1.15s ease-in-out infinite}
+@keyframes refresh-progress{from{background-position:-55% 0}to{background-position:155% 0}}
+@media(prefers-reduced-motion:reduce){.nav-shell.refreshing::after{animation:none;background-size:100% 100%}}
+.refresh-warning{margin:0 0 12px;color:var(--warn);font-size:13px}
+.refresh-warning button.small{color:inherit;text-decoration:underline;border:0;background:none}
 .topbar{background:var(--card);border-bottom:1px solid var(--line)}
 .topbar-inner{max-width:1560px;margin:0 auto;padding:0 max(16px,2.5%);min-height:52px;display:flex;flex-wrap:wrap;align-items:center;gap:8px 20px}
-.brand{display:inline-flex;align-items:center;gap:10px;text-decoration:none;color:var(--text);flex:none}
+.brand{display:inline-flex;align-items:center;gap:9px;text-decoration:none;color:var(--text);flex:none}
 .brand:hover{color:var(--text)}
-.brand-led{width:9px;height:9px;flex:0 0 auto;background:var(--accent);border-radius:2px}
+.brand-logo{width:24px;height:24px;border-radius:5px;flex:none;display:block}
 .brand-name{font-size:14px;font-weight:700;letter-spacing:.02em;text-transform:uppercase}
 h1{font-size:16px;margin:0;letter-spacing:.02em;font-weight:700;text-transform:uppercase}
 .meta{color:var(--muted);font-size:12px;margin:2px 0 0}
 .topbar-end{margin-left:auto;display:flex;align-items:center;gap:8px;flex:none}
-.topbar-end .theme-btn{min-height:32px;padding:0 12px}
-/* Навигация: 1-й уровень - кнопки-плашки (#mainNav), 2-й - underline (#subNav). */
+.github-top-btn{display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--muted);text-decoration:none;flex:none}
+.github-top-btn:hover{color:var(--text);border-color:var(--control-hover);background:var(--chip)}
+.github-top-btn svg{width:16px;height:16px;fill:currentColor}
+.btn-ghost{border:0;background:transparent;color:var(--muted);cursor:pointer;font-size:13.5px;font-weight:500;min-height:32px;padding:0 10px;border-radius:6px}
+.btn-ghost:hover:not(:disabled){background:var(--chip);color:var(--text)}
+.btn-ghost:disabled{opacity:.5;cursor:default}
+/* Навигация: 1-й уровень - кнопки-плашки без рамки (#mainNav), 2-й - underline (#subNav). */
 nav{display:flex;gap:4px;overflow-x:auto;white-space:nowrap;scrollbar-width:thin}
 #mainNav{gap:2px;align-items:center;min-width:0}
-#mainNav a{flex:none;display:inline-flex;align-items:center;gap:6px;min-height:32px;padding:0 10px;border-radius:6px;border:1px solid transparent;color:var(--muted);text-decoration:none;font-size:13.5px;font-weight:500}
+#mainNav a{flex:none;display:inline-flex;align-items:center;gap:6px;min-height:32px;padding:6px 10px;border-radius:6px;color:var(--muted);text-decoration:none;font-size:13.5px;font-weight:500}
 #mainNav a:hover{color:var(--text);background:var(--chip)}
-#mainNav a[aria-current="page"]{color:var(--text);background:var(--chip);border-color:var(--line);font-weight:600}
+#mainNav a[aria-current="page"]{color:var(--text);background:var(--chip);font-weight:600}
 .subnav-wrap{background:var(--card);border-bottom:1px solid var(--line)}
 #subNav{max-width:1560px;margin:0 auto;padding:0 calc(max(16px,2.5%) - 12px);gap:4px}
-#subNav a{flex:none;display:inline-flex;align-items:center;gap:6px;min-height:38px;padding:0 12px;color:var(--muted);text-decoration:none;font-size:13px;font-weight:500;border-bottom:2px solid transparent}
+#subNav a{flex:none;display:inline-flex;align-items:center;gap:6px;min-height:40px;padding:10px 12px;color:var(--muted);text-decoration:none;font-size:13px;font-weight:500;border-bottom:2px solid transparent;margin-bottom:-1px}
 #subNav a:hover{color:var(--text)}
-#subNav a[aria-current="page"]{color:var(--text);border-bottom-color:var(--accent)}
+#subNav a[aria-current="page"]{color:var(--text);border-bottom-color:var(--accent);font-weight:600}
 #mainNav a:focus-visible,#subNav a:focus-visible,.cx-nitem:focus-visible,.xk-mode button:focus-visible{outline-offset:-2px}
 @media (max-width:860px){
   .topbar-inner{padding-top:8px;padding-bottom:8px;gap:8px 12px}
@@ -1032,7 +1042,8 @@ button.small.cx-svc-back,.cx-svc-back{display:none;margin-bottom:12px}
 }
 @media (max-width:660px),(pointer:coarse){
   .help-q{width:36px;height:36px}
-  #mainNav a,#subNav a,.xk-gtab,.xk-mode button,.device-chip,.cx-chip,.log-auto,.switch-row,.component-table button.submit{min-height:44px}
+  #mainNav a,#subNav a,.btn-ghost,.xk-gtab,.xk-mode button,.device-chip,.cx-chip,.log-auto,.switch-row,.component-table button.submit{min-height:44px}
+  .github-top-btn{width:40px;height:40px}
   select,.fm-sort,.fm-find input,.config-backup-filters input,.config-backup-filters .theme-btn{min-height:44px}
 }
 @media (pointer:coarse){
