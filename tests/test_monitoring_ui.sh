@@ -56,6 +56,12 @@ grep -q "mon-switch-body{" "$ROOT/web/stats_style.css" || fail "в stats_style.c
 ! grep -q 'var(--accent-ink' "$ROOT/web/stats_style.css" || fail "в stats_style.css осталась неопределённая переменная --accent-ink"
 ! grep -q 'showError(' "$JS" || fail "stats_app_monitoring.js не должен вызывать глобальный showError (стирает экран)"
 grep -q 'showNotice(' "$JS" || fail "stats_app_monitoring.js должен показывать нефатальные ошибки через showNotice"
+grep -q 'radar-overview-banner' "$JS" || fail "в stats_app_monitoring.js нет условного баннера радара в Обзоре"
+grep -q '/api/v1/monitoring/radar' "$JS" || fail "в stats_app_monitoring.js нет обращения к API радара"
+grep -q 'readings.radarDraftQueue' "$JS" || fail "в stats_app_monitoring.js нет передачи находок в черновик конструктора"
+grep -q 'readings.radarDraftQueue' "$ROOT/web/stats_app_constructor.js" || fail "в stats_app_constructor.js нет подхвата очереди радара"
+grep -q '/api/v1/monitoring/radar/config' "$ROOT/web/stats_app_settings.js" || fail "в stats_app_settings.js нет настроек радара"
+grep -q 'radar-overview-banner{' "$ROOT/web/stats_style.css" || fail "в stats_style.css нет стилей радара"
 
 command -v node >/dev/null 2>&1 || { echo "SKIP test_monitoring_ui (node): нет node"; echo "OK test_monitoring_ui"; exit 0; }
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
