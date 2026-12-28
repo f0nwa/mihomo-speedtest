@@ -522,6 +522,7 @@ def read_service_targets(
             "icon": icons.get(gname, ""),
             "route_kind": rinfo.get("kind", ""),
             "route": rinfo.get("route", ""),
+            "route_chain": list(rinfo.get("chain") or []),
             "targets": [
                 {"label": lbl, "url": url, "builtin": url in bset}
                 for lbl, url in gcfg["targets"]
