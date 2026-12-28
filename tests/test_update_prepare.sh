@@ -324,13 +324,15 @@ sys.stdout.buffer.write(p.read_bytes())
   d,p=self.prepare();removed=[f['dest'] for f in d['files'] if f['state']=='removed']
   self.assertEqual(removed,['/opt/etc/mihomo-speedtest/old-a'])
  def test_full_real_release(self):
-  for base in (ROOT,ROOT/'updater',ROOT/'speedtest-runtime',ROOT/'web',ROOT/'installer',ROOT/'config-tools'):
-   for p in base.iterdir():
-    if p.is_file():(self.server/p.name).write_bytes(p.read_bytes())
+  for line in (ROOT/'release/components.txt').read_text().splitlines():
+   if line.startswith('FILE|'):
+    p=ROOT/line.split('|')[2]
+    (self.server/p.name).write_bytes(p.read_bytes())
   r=subprocess.run(['sh',str(ROOT/'release/generate_manifest.sh'),'9','3','1','v9'],capture_output=True,text=True)
   self.assertEqual(r.returncode,0,r.stderr)
   (self.server/'manifest.txt').write_text(r.stdout)
   d,p=self.prepare('updater,speedtest-runtime,web,installer,config-tools')
+  self.assertIn('/opt/etc/mihomo-speedtest/monitoring/worker.py',[f['dest'] for f in d['files']])
   self.assertIn('restart-web',d['actions'])
   self.cli('--verify-plan',d['plan_id'])
 
