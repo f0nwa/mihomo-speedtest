@@ -40,11 +40,23 @@ def default_paths() -> Dict[str, str]:
         fallback_init = os.path.join(base_dir, "monitoring_init.sh")
         if os.path.isfile(fallback_init):
             init_default = fallback_init
+    tsv_default = os.path.join(base_dir, "services.default.tsv")
+    if not os.path.isfile(tsv_default):
+        alt_tsv = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            "config-tools",
+            "services.default.tsv",
+        )
+        if os.path.isfile(alt_tsv):
+            tsv_default = alt_tsv
+    mihomo_dir = os.environ.get("MIHOMO_DIR", "/opt/etc/mihomo")
     return {
         "data_dir": os.environ.get("MONITORING_DATA_DIR", os.path.join(base_dir, "monitoring-data")),
         "runtime_dir": os.environ.get("MONITORING_RUNTIME_DIR", "/tmp/mihomo-speedtest-monitoring"),
         "init_script": os.environ.get("MONITORING_INIT", init_default),
         "env_path": os.environ.get("MONITORING_ENV", os.path.join(base_dir, "monitoring.env")),
+        "services_tsv": os.environ.get("MONITORING_SERVICES_TSV", tsv_default),
+        "config_yaml": os.environ.get("CONFIG", os.path.join(mihomo_dir, "config.yaml")),
     }
 
 
@@ -74,42 +86,56 @@ def _atomic_write_text(path: str, content: str) -> None:
                 pass
 
 
-def is_monitoring_enabled(env_path: str) -> bool:
-    """Читает MONITORING_ENABLE из monitoring.env (по умолчанию 0 - выключено)."""
-    val = "0"
+def _read_env_value(env_path: str, key: str, default: str = "") -> str:
+    prefix = key + "="
+    val = default
     try:
         with open(env_path, "r", encoding="utf-8", errors="replace") as fh:
             for line in fh:
                 s = line.strip()
-                if s.startswith("MONITORING_ENABLE="):
-                    v = s.split("=", 1)[1].strip().strip("'\"")
-                    if v in ("0", "1"):
-                        val = v
+                if s.startswith(prefix):
+                    val = s.split("=", 1)[1].strip().strip("'\"")
     except OSError:
         pass
+    return val
+
+
+def _set_env_values(env_path: str, updates: Dict[str, str]) -> None:
+    """Атомарно обновляет указанные ключи в monitoring.env, сохраняя прочие строки."""
+    lines: List[str] = []
+    seen = set()
+    try:
+        with open(env_path, "r", encoding="utf-8", errors="replace") as fh:
+            for raw in fh:
+                line = raw.rstrip("\r\n")
+                stripped = line.strip()
+                replaced = False
+                for k, v in updates.items():
+                    if stripped.startswith(k + "="):
+                        if k not in seen:
+                            lines.append(f"{k}={v}")
+                            seen.add(k)
+                        replaced = True
+                        break
+                if not replaced:
+                    lines.append(line)
+    except OSError:
+        pass
+    for k, v in updates.items():
+        if k not in seen:
+            lines.append(f"{k}={v}")
+    _atomic_write_text(env_path, "\n".join(lines) + "\n")
+
+
+def is_monitoring_enabled(env_path: str) -> bool:
+    """Читает MONITORING_ENABLE из monitoring.env (по умолчанию 0 - выключено)."""
+    val = _read_env_value(env_path, "MONITORING_ENABLE", "0")
     return val == "1"
 
 
 def set_monitoring_enabled(env_path: str, enabled: bool) -> None:
     """Атомарно обновляет MONITORING_ENABLE=1|0 в monitoring.env, сохраняя прочие строки."""
-    lines: List[str] = []
-    found = False
-    target = "MONITORING_ENABLE=" + ("1" if enabled else "0")
-    try:
-        with open(env_path, "r", encoding="utf-8", errors="replace") as fh:
-            for raw in fh:
-                line = raw.rstrip("\r\n")
-                if line.strip().startswith("MONITORING_ENABLE="):
-                    if not found:
-                        lines.append(target)
-                        found = True
-                else:
-                    lines.append(line)
-    except OSError:
-        pass
-    if not found:
-        lines.append(target)
-    _atomic_write_text(env_path, "\n".join(lines) + "\n")
+    _set_env_values(env_path, {"MONITORING_ENABLE": "1" if enabled else "0"})
 
 
 def _pid_alive(pid: int) -> bool:
@@ -380,13 +406,276 @@ def read_pool_strategy(*, env_path: str) -> Dict[str, Any]:
     }
 
 
+def read_service_targets(*, data_dir: str, services_tsv: Optional[str] = None) -> Dict[str, Any]:
+    """Возвращает эффективный список адресов и режимов проверки сервисов."""
+    from monitoring.services import load_effective_service_plan
+
+    plan = load_effective_service_plan(services_tsv, data_dir)
+    out_groups: Dict[str, Dict[str, Any]] = {}
+    for gname, gcfg in plan.items():
+        bset = set(gcfg["builtin_urls"])
+        out_groups[gname] = {
+            "mode": gcfg["mode"],
+            "targets": [
+                {"label": lbl, "url": url, "builtin": url in bset}
+                for lbl, url in gcfg["targets"]
+            ],
+            "disabled": list(gcfg["disabled_urls"]),
+        }
+    return {
+        "api_version": API_VERSION,
+        "count": len(out_groups),
+        "groups": out_groups,
+    }
+
+
+def update_service_targets(
+    body: Dict[str, Any],
+    *,
+    data_dir: str,
+    services_tsv: Optional[str] = None,
+) -> Tuple[int, Dict[str, Any]]:
+    """Применяет пользовательскую правку списка адресов или режима группы."""
+    from monitoring.services import mutate_service_targets
+
+    action = str(body.get("action") or "").strip()
+    group_name = str(body.get("group") or "").strip()
+    raw_url = str(body.get("url") or "").strip()
+    label = str(body.get("label") or "").strip()
+    mode = str(body.get("mode") or "").strip()
+    try:
+        mutate_service_targets(
+            data_dir,
+            tsv_path=services_tsv,
+            action=action,
+            group_name=group_name,
+            raw_url=raw_url,
+            label=label,
+            mode=mode,
+        )
+    except ValueError as exc:
+        return 400, {"api_version": API_VERSION, "ok": False, "error": str(exc)}
+    except OSError as exc:
+        return 503, {"api_version": API_VERSION, "ok": False, "error": str(exc)}
+    res = read_service_targets(data_dir=data_dir, services_tsv=services_tsv)
+    res["ok"] = True
+    return 200, res
+
+
+def read_service_suggestions(
+    *,
+    data_dir: str,
+    services_tsv: Optional[str] = None,
+    config_yaml: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Возвращает предложения адресов для добавления из config.yaml и справочника."""
+    from monitoring.services import discover_service_suggestions
+
+    groups = discover_service_suggestions(
+        config_yaml=config_yaml,
+        data_dir=data_dir,
+        tsv_path=services_tsv,
+    )
+    return {
+        "api_version": API_VERSION,
+        "count": len(groups),
+        "groups": groups,
+    }
+
+
+VALID_PROFILES = ("eco", "balanced", "intensive")
+
+
+def read_monitoring_settings(*, env_path: str) -> Dict[str, Any]:
+    """Читает профиль нагрузки и стратегию быстрого пула из monitoring.env."""
+    from monitoring.pool_strategies import STRATEGIES, load_selected_strategy
+    from monitoring.scheduler import ProfileSpec
+
+    raw_prof = _read_env_value(env_path, "MONITORING_PROFILE", "balanced").lower()
+    profile = raw_prof if raw_prof in VALID_PROFILES else "balanced"
+    profiles_meta = []
+    for pid, title in (("eco", "Эко"), ("balanced", "Сбалансированный"), ("intensive", "Интенсивный")):
+        spec = ProfileSpec.preset(pid)
+        profiles_meta.append({
+            "id": pid,
+            "label": title,
+            "poll_s": int(spec.http_poll_s),
+            "service_s": int(spec.service_s),
+            "candidates": int(spec.candidates_per_outage),
+        })
+    return {
+        "api_version": API_VERSION,
+        "profile": profile,
+        "profiles": profiles_meta,
+        "pool_strategy": load_selected_strategy(env_path),
+        "pool_strategies": list(STRATEGIES),
+    }
+
+
+def update_monitoring_settings(body: Dict[str, Any], *, env_path: str) -> Tuple[int, Dict[str, Any]]:
+    """Сохраняет профиль нагрузки и/или стратегию быстрого пула в monitoring.env."""
+    from monitoring.pool_strategies import STRATEGIES
+
+    updates: Dict[str, str] = {}
+    if "profile" in body and body["profile"] is not None:
+        prof = str(body["profile"]).strip().lower()
+        if prof not in VALID_PROFILES:
+            return 400, {"api_version": API_VERSION, "ok": False, "error": f"Неизвестный профиль: {prof}"}
+        updates["MONITORING_PROFILE"] = prof
+    if "pool_strategy" in body and body["pool_strategy"] is not None:
+        strat = str(body["pool_strategy"]).strip()
+        if strat not in STRATEGIES:
+            return 400, {"api_version": API_VERSION, "ok": False, "error": f"Неизвестная стратегия пула: {strat}"}
+        updates["MONITORING_POOL_STRATEGY"] = strat
+    if not updates:
+        return 400, {"api_version": API_VERSION, "ok": False, "error": "Нет параметров для сохранения"}
+    try:
+        _set_env_values(env_path, updates)
+    except OSError as exc:
+        return 503, {"api_version": API_VERSION, "ok": False, "error": str(exc)}
+    res = read_monitoring_settings(env_path=env_path)
+    res["ok"] = True
+    return 200, res
+
+
+def find_group_alternatives(
+    body: Dict[str, Any],
+    *,
+    data_dir: str,
+    runtime_dir: str,
+    env_path: str,
+    services_tsv: Optional[str] = None,
+    config_yaml: Optional[str] = None,
+) -> Tuple[int, Dict[str, Any]]:
+    """Строит ограниченную матрицу совместимости кандидатов для собственного Selector группы."""
+    from monitoring.coordinator import JobCoordinator
+    from monitoring.matrix import build_compatibility_matrix, resolve_selector_chain
+    from monitoring.mihomo_client import ControllerConfig, ControllerError, MihomoClient, load_controller_config
+    from monitoring.scheduler import ProfileSpec
+    from monitoring.services import load_effective_service_plan, probe_proxy_delay
+
+    group_name = str(body.get("group") or "").strip()
+    if not group_name:
+        return 400, {"api_version": API_VERSION, "ok": False, "error": "Не указана группа"}
+
+    raw_prof = _read_env_value(env_path, "MONITORING_PROFILE", "balanced").lower()
+    prof_spec = ProfileSpec.preset(raw_prof if raw_prof in VALID_PROFILES else "balanced")
+    req_limit = body.get("max_candidates")
+    try:
+        max_cands = int(req_limit) if req_limit is not None else int(prof_spec.candidates_per_outage)
+    except (TypeError, ValueError):
+        max_cands = int(prof_spec.candidates_per_outage)
+    max_cands = max(1, min(15, max_cands))
+
+    plan = load_effective_service_plan(services_tsv, data_dir)
+    gcfg = plan.get(group_name) or {}
+    targets = gcfg.get("targets") or []
+    urls = [u for _, u in targets]
+    if not urls:
+        return 400, {"api_version": API_VERSION, "ok": False, "error": f"У группы «{group_name}» нет адресов для проверки"}
+
+    cfg_path = config_yaml or os.path.join(os.environ.get("MIHOMO_DIR", "/opt/etc/mihomo"), "config.yaml")
+    ctrl_cfg = load_controller_config(cfg_path) if os.path.isfile(cfg_path) else ControllerConfig()
+
+    try:
+        proxies_resp = MihomoClient(ctrl_cfg).get_proxies()
+    except ControllerError as exc:
+        return 503, {"api_version": API_VERSION, "ok": False, "error": f"Контроллер Mihomo недоступен: {exc}"}
+    proxies_map = proxies_resp.get("proxies") if isinstance(proxies_resp, dict) else {}
+    if not isinstance(proxies_map, dict):
+        return 503, {"api_version": API_VERSION, "ok": False, "error": "Некорректный ответ /proxies"}
+
+    chain_res = resolve_selector_chain(proxies_map, group_name, allow_direct=False)
+    if not chain_res.eligible:
+        return 409, {
+            "api_version": API_VERSION,
+            "ok": False,
+            "error": f"Группа «{group_name}» недоступна для ручного переключения ({chain_res.reason})",
+            "reason": chain_res.reason,
+        }
+
+    # Кандидаты: сначала альтернативы (не текущий now), приоритет живым нодам
+    def _cand_rank(name: str) -> Tuple[int, int, str]:
+        is_curr = 1 if name == chain_res.current_now else 0
+        p = proxies_map.get(name) if isinstance(proxies_map.get(name), dict) else {}
+        alive_rank = 0 if p.get("alive", True) else 1
+        return (is_curr, alive_rank, name)
+
+    candidates = sorted(chain_res.allowed_candidates, key=_cand_rank)
+
+    coord = JobCoordinator(runtime_dir)
+    acq = coord.acquire("manual_diag")
+    if not acq.acquired or acq.lease is None:
+        return 409, {
+            "api_version": API_VERSION,
+            "ok": False,
+            "error": f"Роутер сейчас занят задачей {acq.blocked_by or acq.reason}, повторите чуть позже",
+        }
+
+    try:
+        def _probe(cand: str, url: str) -> Tuple[str, Optional[int]]:
+            ok, delay_ms = probe_proxy_delay(ctrl_cfg, cand, url, timeout_ms=3500)
+            return ("ok" if ok else "fail"), delay_ms
+
+        mat = build_compatibility_matrix(
+            group_name=group_name,
+            urls=urls,
+            candidates=candidates,
+            probe_fn=_probe,
+            max_candidates=max_cands,
+            budget_s=15.0,
+            cancel_fn=lambda: coord.is_cancelled(acq.lease.job_id),
+        )
+    finally:
+        coord.release(acq.lease.job_id)
+
+    can_verify_prev = bool(chain_res.current_now and chain_res.current_now.upper() not in ("DIRECT", "REJECT"))
+    return 200, {
+        "api_version": API_VERSION,
+        "ok": True,
+        "group": mat.group,
+        "current_now": chain_res.current_now,
+        "leaf_node": chain_res.leaf_node,
+        "chain": list(chain_res.chain),
+        "can_verify_previous": can_verify_prev,
+        "urls": list(mat.urls),
+        "checked_candidates": mat.checked_candidates,
+        "total_candidates": mat.total_candidates,
+        "truncated_reason": mat.truncated_reason,
+        "elapsed_s": mat.elapsed_s,
+        "rows": [
+            {
+                "candidate": r.candidate,
+                "status": r.status,
+                "ok_count": r.ok_count,
+                "fail_count": r.fail_count,
+                "unknown_count": r.unknown_count,
+                "avg_delay_ms": r.avg_delay_ms,
+                "cells": [
+                    {"url": c.url, "status": c.status, "delay_ms": c.delay_ms}
+                    for c in r.cells
+                ],
+            }
+            for r in mat.rows
+        ],
+    }
+
+
 def read_summary(
     *,
     data_dir: str,
     runtime_dir: str,
     env_path: str,
+    services_tsv: Optional[str] = None,
+    config_yaml: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Возвращает сводку для раздела /monitoring за один HTTP-запрос."""
+    suggs = read_service_suggestions(
+        data_dir=data_dir,
+        services_tsv=services_tsv,
+        config_yaml=config_yaml,
+    )["groups"]
+    suggs_count = sum(len(g.get("suggestions") or []) for g in suggs)
     return {
         "api_version": API_VERSION,
         "status": read_worker_status(
@@ -396,6 +685,9 @@ def read_summary(
         ),
         "nodes": read_nodes(data_dir=data_dir)["nodes"],
         "services": read_services(data_dir=data_dir)["groups"],
+        "service_targets": read_service_targets(data_dir=data_dir, services_tsv=services_tsv)["groups"],
+        "service_suggestions_count": suggs_count,
+        "settings": read_monitoring_settings(env_path=env_path),
         "switches": read_switches(data_dir=data_dir)["intents"],
         "incidents": read_incidents(data_dir=data_dir)["incidents"],
         "logs": read_logs(runtime_dir=runtime_dir)["logs"],

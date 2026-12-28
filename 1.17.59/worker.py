@@ -41,9 +41,10 @@ from monitoring.retention import (
 )
 from monitoring.services import (
     ServiceHistoryTracker,
-    load_service_checks,
+    load_effective_service_plan,
     probe_proxy_delay,
     resolve_group_leaf,
+    resolve_group_interval,
     save_services_snapshot,
 )
 from monitoring.storage import BlockStore, RawPoint
@@ -157,6 +158,7 @@ class WorkerConfig:
     service_check_interval_s: float = 300.0
     service_probe_timeout_ms: int = 4000
     enable_incidents: bool = True
+    env_path: Optional[str] = None
 
 
 class MonitoringWorker:
@@ -227,6 +229,12 @@ class MonitoringWorker:
         self._last_flush_mono = self._started_mono
         self._last_retention_mono = self._started_mono
         self._last_service_check_mono: Optional[float] = None
+        self._group_last_check_mono: Dict[str, float] = {}
+        self._service_targets_mtime: float = 0.0
+        self._env_mtime: float = 0.0
+        self._active_poll_interval_s: float = float(config.poll_interval_s)
+        self._active_service_interval_s: float = float(config.service_check_interval_s)
+        self._active_profile: str = "balanced"
         self._last_incidents_sig: str = ""
         self._last_service_skip_logged: bool = False
         self._last_poll_ts: Optional[float] = None
@@ -369,9 +377,40 @@ class MonitoringWorker:
         elif action == "resume" and self._paused:
             self.resume()
 
+    def _reload_profile_if_changed(self) -> None:
+        ep = self.config.env_path
+        if not ep or not os.path.isfile(ep):
+            return
+        try:
+            mt = os.path.getmtime(ep)
+        except OSError:
+            return
+        if mt == self._env_mtime:
+            return
+        self._env_mtime = mt
+        prof = "balanced"
+        try:
+            with open(ep, "r", encoding="utf-8", errors="replace") as fh:
+                for line in fh:
+                    s = line.strip()
+                    if s.startswith("MONITORING_PROFILE="):
+                        cand = s.split("=", 1)[1].strip().strip("'\"").lower()
+                        if cand in ("eco", "balanced", "intensive"):
+                            prof = cand
+        except OSError:
+            return
+        from monitoring.scheduler import ProfileSpec
+        spec = ProfileSpec.preset(prof)
+        if prof != self._active_profile:
+            self._log("info", f"Профиль нагрузки изменён на {prof} (опрос {int(spec.http_poll_s)} с, сервисы {int(spec.service_s)} с)")
+        self._active_profile = prof
+        self._active_poll_interval_s = float(spec.http_poll_s)
+        self._active_service_interval_s = float(spec.service_s)
+
     def run_once(self) -> Dict[str, object]:
         """Выполняет один шаг пассивного опроса без накопления очереди."""
         self._poll_control_file()
+        self._reload_profile_if_changed()
         now_s = self._now()
         mono_s = self._mono()
         self._last_poll_ts = now_s
@@ -527,15 +566,41 @@ class MonitoringWorker:
 
     def _run_service_checks(self, now_s: float, mono_s: float) -> None:
         tsv_path = self.config.services_tsv_path
-        interval_s = float(self.config.service_check_interval_s)
-        if not tsv_path or interval_s <= 0:
+        default_interval_s = float(self._active_service_interval_s)
+        if not tsv_path and not os.path.isfile(os.path.join(self.config.data_dir, "service_targets.json")):
             return
-        if self._last_service_check_mono is not None and (mono_s - self._last_service_check_mono) < interval_s:
+        if default_interval_s <= 0:
             return
 
-        checks = load_service_checks(tsv_path)
-        if not checks:
+        targets_file = os.path.join(self.config.data_dir, "service_targets.json")
+        try:
+            cur_mtime = os.path.getmtime(targets_file) if os.path.isfile(targets_file) else 0.0
+        except OSError:
+            cur_mtime = 0.0
+        targets_changed = cur_mtime != self._service_targets_mtime
+
+        plan = load_effective_service_plan(tsv_path, self.config.data_dir)
+        if not plan:
+            self._service_targets_mtime = cur_mtime
             self._last_service_check_mono = mono_s
+            return
+
+        # Определяем, какие группы пора проверять на этом тике
+        due_groups: List[str] = []
+        for gname, gcfg in plan.items():
+            if not gcfg["targets"]:
+                continue
+            g_interval = resolve_group_interval(gcfg["mode"], int(default_interval_s))
+            if g_interval is None:
+                # manual: не опрашиваем автоматически
+                continue
+            # Если в конфиге воркера задан более короткий интервал (например, в тестах), не завышаем его
+            eff_interval = min(float(g_interval), default_interval_s) if gcfg["mode"] == "normal" else float(g_interval)
+            last_m = self._group_last_check_mono.get(gname)
+            if targets_changed or last_m is None or (mono_s - last_m) >= eff_interval:
+                due_groups.append(gname)
+
+        if not due_groups and not targets_changed:
             return
 
         acq = self.coordinator.acquire("monitoring_active")
@@ -557,20 +622,25 @@ class MonitoringWorker:
                 return
 
             primary_routes: Dict[str, str] = {}
-            checked_groups = 0
+            active_groups: List[str] = []
             ts_int = int(now_s)
 
-            for group_name in sorted(checks.keys()):
+            for group_name in sorted(plan.keys()):
+                gcfg = plan[group_name]
+                targets = gcfg["targets"]
+                leaf = resolve_group_leaf(proxies_map, group_name)
+                if not leaf or not targets:
+                    self.service_tracker.remove_group(group_name)
+                    continue
+                self.service_tracker.sync_group_targets(group_name, targets, mode=gcfg["mode"])
+                primary_routes[group_name] = leaf
+                active_groups.append(group_name)
+
+                if group_name not in due_groups:
+                    continue
                 if self._stop_event.is_set() or self.coordinator.is_cancelled(acq.lease.job_id):
                     self._log("info", "Проверка сервисов прервана более приоритетной задачей")
                     break
-                leaf = resolve_group_leaf(proxies_map, group_name)
-                if not leaf:
-                    continue
-                targets = checks[group_name]
-                self.service_tracker.register_group(group_name, targets, mode="normal")
-                primary_routes[group_name] = leaf
-                checked_groups += 1
 
                 for label, url in targets:
                     if self._stop_event.is_set() or self.coordinator.is_cancelled(acq.lease.job_id):
@@ -593,8 +663,9 @@ class MonitoringWorker:
                             target_url=url,
                             detail=f"{group_name} ({label}) через {leaf}",
                         )
+                self._group_last_check_mono[group_name] = mono_s
 
-            if checked_groups > 0:
+            if active_groups or targets_changed:
                 try:
                     save_services_snapshot(
                         self.config.data_dir,
@@ -602,6 +673,7 @@ class MonitoringWorker:
                     )
                 except OSError as exc:
                     self._log("error", f"Ошибка сохранения services_state.json: {exc}")
+            self._service_targets_mtime = cur_mtime
             self._last_service_check_mono = mono_s
         finally:
             self.coordinator.release(acq.lease.job_id)
@@ -631,7 +703,7 @@ class MonitoringWorker:
                 if max_ticks is not None and ticks >= max_ticks:
                     break
 
-                next_tick_mono += self.config.poll_interval_s
+                next_tick_mono += self._active_poll_interval_s
                 sleep_s = max(0.0, next_tick_mono - self._mono())
                 if sleep_s > 0:
                     self._stop_event.wait(timeout=sleep_s)
@@ -665,9 +737,10 @@ class MonitoringWorker:
             "series_count": len(self._series_by_key),
             "rss_kib": self._rss_fn(),
             "max_rss_kib": self.config.max_rss_kib,
-            "poll_interval_s": int(self.config.poll_interval_s),
+            "poll_interval_s": int(self._active_poll_interval_s),
             "flush_interval_s": int(self.config.flush_interval_s),
-            "service_check_interval_s": int(self.config.service_check_interval_s),
+            "service_check_interval_s": int(self._active_service_interval_s),
+            "profile": self._active_profile,
             "memory_guard_active": self._memory_guard_active,
             "memory_throttled_count": self._memory_throttled_count,
             "storage": self.raw_store.status(),
@@ -718,9 +791,22 @@ def main() -> int:
     config_yaml = os.environ.get("CONFIG", os.path.join(mihomo_dir, "config.yaml"))
     data_dir = os.environ.get("MONITORING_DATA_DIR", os.path.join(base_dir, "monitoring-data"))
     tmp_dir = os.environ.get("MONITORING_RUNTIME_DIR", "/tmp/mihomo-speedtest-monitoring")
-    poll_s = float(os.environ.get("MONITORING_POLL_INTERVAL", "60"))
+    env_path = os.environ.get("MONITORING_ENV", os.path.join(base_dir, "monitoring.env"))
+    raw_prof = os.environ.get("MONITORING_PROFILE", "").strip().lower()
+    if not raw_prof and os.path.isfile(env_path):
+        try:
+            with open(env_path, "r", encoding="utf-8", errors="replace") as fh:
+                for line in fh:
+                    s = line.strip()
+                    if s.startswith("MONITORING_PROFILE="):
+                        raw_prof = s.split("=", 1)[1].strip().strip("'\"").lower()
+        except OSError:
+            pass
+    from monitoring.scheduler import ProfileSpec
+    prof_spec = ProfileSpec.preset(raw_prof if raw_prof in ("eco", "balanced", "intensive") else "balanced")
+    poll_s = float(os.environ.get("MONITORING_POLL_INTERVAL", str(int(prof_spec.http_poll_s))))
     flush_s = float(os.environ.get("MONITORING_FLUSH_INTERVAL", "1800"))
-    service_s = float(os.environ.get("MONITORING_SERVICE_INTERVAL", "300"))
+    service_s = float(os.environ.get("MONITORING_SERVICE_INTERVAL", str(int(prof_spec.service_s))))
     max_rss_kib = int(os.environ.get("MONITORING_MAX_RSS_KIB", str(48 * 1024)))
     services_tsv = os.environ.get("MONITORING_SERVICES_TSV", os.path.join(base_dir, "services.default.tsv"))
     if not os.path.isfile(services_tsv):
@@ -743,6 +829,7 @@ def main() -> int:
         max_rss_kib=max_rss_kib,
         services_tsv_path=(services_tsv or None),
         service_check_interval_s=service_s,
+        env_path=env_path,
     )
     worker = MonitoringWorker(client, wcfg)
     install_signal_handlers(worker)
