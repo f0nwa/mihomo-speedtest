@@ -1413,6 +1413,58 @@ def make_handler(docroot, state_dir=None, runtime_dir=None, app_dir=None):
                 self._send_json(sc, pl)
                 return
 
+            if sub == "find-alternatives":
+                if self.command != "POST":
+                    self._send_json_with_headers(
+                        405, {"error": "method_not_allowed"}, (("Allow", "POST"),)
+                    )
+                    return
+                body = self._read_json()
+                if body is None:
+                    return
+                sc, pl = monitoring_api.find_group_alternatives(
+                    body,
+                    data_dir=paths["data_dir"],
+                    runtime_dir=paths["runtime_dir"],
+                    env_path=paths["env_path"],
+                    services_tsv=paths.get("services_tsv"),
+                    config_yaml=paths.get("config_yaml"),
+                )
+                self._send_json(sc, pl)
+                return
+
+            if sub == "node-prefs":
+                if self.command == "POST":
+                    body = self._read_json()
+                    if body is None:
+                        return
+                    sc, pl = monitoring_api.update_node_prefs(body, data_dir=paths["data_dir"])
+                    self._send_json(sc, pl)
+                    return
+                if self.command in ("GET", "HEAD"):
+                    self._send_json(200, monitoring_api.read_node_prefs(data_dir=paths["data_dir"]))
+                    return
+                self._send_json_with_headers(
+                    405, {"error": "method_not_allowed"}, (("Allow", "GET, HEAD, POST"),)
+                )
+                return
+
+            if sub == "settings":
+                if self.command == "POST":
+                    body = self._read_json()
+                    if body is None:
+                        return
+                    sc, pl = monitoring_api.update_monitoring_settings(body, env_path=paths["env_path"])
+                    self._send_json(sc, pl)
+                    return
+                if self.command in ("GET", "HEAD"):
+                    self._send_json(200, monitoring_api.read_monitoring_settings(env_path=paths["env_path"]))
+                    return
+                self._send_json_with_headers(
+                    405, {"error": "method_not_allowed"}, (("Allow", "GET, HEAD, POST"),)
+                )
+                return
+
             if sub == "service-targets":
                 if self.command == "POST":
                     body = self._read_json()
@@ -1476,6 +1528,7 @@ def make_handler(docroot, state_dir=None, runtime_dir=None, app_dir=None):
                         runtime_dir=paths["runtime_dir"],
                         env_path=paths["env_path"],
                         services_tsv=paths.get("services_tsv"),
+                        config_yaml=paths.get("config_yaml"),
                     ),
                 )
                 return
