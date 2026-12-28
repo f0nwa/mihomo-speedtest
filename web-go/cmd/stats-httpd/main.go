@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"mihomo-speedtest/web-go/internal/auth"
+	"mihomo-speedtest/web-go/internal/cgi"
 	"mihomo-speedtest/web-go/internal/readapi"
 )
 
@@ -218,10 +219,14 @@ func isMutatingMethod(method string) bool {
 type appHandler struct {
 	cfg     ServerConfig
 	readAPI http.Handler
+	cgi     *cgi.Runner
 }
 
 func NewHandler(cfg ServerConfig) http.Handler {
-	h := &appHandler{cfg: cfg}
+	h := &appHandler{
+		cfg: cfg,
+		cgi: cgi.NewRunner(cfg.AppDir, cgi.DefaultRoutes()),
+	}
 	h.readAPI = readapi.NewHandler(readapi.Config{
 		StatsPath:    filepath.Join(cfg.Docroot, "stats.json"),
 		ProgressPath: cfg.ProgressPath,
@@ -564,6 +569,11 @@ func (h *appHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	if rel == "api/stats" || rel == "api/progress" || (rel == "api/run" && (r.Method == http.MethodGet || r.Method == http.MethodHead)) {
 		h.readAPI.ServeHTTP(w, r)
+		return
+	}
+
+	if h.cgi.HasRoute(rel) {
+		h.cgi.ServeRoute(w, r, rel)
 		return
 	}
 

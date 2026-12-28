@@ -230,7 +230,17 @@ func TestAuthFlowStaticSPAHeadersAndBodyLimits(t *testing.T) {
 		t.Fatalf("oversized login body: got %d, want 413", resp.StatusCode)
 	}
 
-	// 5. Logout очищает cookie и закрывает сессию.
+	// 5. POST /api/run уходит в CGI-скрипт stats_run.sh (с валидным CSRF).
+	runScript := filepath.Join(cfg.AppDir, "stats_run.sh")
+	if err := os.WriteFile(runScript, []byte("#!/bin/sh\nprintf 'Content-Type: application/json; charset=utf-8\\n\\n{\"running\":true,\"started\":true}\\n'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	resp, data = do("POST", "/api/run", nil, map[string]string{"Cookie": cookieHeader, "X-CSRF-Token": setupResp.CSRF})
+	if resp.StatusCode != 200 || !bytes.Contains(data, []byte(`"started":true`)) {
+		t.Fatalf("POST /api/run via CGI failed: %d %s", resp.StatusCode, data)
+	}
+
+	// 6. Logout очищает cookie и закрывает сессию.
 	resp, _ = do("POST", "/api/auth/logout", nil, map[string]string{"Cookie": cookieHeader, "X-CSRF-Token": setupResp.CSRF})
 	if resp.StatusCode != 200 || !strings.Contains(resp.Header.Get("Set-Cookie"), "Max-Age=0") {
 		t.Fatalf("logout failed: %d %q", resp.StatusCode, resp.Header.Get("Set-Cookie"))
