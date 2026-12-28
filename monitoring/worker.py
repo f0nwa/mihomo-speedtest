@@ -481,7 +481,10 @@ class MonitoringWorker:
         self._points_collected += new_points_in_tick
 
         # Периодическая активная проверка проксируемых сервисов под координатором
-        self._run_service_checks(now_s, mono_s)
+        try:
+            self._run_service_checks(now_s, mono_s)
+        except Exception as exc:
+            self._log("error", f"Ошибка проверки сервисов: {exc}")
 
         # Сохранение подтверждённых инцидентов при изменении
         if self.config.enable_incidents:

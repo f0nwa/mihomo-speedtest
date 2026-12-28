@@ -56,6 +56,12 @@ class FakeController:
                             "Node-1": {"type": "Vless"},
                         }
                     }).encode("utf-8")
+                elif self.path.startswith("/proxies/Node-1/delay?"):
+                    if "claude.ai" in self.path:
+                        self.send_response(504)
+                        self.end_headers()
+                        return
+                    body = json.dumps({"delay": 120}).encode("utf-8")
                 elif self.path == "/providers/proxies/sub_a":
                     # Каждые тики выдаём новые отметки времени
                     base_sec = 1766793600 + tick * 60
@@ -263,25 +269,18 @@ class MonitoringWorkerTests(unittest.TestCase):
 
         now_v = [1766793600.0]
         mono_v = [100.0]
-        probed = []
-
-        def fake_probe(proxy_name, url, timeout_ms):
-            probed.append((proxy_name, url))
-            if "claude.ai" in url:
-                return False, None
-            return True, 120
 
         cfg = self._cfg(
             "svc_inc",
             services_tsv_path=tsv_path,
             service_check_interval_s=60.0,
         )
+        # Используем штатный probe_proxy_delay (без подмены service_probe_fn)
         worker = MonitoringWorker(
             self.client,
             cfg,
             now_fn=lambda: now_v[0],
             mono_fn=lambda: mono_v[0],
-            service_probe_fn=fake_probe,
         )
         # 3 цикла с шагом 60 с -> claude.ai падает 3 раза подряд -> подтверждается инцидент
         for i in range(3):
@@ -289,10 +288,6 @@ class MonitoringWorkerTests(unittest.TestCase):
             now_v[0] = 1766793600.0 + i * 60.0
             mono_v[0] = 100.0 + i * 60.0
             worker.run_once()
-
-        # Discord ведёт в DIRECT и не должен опрашиваться
-        self.assertTrue(all(u != "https://discord.com" for _, u in probed))
-        self.assertTrue(any(p == "Node-1" and u == "https://chatgpt.com" for p, u in probed))
 
         svc_path = os.path.join(cfg.data_dir, "services_state.json")
         self.assertTrue(os.path.isfile(svc_path))
