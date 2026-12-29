@@ -8,6 +8,7 @@
 // configDirty()/leaveConfig() (app-config.js) и экспортируемые функции.
 
 import { app, card, clearApp, el, fetchJson, logoutBtn, mainNav, nextView, resetReadings, session, setLoading, setUnauthorizedHandler, showError, showFormMessage } from './app-core.js';
+import { renderActivity, stopActivity } from './app-activity.js';
 import { renderStats, resetStatsFilters, stopProgressPolling, switchStatsView } from './app-stats.js';
 import { renderSettings, renderSettingsAccess, renderSettingsMonitoring, renderSettingsNotifications } from './app-settings.js';
 import { refreshUpdatesBadge, resetUpdatesBadge, renderUpdates, stopUpdateJobPolling, updatesBadgeVisible } from './app-updates.js';
@@ -24,8 +25,11 @@ import { renderMonitoring, resetMonitoringFilters, stopMonitoringPolling, switch
 // раздела ведёт на его первую страницу. Настройки и служебное собраны
 // в последнем разделе «Система» (docs/plans/13-разделы-панели.md).
 export var NAV_LAYOUT = [
+  { id: 'activity', title: 'Активность', pages: [
+    { path: '/', label: 'Активность' }
+  ] },
   { id: 'stats', title: 'Статистика', pages: [
-    { path: '/stats', label: 'Сводка', title: 'Статистика', also: ['/'] },
+    { path: '/stats', label: 'Сводка', title: 'Статистика' },
     { path: '/stats/nodes', label: 'Ноды', title: 'Статистика: Ноды' },
     { path: '/stats/availability', label: 'Доступность', title: 'Статистика: Доступность' }
   ] },
@@ -70,8 +74,7 @@ export function canonicalPath(path) {
   return PATH_ALIASES[p] || p;
 }
 
-// Раздел и страница для адреса. Неизвестный адрес показывает статистику,
-// как и раньше (render() уходит в renderStats()).
+// Раздел и страница для адреса. Неизвестный адрес открывает стартовую страницу.
 export function findNavPage(path) {
   var p = canonicalPath(path);
   for (var i = 0; i < NAV_LAYOUT.length; i++) {
@@ -215,6 +218,7 @@ window.addEventListener('mst:nav-sync', function (e) {
 });
 
 function stopAllViews() {
+  stopActivity();
   leaveConfig();
   stopProgressPolling();
   stopUpdateJobPolling();
@@ -242,7 +246,8 @@ function render(path) {
   else if (path === '/files') { renderFiles(); }
   else if (path === '/monitoring/diag') { renderDiag(); }
   else if (path === '/monitoring' || path.indexOf('/monitoring/') === 0) { renderMonitoring(); }
-  else { renderStats(); }
+  else if (findNavPage(path).section.id === 'stats') { renderStats(); }
+  else { renderActivity(); }
   if (path !== '/updates') { refreshUpdatesBadge(); }
 }
 
@@ -400,9 +405,8 @@ function renderAuthForm(mode) {
     }).then(function (data) {
       session.auth = data;
       setAuthenticatedUi(true);
-      history.replaceState(null, '', '/stats');
-      render('/stats');
-      updateActiveNav('/stats');
+      history.replaceState(null, '', '/');
+      showPath('/');
     })['catch'](function (error) {
       var message = error.message === 'invalid_credentials' ? 'Неверный логин или пароль.' :
         error.message === 'invalid_setup' ? 'Неверный или устаревший одноразовый код.' :
@@ -439,8 +443,8 @@ function loadAuth() {
       setAuthenticatedUi(true);
       var path = location.pathname;
       if (path === '/login' || path === '/setup') {
-        history.replaceState(null, '', '/stats');
-        path = '/stats';
+        history.replaceState(null, '', '/');
+        path = '/';
       }
       showPath(path);
     } else if (data.mode === 'setup') {

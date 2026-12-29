@@ -4,7 +4,7 @@
 
 import { app, card, clearApp, el, fetchJson, fetchReading, readings, showRefresh, warnRefresh, viewGuard } from './app-core.js';
 
-var POLL_MS = 15000;
+export var POLL_MS = 15000;
 var pollTimer = null;
 var hcPollTimer = null;
 var visibilityListener = null;
@@ -156,6 +156,37 @@ export function describeState(st) {
     cls: 'mon-pill-ok',
     detail: 'Пассивный сбор штатных проверок Mihomo активен.'
   };
+}
+
+// Одинаковый отбор для «Активности» и подробностей в мониторинге.
+export function monitoringCounts(nodes, services, incidents) {
+  var checked = services.filter(function (g) { return g.status !== 'direct' && g.status !== 'reject'; });
+  return {
+    available: nodes.filter(function (n) { return nodeStatusGroup(n) === 'ok'; }).length,
+    failedNodes: nodes.filter(function (n) { return nodeStatusGroup(n) === 'fail'; }),
+    checked: checked.length,
+    ok: checked.filter(function (g) { return g.status === 'ok'; }).length,
+    failedServices: checked.filter(function (g) { return g.status === 'fail' || g.status === 'partial'; }),
+    active: incidents.filter(function (it) { return it.resolved_at_s == null; })
+  };
+}
+
+// Только поля для отрисовки. Журналы и ответы на команды не кэшируем.
+export function cacheMonitoringSummary(cache, data) {
+  if (!data || !data.status || !Array.isArray(data.nodes)) { throw new Error('Неполная сводка'); }
+  var snap = {
+    time: Date.now(), status: data.status, nodes: data.nodes,
+    services: data.services || [], service_targets: data.service_targets || {},
+    settings: data.settings || null, subscriptions: data.subscriptions || [],
+    service_suggestions_count: data.service_suggestions_count || 0,
+    radar_enabled: !!data.radar_enabled, radar_new_count: Number(data.radar_new_count || 0),
+    radar_new_domains: Array.isArray(data.radar_new_domains) ? data.radar_new_domains : [],
+    switches: data.switches || [], incidents: data.incidents || []
+  };
+  cache.status = snap.status;
+  cache.statusTime = snap.time;
+  cache.monFull = snap;
+  return snap;
 }
 
 export function nodeStatusGroup(node) {
@@ -367,8 +398,6 @@ export function renderMonitoring() {
   var loaded = false;
   var loadingNow = false;
   var lastRead = 0;
-  var overviewOnly = false;
-  var cachedCounts = null;
   var statusData = null;
   var nodesData = [];
   var servicesData = [];
@@ -506,6 +535,10 @@ export function renderMonitoring() {
     var profLabel = profNames[(settingsData && settingsData.profile) || 'balanced'] || 'Сбалансированный';
     var ageText = st.last_success_ts == null ? 'нет снимка' : ('снимок ' + snapshotAge(st, Date.now() - lastRead));
 
+    var memory = memoryCard(st);
+    if (st.rss_kib != null) {
+      ageText += ' · память ' + memory[1] + (memory[3] ? ' · ' + memory[2] : '');
+    }
     var meta = el('span', 'mon-status-meta mon-settings-strip');
     meta.appendChild(document.createTextNode(
       ageText + ' · опрос раз в ' + pollSec + ' с · профиль «' + profLabel + '» · '
@@ -628,61 +661,10 @@ export function renderMonitoring() {
       return box;
     }
 
-    var okCnt = 0, failCnt = 0, unkCnt = 0;
-    nodesData.forEach(function (n) {
-      var g = nodeStatusGroup(n);
-      if (g === 'ok') { okCnt++; }
-      else if (g === 'fail') { failCnt++; }
-      else { unkCnt++; }
-    });
-
-    var checkedSvcs = (servicesData || []).filter(function (g) {
-      return g.status !== 'direct' && g.status !== 'reject';
-    });
-    var okSvcs = checkedSvcs.filter(function (g) { return g.status === 'ok'; }).length;
-    var failSvcs = checkedSvcs.filter(function (g) { return g.status === 'fail' || g.status === 'partial'; });
-    var activeInc = (incidentsData || []).filter(function (it) {
-      return it.resolved_at_s === null || it.resolved_at_s === undefined;
-    });
-
-    var mem = memoryCard(st);
-    var subCount = subscriptionsData.length || (cachedCounts && cachedCounts.subscriptions) || 0;
-    var nodesSubParts = [];
-    if (subCount) { nodesSubParts.push(subCount + ' подписок'); }
-    if (failCnt) { nodesSubParts.push(failCnt + ' со сбоем'); }
-    else if (unkCnt) { nodesSubParts.push(unkCnt + ' без данных'); }
-    else { nodesSubParts.push('все отвечают'); }
-
-    var svcVal = checkedSvcs.length ? (okSvcs + ' / ' + checkedSvcs.length) : (servicesData.length ? String(servicesData.length) : '-');
-    var svcSub = failSvcs.length
-      ? (failSvcs.length + ' требуют внимания (' + failSvcs[0].group + ')')
-      : (checkedSvcs.length ? 'все доступны' : 'нет активных проверок');
-
-    var radarVal = radarNewCount > 0 ? (radarNewCount + ' адр.') : (radarEnabled ? '0' : 'Выкл');
-    var radarSub = radarNewCount > 0
-      ? 'маршрут уже подобран'
-      : (radarEnabled ? 'новых сбоев нет' : 'включите на странице Радара');
-
-    var memSub = mem[3] ? mem[2] : (activeInc.length ? (activeInc.length + ' активных инцидентов') : mem[2]);
-
-    var kpis = el('div', 'kpi-row mon-kpi-grid');
-    [
-      { label: 'Доступно нод', val: okCnt + ' / ' + nodesData.length, sub: nodesSubParts.join(' · '), cls: okCnt > 0 ? 'kpi-ok' : '', tab: 'nodes' },
-      { label: 'Сервисы', val: svcVal, sub: svcSub, cls: failSvcs.length ? 'kpi-warn' : '', tab: 'services' },
-      { label: 'Новых в радаре', val: radarVal, sub: radarSub, cls: radarNewCount > 0 ? 'kpi-accent' : '', tab: 'radar' },
-      { label: mem[0], val: mem[1], sub: memSub, cls: mem[3] || (activeInc.length ? 'kpi-warn' : ''), tab: 'incidents' }
-    ].forEach(function (item) {
-      var k = el('button', 'kpi mon-kpi-btn' + (item.cls ? ' ' + item.cls : ''));
-      k.type = 'button';
-      k.appendChild(el('div', 'kpi-label', item.label));
-      k.appendChild(el('div', 'kpi-value', item.val));
-      if (item.sub) { k.appendChild(el('div', 'kpi-sub', item.sub)); }
-      k.addEventListener('click', function () { goToTab(item.tab); });
-      kpis.appendChild(k);
-    });
-    box.appendChild(kpis);
-
-    var probs = nodesData.filter(function (n) { return nodeStatusGroup(n) === 'fail'; });
+    var summary = monitoringCounts(nodesData, servicesData, incidentsData);
+    var failSvcs = summary.failedServices;
+    var activeInc = summary.active;
+    var probs = summary.failedNodes;
     var attItems = [];
 
     if (radarNewCount > 0) {
@@ -1621,11 +1603,21 @@ export function renderMonitoring() {
 
     var okSvcCnt = visibleGroups.filter(function (g) { return g.status === 'ok'; }).length;
     var failSvcCnt = visibleGroups.filter(function (g) { return g.status === 'fail' || g.status === 'partial'; }).length;
+    var profKey = (settingsData && settingsData.profile) || (statusData && statusData.profile) || 'balanced';
+    var baseSvcSec = (statusData && statusData.service_check_interval_s)
+      ? Number(statusData.service_check_interval_s)
+      : (profKey === 'eco' ? 900 : (profKey === 'intensive' ? 60 : 300));
+    var baseSvcMin = Math.max(1, Math.round(baseSvcSec / 60));
 
     var topRow = el('div', 'mon-head-row');
     var svcTitle = el('div', 'mon-page-title');
     svcTitle.appendChild(el('h2', null, 'Сервисы'));
-    svcTitle.appendChild(el('span', 'mon-page-count', okSvcCnt + ' работают' + (failSvcCnt ? (' · ' + failSvcCnt + ' сбой') : (' · всего ' + visibleGroups.length))));
+    svcTitle.appendChild(el(
+      'span',
+      'mon-page-count',
+      okSvcCnt + ' работают' + (failSvcCnt ? (' · ' + failSvcCnt + ' сбой') : (' · всего ' + visibleGroups.length)) +
+      ' · проверка раз в ' + baseSvcMin + ' мин'
+    ));
     topRow.appendChild(svcTitle);
 
     var topActs = el('div', 'mon-actions');
@@ -1857,7 +1849,9 @@ export function renderMonitoring() {
       left.appendChild(makeServiceIcon(grp.icon || (cfg && cfg.icon) || ''));
       left.appendChild(el('strong', null, grp.group));
       left.appendChild(el('span', 'mon-pill ' + m[1], m[0]));
-      left.appendChild(el('small', 'hint', 'интервал: ' + (modeLabels[effMode] || effMode)));
+      if (effMode && effMode !== 'normal' && effMode !== 'inherit') {
+        left.appendChild(el('span', 'mon-pill mon-pill-muted', modeLabels[effMode] || effMode));
+      }
       sum.appendChild(left);
 
       var rKind = grp.route_kind || (cfg && cfg.route_kind) || '';
@@ -2911,14 +2905,13 @@ export function renderMonitoring() {
 
       var hActions = el('div', 'radar-head-actions');
       if (st.enabled && findings.length) {
-        var clearBtn = el('button', 'small ghost', 'Очистить разобранные');
-        clearBtn.type = 'button';
-        clearBtn.disabled = busyRadar;
-        clearBtn.addEventListener('click', function () {
-          var draftedDomains = draftQ.map(function (x) { return x.base_domain; });
-          postDismiss({ action: 'clear', domains: draftedDomains });
+        var clearAllBtn = el('button', 'small ghost', 'Очистить всё');
+        clearAllBtn.type = 'button';
+        clearAllBtn.disabled = busyRadar;
+        clearAllBtn.addEventListener('click', function () {
+          postDismiss({ action: 'clear_all' });
         });
-        hActions.appendChild(clearBtn);
+        hActions.appendChild(clearAllBtn);
       }
       var cfgLink = el('a', 'small', 'Настройки');
       cfgLink.href = '/settings/monitoring';
@@ -3287,6 +3280,15 @@ export function renderMonitoring() {
           });
           actSec.appendChild(toHc);
 
+          var dismBtn = el('button', 'small ghost', 'Убрать');
+          dismBtn.type = 'button';
+          dismBtn.disabled = busyRadar;
+          dismBtn.title = 'Убрать запись из списка без добавления в игнор';
+          dismBtn.addEventListener('click', function () {
+            postDismiss({ action: 'dismiss', domain: base });
+          });
+          actSec.appendChild(dismBtn);
+
           var ignBtn = el('button', 'small ghost', 'Игнорировать');
           ignBtn.type = 'button';
           ignBtn.disabled = busyRadar;
@@ -3355,6 +3357,7 @@ export function renderMonitoring() {
       readings.radarSnap = data;
       radarEnabled = !!data.enabled;
       radarNewCount = Number(data.new_count || 0);
+      syncRadarNavBadge();
       radarNewDomains = (data.findings || [])
         .filter(function (f) { return f && (f.verdict === 'group_ok' || f.verdict === 'node_ok'); })
         .map(function (f) { return f.base_domain; })
@@ -3752,12 +3755,6 @@ export function renderMonitoring() {
     updateHeader();
     syncRadarNavBadge();
 
-    if (overviewOnly && viewState.tab !== 'overview') {
-      // Снимок обзора не содержит адресов сервисов и данных редакторов.
-      // До полного ответа оставляем на экране последнюю сводку.
-      if (!loadingNow) { loadAll(); }
-      return;
-    }
     if (tabChanged || mountedTab !== viewState.tab) {
       clearNotice();
       mountedTab = viewState.tab;
@@ -3867,53 +3864,7 @@ export function renderMonitoring() {
       loadingNow = false;
       if (!alive()) { return; }
       if (cache !== readings) { loadAll(); return; }
-      if (!data || !data.status || !Array.isArray(data.nodes)) { throw new Error('Неполная сводка'); }
-      statusData = data.status;
-      nodesData = data.nodes;
-      servicesData = data.services || [];
-      serviceTargetsData = data.service_targets || {};
-      settingsData = data.settings || null;
-      subscriptionsData = data.subscriptions || [];
-      suggestionsCount = data.service_suggestions_count || 0;
-      radarEnabled = !!data.radar_enabled;
-      radarNewCount = Number(data.radar_new_count || 0);
-      radarNewDomains = Array.isArray(data.radar_new_domains) ? data.radar_new_domains : [];
-      switchesData = data.switches || [];
-      incidentsData = data.incidents || [];
-      lastRead = Date.now();
-      overviewOnly = false;
-      loaded = true;
-      // Оставляем только поля для обзора. Журнал, настройки, заметки,
-      // адреса проверок и ответы на команды не попадают в снимок.
-      cache.status = statusData;
-      cache.statusTime = lastRead;
-      cache.overview = {
-        time: lastRead, status: statusData, profile: settingsData && settingsData.profile,
-        radar_enabled: radarEnabled, radar_new_count: radarNewCount, radar_new_domains: radarNewDomains,
-        counts: { services: servicesData.length, subscriptions: subscriptionsData.length,
-          incidents: incidentsData.length },
-        nodes: nodesData.map(function (n) {
-          return { series_id: n.series_id, node_name: n.node_name, node_type: n.node_type,
-            provider_name: n.provider_name, last_ok: n.last_ok, quality: n.quality };
-        })
-      };
-      // Безопасный снимок всех вкладок мониторинга в памяти вкладки (без
-      // секретов уведомлений и без журналов; сбрасывается при выходе/401).
-      cache.monFull = {
-        time: lastRead,
-        status: statusData,
-        nodes: nodesData,
-        services: servicesData,
-        service_targets: serviceTargetsData,
-        settings: settingsData,
-        subscriptions: subscriptionsData,
-        service_suggestions_count: suggestionsCount,
-        radar_enabled: radarEnabled,
-        radar_new_count: radarNewCount,
-        radar_new_domains: radarNewDomains,
-        switches: switchesData,
-        incidents: incidentsData
-      };
+      useSnapshot(cacheMonitoringSummary(cache, data));
       showRefresh(false);
       loadNotifSummaryOnce();
       syncView(false);
@@ -3928,10 +3879,7 @@ export function renderMonitoring() {
     });
   }
 
-  var fullSnap = readings.monFull;
-  var snapshot = readings.overview;
-  if (fullSnap) {
-    overviewOnly = false;
+  function useSnapshot(fullSnap) {
     loaded = true;
     lastRead = fullSnap.time;
     statusData = fullSnap.status;
@@ -3946,17 +3894,9 @@ export function renderMonitoring() {
     radarNewDomains = Array.isArray(fullSnap.radar_new_domains) ? fullSnap.radar_new_domains : [];
     switchesData = fullSnap.switches;
     incidentsData = fullSnap.incidents;
-  } else if (snapshot && viewState.tab === 'overview') {
-    overviewOnly = loaded = true;
-    lastRead = snapshot.time;
-    statusData = snapshot.status;
-    nodesData = snapshot.nodes;
-    settingsData = { profile: snapshot.profile };
-    radarEnabled = !!snapshot.radar_enabled;
-    radarNewCount = Number(snapshot.radar_new_count || 0);
-    radarNewDomains = Array.isArray(snapshot.radar_new_domains) ? snapshot.radar_new_domains : [];
-    cachedCounts = snapshot.counts;
   }
+
+  if (readings.monFull) { useSnapshot(readings.monFull); }
   visibilityListener = function () {
     if (!alive()) { return; }
     var remaining = lastRead + POLL_MS - Date.now();

@@ -1,14 +1,11 @@
-// Раздел «Статистика» (/stats): KPI, кнопка запуска, живой прогресс,
+// Раздел «Статистика» (/stats): кнопка запуска, живой прогресс,
 // лента доступности по нодам и таблица доступности нод.
 
 import { app, bytesToMbit, card, clearApp, el, fetchJson, fetchReading, fmtMbit, invalidateStats, readings, showRefresh, warnRefresh, setLoading, showError, showNotYetMoved, statusLabel, viewGuard } from './app-core.js';
-import { applyUpdatesBadge } from './app-updates.js';
-import { describeState } from './app-monitoring.js';
-
 // ----- строка состояния прогона с кнопкой "Запустить сейчас" -----
 //
-// Узкая панель над KPI: состояние (идёт прогон / нет), время последнего
-// прогона, число прогонов в истории и кнопка ручного запуска. Пока идёт
+// Узкая панель над таблицей: состояние (идёт прогон / нет), время последнего
+// прогона и кнопка ручного запуска. Пока идёт
 // прогон, updateProgressCard() пишет сюда состояние замеров скорости и
 // двигает полосу прогресса под панелью (см. runBar ниже).
 
@@ -133,11 +130,11 @@ function buildNodeBreakdown() {
 
 var runBar = null;
 
-function renderRunBar(container, onRunning, lastRun, runsCount) {
+function renderRunBar(container, onRunning, lastRun) {
   // onRunning() - необязательный колбэк, вызывается, когда обнаружился
   // (при открытии страницы) или только что начался активный прогон -
   // им пользуется startProgressPolling() ниже (карточка "Идёт прогон").
-  // lastRun/runsCount не передаются, когда /api/stats ещё не готов -
+  // lastRun не передаётся, когда /api/stats ещё не готов -
   // тогда в панели только состояние и кнопка.
   var bar = el('div', 'run-bar');
   var row = el('div', 'run-bar-row');
@@ -152,8 +149,7 @@ function renderRunBar(container, onRunning, lastRun, runsCount) {
     return m;
   }
   var metaLast = metaItem('Последний прогон: ', '');
-  var metaCount = metaItem('Прогонов в истории: ', '');
-  function setMeta(lastRun, runsCount) {
+  function setMeta(lastRun) {
     var lastRunText = 'ещё не было';
     if (lastRun && lastRun.iso) {
       lastRunText = lastRun.iso;
@@ -171,12 +167,10 @@ function renderRunBar(container, onRunning, lastRun, runsCount) {
       }
     }
     metaLast.lastChild.textContent = lastRunText;
-    metaCount.lastChild.textContent = String(runsCount);
   }
-  if (runsCount !== undefined) {
-    setMeta(lastRun, runsCount);
+  if (lastRun !== undefined) {
+    setMeta(lastRun);
     row.appendChild(metaLast);
-    row.appendChild(metaCount);
   }
   var btn = el('button', 'submit', '\u25B6 Запустить сейчас');
   btn.type = 'button';
@@ -876,77 +870,30 @@ export function switchStatsView(path) {
   return true;
 }
 
-var NODE_VIEW_PATHS = {
-  summary: '/stats',
-  nodes: '/stats/nodes',
-  uptime: '/stats/availability'
-};
-
 function nodeViewFromPath(path) {
   if (path === '/stats/nodes') { return 'nodes'; }
   if (path === '/stats/availability') { return 'uptime'; }
-  if (path === '/stats' || path === '/') { return 'summary'; }
+  if (path === '/stats') { return 'summary'; }
   return null;
 }
 
-function syncNodeViewUrl(viewKey) {
-  var target = NODE_VIEW_PATHS[viewKey];
-  if (!target || typeof location === 'undefined' || typeof history === 'undefined') { return; }
-  if (location.pathname !== target && (location.pathname === '/' || location.pathname.indexOf('/stats') === 0)) {
-    history.replaceState(null, '', target + location.search);
-    if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
-      window.dispatchEvent(new CustomEvent('mst:nav-sync', { detail: target }));
-    }
-  }
-}
-
-function buildNodeTabs(views, onSelect) {
-  var tabs = el('div', 'xk-mode node-tabs');
-  tabs.setAttribute('role', 'tablist');
-  tabs.setAttribute('aria-label', 'Статистика нод');
-
-  function select(view, fromUser) {
+function bindNodeViews(views, onSelect) {
+  function select(view) {
+    if (!view) { view = views[0]; }
     nodeView = view.key;
     views.forEach(function (item) {
-      var active = item === view;
-      item.tab.setAttribute('aria-selected', String(active));
-      item.tab.tabIndex = active ? 0 : -1;
-      item.panel.hidden = !active;
+      item.panel.hidden = item !== view;
     });
-    if (fromUser) { syncNodeViewUrl(view.key); }
     onSelect(view);
   }
 
-  views.forEach(function (view, index) {
-    var tab = el('button', null, view.label);
-    tab.type = 'button';
-    tab.id = 'node-tab-' + view.key;
-    tab.setAttribute('role', 'tab');
+  views.forEach(function (view) {
     view.panel.id = 'node-panel-' + view.key;
-    view.panel.setAttribute('role', 'tabpanel');
-    view.panel.tabIndex = 0;
-    view.panel.setAttribute('aria-labelledby', tab.id);
-    tab.setAttribute('aria-controls', view.panel.id);
-    tab.addEventListener('click', function () { select(view, true); });
-    tab.addEventListener('keydown', function (e) {
-      var next;
-      if (e.key === 'ArrowRight') { next = (index + 1) % views.length; }
-      else if (e.key === 'ArrowLeft') { next = (index + views.length - 1) % views.length; }
-      else if (e.key === 'Home') { next = 0; }
-      else if (e.key === 'End') { next = views.length - 1; }
-      else { return; }
-      e.preventDefault();
-      select(views[next], true);
-      views[next].tab.focus();
-    });
-    view.tab = tab;
-    tabs.appendChild(tab);
   });
   selectStatsTab = function (key) {
-    select(views.find(function (view) { return view.key === key; }), false);
+    select(views.find(function (view) { return view.key === key; }));
   };
   selectStatsTab(nodeView);
-  return tabs;
 }
 
 function renderNodeStats(container, data) {
@@ -994,11 +941,10 @@ function renderNodeStats(container, data) {
     view.panel.appendChild(view.content);
     view.panel.appendChild(view.empty);
   });
-  var tabs = buildNodeTabs(views, function (view) {
+  bindNodeViews(views, function (view) {
     active = view;
     if (filtered) { refresh(); }
   });
-  container.appendChild(tabs);
   views.forEach(function (view) { container.appendChild(view.panel); });
   var filters = buildStabilityFilter(rows, function (selection) {
     filtered = selection;
@@ -1007,48 +953,8 @@ function renderNodeStats(container, data) {
   var heading = el('div', 'node-heading');
   heading.appendChild(container.querySelector('h2'));
   heading.appendChild(filters.counter);
-  container.insertBefore(heading, tabs);
+  container.insertBefore(heading, views[0].panel);
   container.insertBefore(filters.element, views[0].panel);
-}
-
-function buildKpiRow(runsCount, lastRun) {
-  var row = el('div', 'kpi-row');
-  function tile(label, value, id) {
-    var t = el('div', 'kpi');
-    if (id) { t.id = id; }
-    t.appendChild(el('div', 'kpi-label', label));
-    var v = el('div', 'kpi-value', value);
-    if (id) { v.id = id + 'Value'; }
-    t.appendChild(v);
-    return t;
-  }
-  row.appendChild(tile('ПРОГОНОВ В ИСТОРИИ', String(runsCount)));
-  row.appendChild(tile('ЖИВЫХ НОД', lastRun ? (lastRun.alive + '/' + lastRun.total) : '-'));
-  row.appendChild(tile('КАНАЛ', lastRun && lastRun.channel_bytes !== null && lastRun.channel_bytes !== undefined ? (fmtMbit(lastRun.channel_bytes) + ' Мбит/с') : '-'));
-  row.appendChild(tile('ПОРОГ', lastRun && lastRun.threshold_bytes !== null && lastRun.threshold_bytes !== undefined ? (fmtMbit(lastRun.threshold_bytes) + ' Мбит/с') : '-'));
-  row.appendChild(tile('ПОБЕДИТЕЛЕЙ', lastRun ? String(lastRun.winners) : '-'));
-  row.appendChild(tile('ОБНОВЛЕНИЕ', '-', 'kpiUpdateTile'));
-  return row;
-}
-
-function buildMonitoringStatusBar(monStatus) {
-  var info = describeState(monStatus);
-  var bar = card();
-  bar.classList.add('mon-stats-bar');
-  var left = el('div', 'mon-stats-bar-left');
-  left.appendChild(el('strong', null, 'Мониторинг'));
-  left.appendChild(el('span', 'mon-pill ' + info.cls, info.label));
-  var countText = (monStatus && typeof monStatus.series_count === 'number' && monStatus.series_count > 0)
-    ? ('нод в истории: ' + monStatus.series_count)
-    : info.detail;
-  left.appendChild(el('span', 'hint', countText));
-  bar.appendChild(left);
-  var openLink = el('a', 'mon-node-link', 'Открыть мониторинг →');
-  openLink.href = '/monitoring';
-  openLink.setAttribute('data-link', '');
-  openLink.addEventListener('click', function () { lastStatsScrollY = window.scrollY || 0; });
-  bar.appendChild(openLink);
-  return bar;
 }
 
 export function renderStats() {
@@ -1058,50 +964,38 @@ export function renderStats() {
   var alive = viewGuard();
   var generation = statsGeneration;
   var cache = readings;
-  var nodeCard, kpi, monitor;
+  var nodeCard;
   var refreshing = false;
 
-  function paint(data, providers, status, redrawNodes) {
-    var runsCount = data.runs && typeof data.runs.count === 'number' ? data.runs.count : 0;
+  function paint(data, providers) {
     var lastRun = data.last_run || null;
     var first = !nodeCard;
     if (first) {
       clearApp();
-      renderRunBar(app, function () { startProgressPolling(app, nodeCard); }, lastRun, runsCount);
+      renderRunBar(app, function () { startProgressPolling(app, nodeCard); }, lastRun);
       nodeCard = card('Статистика нод');
       nodeCard.classList.add('node-stats');
       app.appendChild(nodeCard);
     } else {
-      runBar.setMeta(lastRun, runsCount);
+      runBar.setMeta(lastRun);
     }
-    if (first || redrawNodes) {
-      if (kpi) { kpi.remove(); }
-      kpi = buildKpiRow(runsCount, lastRun);
-      app.insertBefore(kpi, monitor || nodeCard);
-      applyUpdatesBadge();
-      nodeProviders = providers.providers || {};
-      nodeSources = providers.sources || {};
-      var input = nodeCard.querySelector('.stability-search input');
-      var focused = input && input === document.activeElement;
-      var start = focused && input.selectionStart, end = focused && input.selectionEnd;
-      var scroll = nodeCard.querySelector('.table-scroll');
-      var left = scroll && scroll.scrollLeft;
-      if (!first) {
-        detachTimeline();
-        selectStatsTab = null;
-        nodeCard.replaceChildren(el('h2', null, 'Статистика нод'));
-      }
-      renderNodeStats(nodeCard, data);
-      input = nodeCard.querySelector('.stability-search input');
-      if (focused && input) { input.focus({ preventScroll: true }); input.setSelectionRange(start, end); }
-      scroll = nodeCard.querySelector('.table-scroll');
-      if (left && scroll) { scroll.scrollLeft = left; }
+    nodeProviders = providers.providers || {};
+    nodeSources = providers.sources || {};
+    var input = nodeCard.querySelector('.stability-search input');
+    var focused = input && input === document.activeElement;
+    var start = focused && input.selectionStart, end = focused && input.selectionEnd;
+    var scroll = nodeCard.querySelector('.table-scroll');
+    var left = scroll && scroll.scrollLeft;
+    if (!first) {
+      detachTimeline();
+      selectStatsTab = null;
+      nodeCard.replaceChildren(el('h2', null, 'Статистика нод'));
     }
-    if (status) {
-      if (monitor) { monitor.remove(); }
-      monitor = buildMonitoringStatusBar(status);
-      app.insertBefore(monitor, nodeCard);
-    }
+    renderNodeStats(nodeCard, data);
+    input = nodeCard.querySelector('.stability-search input');
+    if (focused && input) { input.focus({ preventScroll: true }); input.setSelectionRange(start, end); }
+    scroll = nodeCard.querySelector('.table-scroll');
+    if (left && scroll) { scroll.scrollLeft = left; }
     if (first && lastStatsScrollY > 0) {
       window.scrollTo(0, lastStatsScrollY);
       lastStatsScrollY = 0;
@@ -1113,31 +1007,27 @@ export function renderStats() {
     var now = Date.now();
     var statsDue = cache.statsDirty || !cache.stats || now - cache.statsTime >= 60000;
     var providersDue = !cache.providers || now - cache.providersTime >= 300000;
-    var statusDue = !cache.status || now - cache.statusTime >= 15000;
-    if (!statsDue && !providersDue && !statusDue) { return; }
+    if (!statsDue && !providersDue) { return; }
     refreshing = true;
     if (cache.stats) { showRefresh(true); }
     Promise.all([
       statsDue ? fetchReading('/api/stats') : cache.stats,
-      providersDue ? fetchReading('/api/node-providers')['catch'](function () { return null; }) : cache.providers,
-      statusDue ? fetchReading('/api/v1/monitoring/status')['catch'](function () { return null; }) : cache.status
+      providersDue ? fetchReading('/api/node-providers')['catch'](function () { return null; }) : cache.providers
     ]).then(function (responses) {
       refreshing = false;
       if (!alive() || generation !== statsGeneration) { return; }
       if (cache !== readings) { renderStats(); return; }
       showRefresh(false);
-      var data = responses[0], providers = responses[1], status = responses[2];
+      var data = responses[0], providers = responses[1];
       if (!data || typeof data !== 'object' || Array.isArray(data)) { throw new Error('Некорректная статистика'); }
       var updated = Date.now();
-      paint(data, providers || cache.providers || {}, status || cache.status, statsDue || providersDue);
+      paint(data, providers || cache.providers || {});
       if (statsDue) { cache.stats = data; cache.statsTime = updated; cache.statsDirty = false; }
       if (providersDue && providers) {
         cache.providers = { providers: providers.providers, sources: providers.sources };
         cache.providersTime = updated;
       }
-      if (statusDue && status) { cache.status = status; cache.statusTime = updated; }
       if (providersDue && !providers && cache.providers) { warnRefresh(cache.providersTime, refresh); }
-      else if (statusDue && !status && cache.status) { warnRefresh(cache.statusTime, refresh); }
     })['catch'](function (err) {
       refreshing = false;
       if (!alive() || generation !== statsGeneration) { return; }
@@ -1157,7 +1047,7 @@ export function renderStats() {
         (cache.statsDirty || Date.now() - cache.statsTime >= 60000)) { refresh(); }
   };
   document.addEventListener('visibilitychange', refreshStats);
-  if (cache.stats) { paint(cache.stats, cache.providers || {}, cache.status, true); }
+  if (cache.stats) { paint(cache.stats, cache.providers || {}); }
   else { setLoading(); }
   refresh();
 }
