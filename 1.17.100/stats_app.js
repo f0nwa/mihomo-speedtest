@@ -16,7 +16,7 @@ import { configDirty, leaveConfig, renderConfig } from './app-config.js';
 import { renderXkeen, stopXkeenPolling, xkeenDirty } from './app-xkeen.js';
 import { filesDirty, renderFiles, stopFiles } from './app-files.js';
 import { renderDiag, stopDiagPolling } from './app-diag.js';
-import { renderMonitoring, resetMonitoringFilters, stopMonitoringPolling } from './app-monitoring.js';
+import { renderMonitoring, resetMonitoringFilters, stopMonitoringPolling, switchMonitoringView } from './app-monitoring.js';
 
 // Меню в два уровня по образцу Oh My Boot (internal/control/nav.go): разделы в
 // шапке (#mainNav, ссылки с data-section в stats_index.html), у раздела с
@@ -30,7 +30,12 @@ export var NAV_LAYOUT = [
     { path: '/stats/availability', label: 'Доступность', title: 'Статистика: Доступность' }
   ] },
   { id: 'monitoring', title: 'Мониторинг', pages: [
-    { path: '/monitoring', label: 'Мониторинг', title: 'Мониторинг' }
+    { path: '/monitoring', label: 'Обзор', title: 'Мониторинг' },
+    { path: '/monitoring/services', label: 'Сервисы', title: 'Мониторинг: Сервисы' },
+    { path: '/monitoring/nodes', label: 'Ноды', title: 'Мониторинг: Ноды' },
+    { path: '/monitoring/radar', label: 'Радар', title: 'Мониторинг: Радар' },
+    { path: '/monitoring/incidents', label: 'Инциденты', title: 'Мониторинг: Инциденты' },
+    { path: '/monitoring/tools', label: 'Инструменты', title: 'Мониторинг: Инструменты' }
   ] },
   { id: 'config', title: 'Конфиг', pages: [
     { path: '/config', label: 'Конфиг' },
@@ -54,8 +59,9 @@ export var NAV_LAYOUT = [
 
 // Старые адреса (закладки, ссылки из уведомлений) открывают новые страницы.
 export var PATH_ALIASES = {
-  '/diag': '/monitoring',
-  '/monitoring/diag': '/monitoring'
+  '/diag': '/monitoring/tools',
+  '/monitoring/diag': '/monitoring/tools',
+  '/monitoring/subscriptions': '/monitoring/nodes'
 };
 
 export function canonicalPath(path) {
@@ -160,9 +166,6 @@ function showPath(path) {
   if (raw.length > 1 && raw.charAt(raw.length - 1) === '/') { raw = raw.slice(0, -1); }
   var canon = canonicalPath(raw);
   var search = location.search;
-  if ((raw === '/diag' || raw === '/monitoring/diag') && !search) {
-    search = '?tab=tools';
-  }
   if (canon !== location.pathname || search !== location.search) {
     history.replaceState(null, '', canon + search);
   }
@@ -176,9 +179,6 @@ function navigate(path) {
   if (raw.length > 1 && raw.charAt(raw.length - 1) === '/') { raw = raw.slice(0, -1); }
   var canon = canonicalPath(raw);
   var search = nextUrl.search;
-  if ((raw === '/diag' || raw === '/monitoring/diag') && !search) {
-    search = '?tab=tools';
-  }
   if (canon === location.pathname && search === location.search) { return; }
   // Несохранённые правки на вкладке "Конфиг".
   if (configDirty() &&
@@ -227,6 +227,7 @@ function stopAllViews() {
 
 function render(path) {
   if (switchStatsView(path)) { return; }
+  if (switchMonitoringView(path)) { return; }
   nextView();
   stopAllViews();
   if (path === '/updates') { renderUpdates(); }
@@ -240,7 +241,7 @@ function render(path) {
   else if (path === '/xkeen') { renderXkeen(); }
   else if (path === '/files') { renderFiles(); }
   else if (path === '/monitoring/diag') { renderDiag(); }
-  else if (path === '/monitoring') { renderMonitoring(); }
+  else if (path === '/monitoring' || path.indexOf('/monitoring/') === 0) { renderMonitoring(); }
   else { renderStats(); }
   if (path !== '/updates') { refreshUpdatesBadge(); }
 }

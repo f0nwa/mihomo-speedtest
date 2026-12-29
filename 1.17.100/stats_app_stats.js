@@ -29,7 +29,7 @@ function nodeCell(name) {
   var sub = el('div', 'node-sub-row');
   sub.appendChild(el('small', 'node-provider', providerLabel(name)));
   var link = el('a', 'mon-node-link', 'Мониторинг');
-  link.href = '/monitoring?node=' + encodeURIComponent(String(name || ''));
+  link.href = '/monitoring/nodes?node=' + encodeURIComponent(String(name || ''));
   link.setAttribute('data-link', '');
   link.addEventListener('click', function () { lastStatsScrollY = window.scrollY || 0; });
   sub.appendChild(link);
