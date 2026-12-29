@@ -206,6 +206,19 @@ class MonitoringApiHttpTests(unittest.TestCase):
             actions = [line.strip() for line in fh if line.strip()]
         self.assertEqual(actions, ["start", "stop"])
 
+        # Если worker.pid указывает на живой процесс, но heartbeat остался от старого/остановленного
+        # процесса (running=false), повторный start должен вызвать restart вместо холостого start.
+        with open(os.path.join(self.mon_rt, "worker.pid"), "w", encoding="utf-8") as fh:
+            fh.write(str(os.getpid()))
+        with open(os.path.join(self.mon_rt, "heartbeat.json"), "w", encoding="utf-8") as fh:
+            json.dump({"pid": 999999, "running": False}, fh)
+        st, res = self._req("POST", "/api/v1/monitoring/control", csrf=True, body={"action": "start"})
+        self.assertEqual(st, 200)
+        self.assertTrue(res["ok"])
+        with open(self.init_log, "r", encoding="utf-8") as fh:
+            actions2 = [line.strip() for line in fh if line.strip()]
+        self.assertEqual(actions2, ["start", "stop", "restart"])
+
     def test_ten_concurrent_tabs_make_zero_mihomo_calls(self):
         errors = []
 

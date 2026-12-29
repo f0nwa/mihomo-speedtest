@@ -496,6 +496,36 @@ w.main()
         self.assertEqual(subs[0]["name"], "sub_a")
         self.assertEqual(subs[0]["active_count"], 1)
 
+    def test_run_loop_writes_running_heartbeat_before_first_tick_finishes(self):
+        cfg = self._cfg("early_hb")
+        hb_path = os.path.join(cfg.tmp_dir, "heartbeat.json")
+        os.makedirs(cfg.tmp_dir, exist_ok=True)
+        # Имитируем старый heartbeat от предыдущего остановленного PID
+        with open(hb_path, "w", encoding="utf-8") as fh:
+            json.dump({"pid": 12345, "running": False}, fh)
+
+        entered = threading.Event()
+        release = threading.Event()
+        worker = MonitoringWorker(self.client, cfg)
+        orig_run_once = worker.run_once
+
+        def slow_first_tick():
+            entered.set()
+            release.wait(timeout=3.0)
+            return orig_run_once()
+
+        worker.run_once = slow_first_tick
+        t = threading.Thread(target=lambda: worker.run_loop(max_ticks=1), daemon=True)
+        t.start()
+        self.assertTrue(entered.wait(timeout=2.0))
+        with open(hb_path, "r", encoding="utf-8") as fh:
+            hb_mid = json.load(fh)
+        self.assertTrue(hb_mid["running"])
+        self.assertEqual(hb_mid["pid"], os.getpid())
+        release.set()
+        t.join(timeout=3.0)
+        self.assertFalse(t.is_alive())
+
 
 suite = unittest.defaultTestLoader.loadTestsFromTestCase(MonitoringWorkerTests)
 result = unittest.TextTestRunner(verbosity=2).run(suite)

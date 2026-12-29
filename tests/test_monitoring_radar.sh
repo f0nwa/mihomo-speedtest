@@ -750,6 +750,14 @@ with tempfile.TemporaryDirectory() as tmp:
             radar_check_provider_fn=lambda: True,
             radar_reload_provider_fn=lambda: (prov_ok.__setitem__("reloads", prov_ok["reloads"] + 1) or True),
         )
+        # 0) Первый тик воркера при включённом радаре и ПУСТОЙ очереди кандидатов
+        # (регрессия дедлока: ab_changed=True при пустой _verify_queue не должен вызывать _save_snapshot под self._lock)
+        first_tick_err = []
+        t_tick = threading.Thread(target=lambda: (w2.run_once() and None), daemon=True)
+        t_tick.start()
+        t_tick.join(timeout=2.0)
+        assert not t_tick.is_alive(), "Deadlock in RadarRuntime.step() on empty verify_queue when ab_changed=True!"
+
         # 1) Новый домен из MATCH -> должен попасть в mst-auto-bypass.txt
         for i in range(3):
             w2.radar.ingest_signal(RadarSignal("api2.cursor.com", 443, "dial_error", "timeout", ab_clk["now"] + i * 3.0))
