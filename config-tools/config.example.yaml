@@ -363,6 +363,11 @@ rule-providers:
     behavior: classical
     payload:
       - DOMAIN-SUFFIX,2ip.io
+  mst_auto_bypass:
+    type: file
+    behavior: domain
+    format: text
+    path: ./rule-providers/mst-auto-bypass.txt
 # --- Правила ---
 rules:
   - RULE-SET,adlist@domain,REJECT # Блокировка рекламы
@@ -514,4 +519,5 @@ rules:
   - RULE-SET,gcore@ipcidr,CDN
   - RULE-SET,cdn77@ipcidr,CDN
   # --- SERVICE_RULES:END ---
+  - RULE-SET,mst_auto_bypass,Заблок. сервисы
   - MATCH,DIRECT

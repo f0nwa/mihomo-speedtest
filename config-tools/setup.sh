@@ -602,6 +602,12 @@ main() {
 
   ui_ok "Новый config.yaml собран из шаблона"
 
+  # Гарантируем файл провайдера mst_auto_bypass до проверки mihomo -t.
+  if [ ! -f "$MIHOMO_DIR/rule-providers/mst-auto-bypass.txt" ]; then
+    mkdir -p "$MIHOMO_DIR/rule-providers" 2>/dev/null || true
+    printf '# managed by mihomo-speedtest radar\n' > "$MIHOMO_DIR/rule-providers/mst-auto-bypass.txt" 2>/dev/null || true
+  fi
+
   # Без нод конфиг заведомо не запустить (группам нечего выбирать): ни
   # mihomo -t, ни запуск ядра - их сделает веб-интерфейс, когда нода появится.
   if [ "$no_nodes" = 0 ] && ! ui_run "Проверка конфига (mihomo -t)" "$BIN" -t -d "$MIHOMO_DIR" -f "$rendered"; then

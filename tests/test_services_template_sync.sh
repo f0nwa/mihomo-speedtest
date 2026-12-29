@@ -39,7 +39,16 @@ mv "$WORK/before-noquic.txt" "$WORK/before-current.txt"
 awk -F'\t' '$1 == "fresh" { print "  - " $3 }' "$TOOLS/services.default.tsv" > "$WORK/fresh.txt"
 awk -F'\t' '$1 == "fresh" && match($3, /RULE-SET,[^,]+/) { print substr($3, RSTART + 9, RLENGTH - 9) }' "$TOOLS/services.default.tsv" |
   while read -r n; do grep "^  $n: " "$TEMPLATE" || true; done >> "$WORK/fresh.txt"
-strip "$TEMPLATE" | grep -v -x -F -f "$WORK/fresh.txt" > "$WORK/after.txt" || true
+strip "$TEMPLATE" | grep -v -x -F -f "$WORK/fresh.txt" |
+  awk '
+    /^  mst_auto_bypass:$/ { skip=1; next }
+    skip && /^    / { next }
+    { skip=0 }
+    /^  - RULE-SET,mst_auto_bypass,Заблок\. сервисы$/ { next }
+    { print }
+  ' > "$WORK/after.txt" || true
+grep -q '^  mst_auto_bypass:$' "$TEMPLATE" || fail "в шаблоне отсутствует провайдер mst_auto_bypass"
+grep -q '^  - RULE-SET,mst_auto_bypass,Заблок\. сервисы$' "$TEMPLATE" || fail "в шаблоне отсутствует правило RULE-SET,mst_auto_bypass"
 # правила gone убраны из шаблона после фикстуры; geox-url убран вместе с
 # последними правилами GEOSITE
 awk -F'\t' '$1 == "gone" { print "  - " $3 }' "$TOOLS/services.default.tsv" > "$WORK/gone.txt"
