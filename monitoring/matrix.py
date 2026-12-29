@@ -43,6 +43,7 @@ def resolve_selector_chain(
     *,
     shared_groups: Iterable[str] = DEFAULT_SHARED_GROUPS,
     allow_direct: bool = False,
+    allow_reject: bool = False,
 ) -> ChainResolution:
     """Разрешает цепочку от группы до конечного выхода и проверяет допустимость смены."""
     shared_set: Set[str] = set(shared_groups)
@@ -108,7 +109,7 @@ def resolve_selector_chain(
         cname = str(cand)
         if not cname:
             continue
-        if cname.upper() == "REJECT":
+        if cname.upper() in ("REJECT", "REJECT-DROP") and not allow_reject:
             continue
         if cname.upper() == "DIRECT" and not allow_direct:
             continue

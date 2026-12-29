@@ -75,6 +75,9 @@ grep -q 'mon-status-bar' "$JS" || fail "в Обзоре мониторинга �
 grep -q 'mon-sub-strip' "$JS" || fail "в Нодах должна быть встроенная полоса подписок .mon-sub-strip"
 grep -q 'mon-drawer-panel' "$JS" || fail "форма добавления адреса в Сервисах должна раскрываться в .mon-drawer-panel"
 grep -q 'mon-seg-tabs' "$JS" || fail "в Инструментах должен быть переключатель .mon-seg-tabs"
+grep -q '/api/v1/monitoring/group-options' "$JS" || fail "в Сервисах нет загрузки вариантов группы /api/v1/monitoring/group-options"
+grep -q 'mon-svc-route-bar' "$JS" || fail "в Сервисах нет панели переключения маршрута .mon-svc-route-bar"
+grep -q 'mon-route-dialog' "$JS" || fail "нет диалога выбора группы/ноды .mon-route-dialog"
 
 command -v node >/dev/null 2>&1 || { echo "SKIP test_monitoring_ui (node): нет node"; echo "OK test_monitoring_ui"; exit 0; }
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT

@@ -132,6 +132,56 @@ class SafeSelectorSwitcherTests(unittest.TestCase):
         self.assertFalse(rev2.ok)
         self.assertEqual(rev2.reason, "config_changed")
 
+    def test_manual_permanent_switch_supports_direct_reject_and_supersedes_timer(self):
+        now_box = [1000.0]
+        proxies = {
+            "Discord": {
+                "type": "Selector",
+                "now": "DIRECT",
+                "all": ["DIRECT", "REJECT", "⚡ Быстрый пул", "Node-1"],
+            },
+            "⚡ Быстрый пул": {"type": "URLTest", "now": "Node-1", "all": ["Node-1"]},
+            "Node-1": {"type": "Vless"},
+        }
+
+        def put_fn(group, node):
+            if group in proxies and node in proxies[group].get("all", []):
+                proxies[group]["now"] = node
+                return True
+            return False
+
+        sw = SafeSelectorSwitcher(
+            os.path.join(TEST_ROOT, "manual_perm"),
+            get_proxies_fn=lambda: proxies,
+            put_selector_fn=put_fn,
+            allow_direct=True,
+            allow_reject=True,
+            now_fn=lambda: now_box[0],
+        )
+        # Сначала временное переключение на 30m
+        r1 = sw.switch(group_name="Discord", target_node="Node-1", duration_mode="30m", explicit_confirm=True)
+        self.assertTrue(r1.ok)
+        self.assertEqual(r1.intent.state, "active")
+
+        # Затем постоянное переключение на группу (как в Zashboard) снимает старый таймер
+        r2 = sw.switch(group_name="Discord", target_node="⚡ Быстрый пул", duration_mode="manual", explicit_confirm=True)
+        self.assertTrue(r2.ok)
+        self.assertEqual(r2.intent.state, "manual")
+        self.assertEqual(proxies["Discord"]["now"], "⚡ Быстрый пул")
+
+        # Даже после истечения 30 минут старый таймер не откатывает постоянный выбор
+        now_box[0] += 3600
+        self.assertEqual(sw.evaluate_due_reverts(), [])
+        self.assertEqual(proxies["Discord"]["now"], "⚡ Быстрый пул")
+
+        # Обратное переключение на DIRECT и REJECT также работает
+        r3 = sw.switch(group_name="Discord", target_node="DIRECT", duration_mode="manual", explicit_confirm=True)
+        self.assertTrue(r3.ok)
+        self.assertEqual(proxies["Discord"]["now"], "DIRECT")
+        r4 = sw.switch(group_name="Discord", target_node="REJECT", duration_mode="manual", explicit_confirm=True)
+        self.assertTrue(r4.ok)
+        self.assertEqual(proxies["Discord"]["now"], "REJECT")
+
 
 suite = unittest.defaultTestLoader.loadTestsFromTestCase(SafeSelectorSwitcherTests)
 result = unittest.TextTestRunner(verbosity=2).run(suite)
