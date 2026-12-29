@@ -912,7 +912,7 @@ def read_config_fast():
             raw = f.read()
     except OSError:
         return 500, {"ok": False, "error": "read_failed", "message": "Не удалось прочитать конфиг"}
-    digest = hashlib.sha256(raw).hexdigest()
+    digest = "%s-%d" % (hashlib.sha256(raw).hexdigest(), len(raw))
     text = raw.decode("utf-8", errors="replace")
     if text and not text.endswith("\n"):
         text += "\n"
@@ -1775,6 +1775,25 @@ def make_handler(docroot, state_dir=None, runtime_dir=None, app_dir=None):
                 sc, pl = monitoring_api.recheck_radar_domain(
                     body,
                     runtime_dir=paths["runtime_dir"],
+                )
+                self._send_json(sc, pl)
+                return
+
+            if sub == "radar/auto-bypass":
+                if self.command != "POST":
+                    self._send_json_with_headers(
+                        405, {"error": "method_not_allowed"}, (("Allow", "POST"),)
+                    )
+                    return
+                body = self._read_json()
+                if body is None:
+                    return
+                sc, pl = monitoring_api.manage_radar_auto_bypass(
+                    body,
+                    data_dir=paths["data_dir"],
+                    runtime_dir=paths["runtime_dir"],
+                    services_tsv=paths.get("services_tsv"),
+                    config_yaml=paths.get("config_yaml"),
                 )
                 self._send_json(sc, pl)
                 return

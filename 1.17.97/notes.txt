@@ -1,0 +1,1 @@
+Исправление: воркер радара сразу обновляет provider_ready в radar_findings.json после появления mst_auto_bypass в Mihomo

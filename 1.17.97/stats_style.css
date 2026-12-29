@@ -1260,16 +1260,31 @@ button.small.ghost:hover{color:var(--text);border-color:var(--control-hover);bac
 .radar-sys-fields{display:grid;grid-template-columns:repeat(2,minmax(0,240px));gap:12px;margin:12px 0}
 .radar-sys-field{display:flex;flex-direction:column;gap:5px}
 .radar-sys-field label{margin:0;font-size:12.5px;color:var(--muted)}
+.radar-sys-status{padding-top:6px}
+.ab-panel{margin-top:14px;padding:14px 16px;border:1px solid var(--accent-line);border-radius:8px;background:linear-gradient(180deg,rgba(28,46,47,.42),rgba(23,25,27,.85));display:flex;flex-direction:column;gap:12px}
+.ab-panel.is-warn{border-color:var(--warn-line);background:linear-gradient(180deg,rgba(41,34,22,.48),rgba(23,25,27,.85))}
+.ab-panel.is-off{border-color:var(--line);background:var(--bg)}
+.ab-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.ab-title{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.ab-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.ab-actions a.small{text-decoration:none;display:inline-flex;align-items:center;justify-content:center}
+.ab-list{display:flex;flex-direction:column;gap:8px}
+.ab-row{display:flex;align-items:center;justify-content:space-between;gap:10px 14px;flex-wrap:wrap;padding:10px 12px;border:1px solid var(--line);border-radius:6px;background:var(--card)}
+.ab-row-left{display:flex;flex-direction:column;gap:3px;min-width:0}
+.ab-dom-line{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.ab-dom{font-family:var(--font-mono);font-weight:700;font-size:14px;color:var(--text);word-break:break-all}
+.ab-meta{font-size:12px;color:var(--muted)}
+.ab-row-acts{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 @media (max-width:900px){
   .hc-row-main{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
 @media (max-width:660px){
-  .mon-actions button,.mon-periods button,.mon-status-btns button,.hc-filters button,.radar-act-main button,.radar-act-sec button{min-height:44px}
+  .mon-actions button,.mon-periods button,.mon-status-btns button,.hc-filters button,.radar-act-main button,.radar-act-sec button,.ab-row-acts button{min-height:44px}
   .mon-search,.mon-select{flex:1 1 100%}
   .mon-setting-item select{flex:0 0 auto}
   .hc-row-main,.radar-verdict-grid,.radar-sys-fields{grid-template-columns:minmax(0,1fr)}
-  .radar-act-main,.radar-act-sec{width:100%}
-  .radar-act-main>*{flex:1 1 auto}
+  .radar-act-main,.radar-act-sec,.ab-row-acts{width:100%}
+  .radar-act-main>*,.ab-row-acts>*{flex:1 1 auto}
   .hc-table-wrap{border:0;background:transparent}
   .hc-table,.hc-table tbody,.hc-table tr,.hc-table td{display:block;width:100%;min-width:0;white-space:normal}
   .hc-table thead{display:none}

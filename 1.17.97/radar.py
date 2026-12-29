@@ -2156,17 +2156,20 @@ class RadarRuntime:
         mono_s = self._mono()
         wall_s = self._now()
 
+        ab_changed = False
         if prefs_changed or (mono_s - self._last_ab_sync_mono) >= AUTO_BYPASS_SYNC_INTERVAL_S:
             self._last_ab_sync_mono = mono_s
-            self.auto_bypass.sync(
+            prev_ready = self.auto_bypass._provider_ready
+            sync_changed = self.auto_bypass.sync(
                 enabled=ab_enabled,
                 ignored=self._prefs.get("ignored") or (),
                 refresh_provider=True,
             )
+            ab_changed = bool(sync_changed or (self.auto_bypass._provider_ready != prev_ready))
 
         if not enabled or self._suspended:
             self._stop_log_stream()
-            if prefs_changed:
+            if prefs_changed or ab_changed:
                 self._save_snapshot()
             return None
 
@@ -2184,13 +2187,13 @@ class RadarRuntime:
 
         # Обработка не более 1 кандидата из очереди за verify_interval_s под координатором
         if global_outage or (mono_s - self._last_verify_mono) < self._verify_interval_s:
-            if prefs_changed:
+            if prefs_changed or ab_changed:
                 self._save_snapshot()
             return None
 
         with self._lock:
             if not self._verify_queue:
-                if prefs_changed:
+                if prefs_changed or ab_changed:
                     self._save_snapshot()
                 return None
             trigger = self._verify_queue[0]
