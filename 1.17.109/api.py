@@ -608,8 +608,12 @@ def read_service_suggestions(
 VALID_PROFILES = ("eco", "balanced", "intensive")
 
 
+def _parse_env_bool(val: str) -> bool:
+    return str(val or "").strip().lower() in ("1", "true", "yes", "on")
+
+
 def read_monitoring_settings(*, env_path: str) -> Dict[str, Any]:
-    """Читает профиль нагрузки и стратегию быстрого пула из monitoring.env."""
+    """Читает профиль нагрузки, проверку DIRECT и стратегию быстрого пула из monitoring.env."""
     from monitoring.pool_strategies import STRATEGIES, load_selected_strategy
     from monitoring.scheduler import ProfileSpec
     from monitoring.worker import default_profile_for_host
@@ -617,6 +621,7 @@ def read_monitoring_settings(*, env_path: str) -> Dict[str, Any]:
     fallback_prof = default_profile_for_host()
     raw_prof = _read_env_value(env_path, "MONITORING_PROFILE", fallback_prof).lower()
     profile = raw_prof if raw_prof in VALID_PROFILES else fallback_prof
+    check_direct = _parse_env_bool(_read_env_value(env_path, "MONITORING_CHECK_DIRECT", "0"))
     profiles_meta = []
     for pid, title in (("eco", "Эко"), ("balanced", "Сбалансированный"), ("intensive", "Интенсивный")):
         spec = ProfileSpec.preset(pid)
@@ -631,13 +636,14 @@ def read_monitoring_settings(*, env_path: str) -> Dict[str, Any]:
         "api_version": API_VERSION,
         "profile": profile,
         "profiles": profiles_meta,
+        "check_direct": check_direct,
         "pool_strategy": load_selected_strategy(env_path),
         "pool_strategies": list(STRATEGIES),
     }
 
 
 def update_monitoring_settings(body: Dict[str, Any], *, env_path: str) -> Tuple[int, Dict[str, Any]]:
-    """Сохраняет профиль нагрузки и/или стратегию быстрого пула в monitoring.env."""
+    """Сохраняет профиль нагрузки, проверку DIRECT и/или стратегию быстрого пула в monitoring.env."""
     from monitoring.pool_strategies import STRATEGIES
 
     updates: Dict[str, str] = {}
@@ -646,6 +652,8 @@ def update_monitoring_settings(body: Dict[str, Any], *, env_path: str) -> Tuple[
         if prof not in VALID_PROFILES:
             return 400, {"api_version": API_VERSION, "ok": False, "error": f"Неизвестный профиль: {prof}"}
         updates["MONITORING_PROFILE"] = prof
+    if "check_direct" in body and body["check_direct"] is not None:
+        updates["MONITORING_CHECK_DIRECT"] = "1" if bool(body["check_direct"]) else "0"
     if "pool_strategy" in body and body["pool_strategy"] is not None:
         strat = str(body["pool_strategy"]).strip()
         if strat not in STRATEGIES:
@@ -1209,6 +1217,25 @@ def _update_cached_service_route(
         pass
 
 
+def _prune_radar_findings_for_group(runtime_dir: Optional[str], group_name: str) -> None:
+    """Убирает устаревшие находки радара для группы, переключённой с DIRECT на прокси."""
+    if not runtime_dir or not group_name:
+        return
+    try:
+        from monitoring.radar import load_radar_findings, save_radar_findings
+
+        snap = load_radar_findings(runtime_dir)
+        old_findings = [f for f in (snap.get("findings") or []) if isinstance(f, dict)]
+        kept = [f for f in old_findings if str(f.get("source_group") or "") != group_name]
+        if len(kept) == len(old_findings):
+            return
+        snap["findings"] = kept
+        snap["new_count"] = sum(1 for f in kept if f.get("verdict") in ("group_ok", "node_ok"))
+        save_radar_findings(runtime_dir, snap)
+    except OSError:
+        pass
+
+
 def execute_manual_switch(
     body: Dict[str, Any],
     *,
@@ -1249,6 +1276,8 @@ def execute_manual_switch(
         )
         if out.ok and runtime_dir:
             _update_cached_service_route(runtime_dir, group, get_px())
+            if target_node.upper() not in ("DIRECT", "REJECT", "REJECT-DROP"):
+                _prune_radar_findings_for_group(runtime_dir, group)
     except OSError as exc:
         return 503, {"api_version": API_VERSION, "ok": False, "error": str(exc)}
 
@@ -1700,25 +1729,28 @@ def dismiss_radar_finding(
         return 400, {"api_version": API_VERSION, "ok": False, "error": "invalid_request"}
 
     action = str(body.get("action") or "dismiss").strip().lower()
-    if action not in ("dismiss", "ignore", "unignore", "clear"):
+    if action not in ("dismiss", "ignore", "unignore", "clear", "clear_all"):
         return 400, {"api_version": API_VERSION, "ok": False, "error": "invalid_action"}
 
     prefs = load_radar_prefs(data_dir)
     snap = load_radar_findings(runtime_dir)
     findings = [f for f in (snap.get("findings") or []) if isinstance(f, dict)]
 
-    if action == "clear":
-        raw_doms = body.get("domains")
-        drop_set = set()
-        if isinstance(raw_doms, list):
-            for d in raw_doms:
-                nd = normalize_domain(d)
-                if nd:
-                    drop_set.add(extract_base_domain(nd) or nd)
-        findings = [
-            f for f in findings
-            if f.get("verdict") != "unresolved" and str(f.get("base_domain") or "") not in drop_set
-        ]
+    if action in ("clear", "clear_all"):
+        if action == "clear_all":
+            findings = []
+        else:
+            raw_doms = body.get("domains")
+            drop_set = set()
+            if isinstance(raw_doms, list):
+                for d in raw_doms:
+                    nd = normalize_domain(d)
+                    if nd:
+                        drop_set.add(extract_base_domain(nd) or nd)
+            findings = [
+                f for f in findings
+                if f.get("verdict") != "unresolved" and str(f.get("base_domain") or "") not in drop_set
+            ]
         snap["findings"] = findings
         snap["new_count"] = sum(1 for f in findings if f.get("verdict") in ("group_ok", "node_ok"))
         try:
