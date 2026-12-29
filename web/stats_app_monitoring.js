@@ -1621,11 +1621,21 @@ export function renderMonitoring() {
 
     var okSvcCnt = visibleGroups.filter(function (g) { return g.status === 'ok'; }).length;
     var failSvcCnt = visibleGroups.filter(function (g) { return g.status === 'fail' || g.status === 'partial'; }).length;
+    var profKey = (settingsData && settingsData.profile) || (statusData && statusData.profile) || 'balanced';
+    var baseSvcSec = (statusData && statusData.service_check_interval_s)
+      ? Number(statusData.service_check_interval_s)
+      : (profKey === 'eco' ? 900 : (profKey === 'intensive' ? 60 : 300));
+    var baseSvcMin = Math.max(1, Math.round(baseSvcSec / 60));
 
     var topRow = el('div', 'mon-head-row');
     var svcTitle = el('div', 'mon-page-title');
     svcTitle.appendChild(el('h2', null, 'Сервисы'));
-    svcTitle.appendChild(el('span', 'mon-page-count', okSvcCnt + ' работают' + (failSvcCnt ? (' · ' + failSvcCnt + ' сбой') : (' · всего ' + visibleGroups.length))));
+    svcTitle.appendChild(el(
+      'span',
+      'mon-page-count',
+      okSvcCnt + ' работают' + (failSvcCnt ? (' · ' + failSvcCnt + ' сбой') : (' · всего ' + visibleGroups.length)) +
+      ' · проверка раз в ' + baseSvcMin + ' мин'
+    ));
     topRow.appendChild(svcTitle);
 
     var topActs = el('div', 'mon-actions');
@@ -1857,7 +1867,9 @@ export function renderMonitoring() {
       left.appendChild(makeServiceIcon(grp.icon || (cfg && cfg.icon) || ''));
       left.appendChild(el('strong', null, grp.group));
       left.appendChild(el('span', 'mon-pill ' + m[1], m[0]));
-      left.appendChild(el('small', 'hint', 'интервал: ' + (modeLabels[effMode] || effMode)));
+      if (effMode && effMode !== 'normal' && effMode !== 'inherit') {
+        left.appendChild(el('span', 'mon-pill mon-pill-muted', modeLabels[effMode] || effMode));
+      }
       sum.appendChild(left);
 
       var rKind = grp.route_kind || (cfg && cfg.route_kind) || '';
