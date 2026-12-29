@@ -2191,12 +2191,14 @@ class RadarRuntime:
                 self._save_snapshot()
             return None
 
+        trigger: Optional[RadarTrigger] = None
         with self._lock:
-            if not self._verify_queue:
-                if prefs_changed or ab_changed:
-                    self._save_snapshot()
-                return None
-            trigger = self._verify_queue[0]
+            if self._verify_queue:
+                trigger = self._verify_queue[0]
+        if trigger is None:
+            if prefs_changed or ab_changed:
+                self._save_snapshot()
+            return None
 
         acq = self.coordinator.acquire("monitoring_active")
         if not acq.acquired or acq.lease is None:
