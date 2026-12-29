@@ -1231,9 +1231,8 @@ export function renderMonitoring() {
     durLbl.htmlFor = 'mon-switch-dur';
     var selDur = el('select');
     selDur.id = 'mon-switch-dur';
-    var durs = [['30m', 'На 30 минут'], ['1h', 'На 1 час'], ['3h', 'На 3 часа']];
+    var durs = [['manual', 'Постоянно (как в Zashboard)'], ['30m', 'На 30 минут'], ['1h', 'На 1 час'], ['3h', 'На 3 часа']];
     if (canVerifyPrev) { durs.push(['until_recovery', 'До восстановления прежнего маршрута']); }
-    durs.push(['manual', 'До ручного возврата']);
     durs.forEach(function (d) {
       var o = el('option', null, d[1]);
       o.value = d[0];
@@ -1282,6 +1281,231 @@ export function renderMonitoring() {
     dlg.addEventListener('close', function () { dlg.remove(); });
     document.body.appendChild(dlg);
     if (typeof dlg.showModal === 'function') { dlg.showModal(); }
+  }
+
+  function openGroupRouteDialog(groupName) {
+    var dlg = el('dialog', 'xk-dialog mon-switch-dialog mon-route-dialog');
+    var titleId = 'mon-route-title';
+    dlg.setAttribute('aria-labelledby', titleId);
+
+    var head = el('div', 'xk-head');
+    var titleEl = el('h3', 'mon-switch-title', 'Маршрут для «' + groupName + '»');
+    titleEl.id = titleId;
+    head.appendChild(titleEl);
+    head.appendChild(el('span', 'xk-grow'));
+    var closeX = el('button', 'xk-x', '✕');
+    closeX.type = 'button';
+    closeX.setAttribute('aria-label', 'Закрыть');
+    closeX.addEventListener('click', function () { dlg.close(); });
+    head.appendChild(closeX);
+    dlg.appendChild(head);
+
+    var body = el('div', 'mon-switch-body mon-route-body');
+    var statusMsg = el('p', 'hint', 'Загрузка вариантов группы из Mihomo…');
+    body.appendChild(statusMsg);
+    dlg.appendChild(body);
+
+    var foot = el('div', 'xk-foot mon-switch-foot');
+    var cancelBtn = el('button', 'theme-btn', 'Отмена');
+    cancelBtn.type = 'button';
+    cancelBtn.addEventListener('click', function () { dlg.close(); });
+    var okBtn = el('button', 'submit', 'Применить');
+    okBtn.type = 'button';
+    okBtn.disabled = true;
+    foot.appendChild(cancelBtn);
+    foot.appendChild(okBtn);
+    dlg.appendChild(foot);
+
+    dlg.addEventListener('close', function () { dlg.remove(); });
+    document.body.appendChild(dlg);
+    if (typeof dlg.showModal === 'function') { dlg.showModal(); }
+
+    fetchJson('/api/v1/monitoring/group-options?group=' + encodeURIComponent(groupName)).then(function (data) {
+      if (!dlg.isConnected) { return; }
+      while (body.firstChild) { body.removeChild(body.firstChild); }
+
+      if (!data || !data.eligible) {
+        var rMsg = (data && data.reason === 'shared_selector')
+          ? 'Эта группа относится к общим пулам и не переключается напрямую.'
+          : ('Группа недоступна для ручного переключения: ' + ((data && data.reason) || 'не Selector'));
+        body.appendChild(el('p', 'msg-err', rMsg));
+        return;
+      }
+
+      var currentNow = data.current_now || '';
+      var chain = (data.chain && data.chain.length > 1) ? data.chain.slice(1) : (currentNow ? [currentNow] : []);
+      var selected = currentNow;
+      var filterKind = 'all';
+      var query = '';
+
+      var curBox = el('div', 'mon-switch-current');
+      curBox.appendChild(document.createTextNode('Сейчас выбрано: '));
+      curBox.appendChild(el('strong', null, chain.length ? chain.join(' → ') : '-'));
+      body.appendChild(curBox);
+
+      var controls = el('div', 'mon-picker-controls');
+      var search = el('input', 'mon-search');
+      search.type = 'search';
+      search.placeholder = 'Поиск по группам и нодам…';
+      controls.appendChild(search);
+
+      var filterWrap = el('div', 'mon-status-btns');
+      var fBtns = {};
+      [['all', 'Все'], ['groups', 'Группы'], ['nodes', 'Ноды']].forEach(function (it) {
+        var b = el('button', 'small' + (it[0] === 'all' ? ' mon-btn-active' : ''), it[1]);
+        b.type = 'button';
+        b.addEventListener('click', function () {
+          filterKind = it[0];
+          Object.keys(fBtns).forEach(function (k) {
+            fBtns[k].className = 'small' + (k === filterKind ? ' mon-btn-active' : '');
+          });
+          drawList();
+        });
+        fBtns[it[0]] = b;
+        filterWrap.appendChild(b);
+      });
+      controls.appendChild(filterWrap);
+      body.appendChild(controls);
+
+      var scrollBox = el('div', 'mon-opt-scroll');
+      body.appendChild(scrollBox);
+
+      var durRow = el('div', 'mon-dur-row');
+      var durLbl = el('label', null, 'Срок действия');
+      durLbl.htmlFor = 'mon-route-dur';
+      var selDur = el('select');
+      selDur.id = 'mon-route-dur';
+      [
+        ['manual', 'Постоянно (как в Zashboard)'],
+        ['30m', 'На 30 минут (автовозврат)'],
+        ['1h', 'На 1 час (автовозврат)'],
+        ['3h', 'На 3 часа (автовозврат)']
+      ].forEach(function (d) {
+        var o = el('option', null, d[1]);
+        o.value = d[0];
+        selDur.appendChild(o);
+      });
+      durRow.appendChild(durLbl);
+      durRow.appendChild(selDur);
+      body.appendChild(durRow);
+
+      var dlgErr = el('p', 'msg-err', '');
+      dlgErr.hidden = true;
+      dlgErr.setAttribute('role', 'alert');
+      body.appendChild(dlgErr);
+
+      var specialItems = (data.special || []).map(function (s) {
+        return {
+          name: s.name,
+          sub: s.sub || '',
+          dot: s.name === 'DIRECT' ? 'mon-dot-info' : 'mon-dot-muted',
+          right: ''
+        };
+      });
+      var groupItems = (data.groups || []).map(function (g) {
+        return {
+          name: g.name,
+          sub: g.now ? ('Сейчас: ' + g.now) : (g.type || 'Группа'),
+          dot: 'mon-dot-ok',
+          right: ''
+        };
+      });
+      var nodeItems = (data.nodes || []).map(function (n) {
+        var subParts = [];
+        if (n.provider) { subParts.push(n.provider); }
+        if (n.type) { subParts.push(n.type); }
+        var dot = n.ok === true ? 'mon-dot-ok' : (n.ok === false ? 'mon-dot-err' : 'mon-dot-muted');
+        var right = n.delay_ms ? (Math.round(n.delay_ms) + ' мс') : (n.ok === false ? 'сбой' : '');
+        return { name: n.name, sub: subParts.join(' · '), dot: dot, right: right };
+      });
+
+      function appendSection(frag, title, items) {
+        var q = query.trim().toLowerCase();
+        var filtered = items.filter(function (it) {
+          return !q || (it.name + ' ' + it.sub).toLowerCase().indexOf(q) >= 0;
+        });
+        if (!filtered.length) { return 0; }
+        frag.appendChild(el('div', 'mon-opt-sec-title', title));
+        var list = el('div', 'mon-opt-list');
+        filtered.forEach(function (it) {
+          var row = el('button', 'mon-opt-row' + (selected === it.name ? ' is-sel' : ''));
+          row.type = 'button';
+          var left = el('div', 'mon-opt-left');
+          left.appendChild(el('span', 'mon-dot ' + it.dot));
+          var txt = el('div', 'mon-opt-txt');
+          txt.appendChild(el('div', 'mon-opt-name', it.name));
+          if (it.sub) { txt.appendChild(el('div', 'mon-opt-sub', it.sub)); }
+          left.appendChild(txt);
+          row.appendChild(left);
+
+          var right = el('div', 'mon-opt-right');
+          if (it.right) { right.appendChild(el('span', null, it.right)); }
+          if (it.name === currentNow) {
+            right.appendChild(el('span', 'mon-pill mon-pill-muted', 'текущий'));
+          }
+          row.appendChild(right);
+          row.addEventListener('click', function () {
+            selected = it.name;
+            drawList();
+          });
+          list.appendChild(row);
+        });
+        frag.appendChild(list);
+        return filtered.length;
+      }
+
+      function drawList() {
+        var frag = document.createDocumentFragment();
+        var total = 0;
+        if (filterKind === 'all' || filterKind === 'groups') {
+          total += appendSection(frag, 'Группы и прямые правила', specialItems.concat(groupItems));
+        }
+        if (filterKind === 'all' || filterKind === 'nodes') {
+          total += appendSection(frag, 'Отдельные ноды', nodeItems);
+        }
+        if (!total) {
+          frag.appendChild(el('p', 'hint', 'Подходящих вариантов не найдено.'));
+        }
+        replaceChildren(scrollBox, frag);
+        okBtn.disabled = !selected || selected === currentNow;
+      }
+
+      search.addEventListener('input', function () {
+        query = search.value;
+        drawList();
+      });
+
+      okBtn.addEventListener('click', function () {
+        if (!selected || selected === currentNow) { return; }
+        okBtn.disabled = true;
+        dlgErr.hidden = true;
+        fetchJson('/api/v1/monitoring/switch', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            group: groupName,
+            target_node: selected,
+            duration_mode: selDur.value,
+            can_verify_previous: false,
+            explicit_confirm: true
+          })
+        }).then(function () {
+          dlg.close();
+          if (alive()) { loadAll(); }
+        })['catch'](function (err) {
+          okBtn.disabled = false;
+          dlgErr.textContent = 'Не удалось переключить маршрут: ' + (err && err.message ? err.message : err);
+          dlgErr.hidden = false;
+        });
+      });
+
+      drawList();
+      search.focus();
+    })['catch'](function (err) {
+      if (!dlg.isConnected) { return; }
+      while (body.firstChild) { body.removeChild(body.firstChild); }
+      body.appendChild(el('p', 'msg-err', 'Не удалось загрузить варианты из Mihomo: ' + (err && err.message ? err.message : err)));
+    });
   }
 
   function postServiceTarget(payload, onDone) {
@@ -1397,11 +1621,21 @@ export function renderMonitoring() {
 
     var okSvcCnt = visibleGroups.filter(function (g) { return g.status === 'ok'; }).length;
     var failSvcCnt = visibleGroups.filter(function (g) { return g.status === 'fail' || g.status === 'partial'; }).length;
+    var profKey = (settingsData && settingsData.profile) || (statusData && statusData.profile) || 'balanced';
+    var baseSvcSec = (statusData && statusData.service_check_interval_s)
+      ? Number(statusData.service_check_interval_s)
+      : (profKey === 'eco' ? 900 : (profKey === 'intensive' ? 60 : 300));
+    var baseSvcMin = Math.max(1, Math.round(baseSvcSec / 60));
 
     var topRow = el('div', 'mon-head-row');
     var svcTitle = el('div', 'mon-page-title');
     svcTitle.appendChild(el('h2', null, 'Сервисы'));
-    svcTitle.appendChild(el('span', 'mon-page-count', okSvcCnt + ' работают' + (failSvcCnt ? (' · ' + failSvcCnt + ' сбой') : (' · всего ' + visibleGroups.length))));
+    svcTitle.appendChild(el(
+      'span',
+      'mon-page-count',
+      okSvcCnt + ' работают' + (failSvcCnt ? (' · ' + failSvcCnt + ' сбой') : (' · всего ' + visibleGroups.length)) +
+      ' · проверка раз в ' + baseSvcMin + ' мин'
+    ));
     topRow.appendChild(svcTitle);
 
     var topActs = el('div', 'mon-actions');
@@ -1623,9 +1857,7 @@ export function renderMonitoring() {
       });
       details.setAttribute('data-svc-hay', hayParts.join(' ').toLowerCase());
       details.setAttribute('data-svc-st', String(grp.status || 'unknown'));
-      details.open = (grp.group in svcOpenState)
-        ? svcOpenState[grp.group]
-        : (grp.status !== 'ok' && grp.status !== 'direct' && grp.status !== 'reject');
+      details.open = !!svcOpenState[grp.group];
       details.addEventListener('toggle', function () {
         svcOpenState[grp.group] = details.open;
       });
@@ -1635,7 +1867,9 @@ export function renderMonitoring() {
       left.appendChild(makeServiceIcon(grp.icon || (cfg && cfg.icon) || ''));
       left.appendChild(el('strong', null, grp.group));
       left.appendChild(el('span', 'mon-pill ' + m[1], m[0]));
-      left.appendChild(el('small', 'hint', 'интервал: ' + (modeLabels[effMode] || effMode)));
+      if (effMode && effMode !== 'normal' && effMode !== 'inherit') {
+        left.appendChild(el('span', 'mon-pill mon-pill-muted', modeLabels[effMode] || effMode));
+      }
       sum.appendChild(left);
 
       var rKind = grp.route_kind || (cfg && cfg.route_kind) || '';
@@ -1664,6 +1898,31 @@ export function renderMonitoring() {
         sum.appendChild(chip);
       }
       details.appendChild(sum);
+
+      // Панель текущего маршрута группы с прямым переключением через API Mihomo
+      var routeBar = el('div', 'mon-svc-route-bar');
+      var routeInfo = el('div', 'mon-svc-route-info');
+      routeInfo.appendChild(el('span', 'mon-svc-route-lbl', 'Текущий маршрут в Mihomo'));
+      var routeDisplay = rChain.length ? rChain.join(' → ') : (rLeaf || 'не определён');
+      routeInfo.appendChild(el('span', 'mon-svc-route-val', routeDisplay));
+      routeBar.appendChild(routeInfo);
+      var routeActs = el('div', 'mon-actions');
+      var switchRouteBtn = el('button', 'small primary-soft', 'Сменить маршрут');
+      switchRouteBtn.type = 'button';
+      switchRouteBtn.addEventListener('click', function () {
+        svcOpenState[grp.group] = true;
+        openGroupRouteDialog(grp.group);
+      });
+      routeActs.appendChild(switchRouteBtn);
+      var findBtnTop = el('button', 'small', altLoadingByGroup[grp.group] ? 'Ищу замену…' : 'Подобрать замену');
+      findBtnTop.type = 'button';
+      findBtnTop.disabled = !!altLoadingByGroup[grp.group];
+      findBtnTop.addEventListener('click', function () {
+        runFindAlternatives(grp.group);
+      });
+      routeActs.appendChild(findBtnTop);
+      routeBar.appendChild(routeActs);
+      details.appendChild(routeBar);
 
       // Объединяем живые результаты с только что добавленными (ещё не проверенными) адресами
       var targetMap = Object.create(null);
@@ -1744,14 +2003,6 @@ export function renderMonitoring() {
       var gAddBtn = el('button', 'small', 'Добавить');
       gAddBtn.type = 'submit';
       ed.appendChild(gAddBtn);
-
-      var findBtn = el('button', 'small', altLoadingByGroup[grp.group] ? 'Ищу замену…' : 'Подобрать замену');
-      findBtn.type = 'button';
-      findBtn.disabled = !!altLoadingByGroup[grp.group];
-      findBtn.addEventListener('click', function () {
-        runFindAlternatives(grp.group);
-      });
-      ed.appendChild(findBtn);
 
       ed.addEventListener('submit', function (ev) {
         ev.preventDefault();

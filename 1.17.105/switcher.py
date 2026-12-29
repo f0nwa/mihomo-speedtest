@@ -201,6 +201,7 @@ class SafeSelectorSwitcher:
         config_id_fn: Callable[[], str] = lambda: "default",
         shared_groups: Iterable[str] = DEFAULT_SHARED_GROUPS,
         allow_direct: bool = False,
+        allow_reject: bool = False,
         now_fn: Callable[[], float] = time.time,
     ) -> None:
         self.data_dir = os.path.abspath(data_dir)
@@ -211,6 +212,7 @@ class SafeSelectorSwitcher:
         self._config_id = config_id_fn
         self._shared_groups = tuple(shared_groups)
         self._allow_direct = bool(allow_direct)
+        self._allow_reject = bool(allow_reject)
         self._now = now_fn
 
     def load_intents(self) -> List[SwitchIntent]:
@@ -274,6 +276,7 @@ class SafeSelectorSwitcher:
             group_name,
             shared_groups=self._shared_groups,
             allow_direct=self._allow_direct,
+            allow_reject=self._allow_reject,
         )
         if not res.eligible:
             return SwitchOutcome(False, res.reason)
@@ -324,6 +327,7 @@ class SafeSelectorSwitcher:
             group_name,
             shared_groups=self._shared_groups,
             allow_direct=self._allow_direct,
+            allow_reject=self._allow_reject,
         )
         if after.current_now != target_node:
             intent.state = "failed"
@@ -331,7 +335,17 @@ class SafeSelectorSwitcher:
             self._upsert_intent(intent)
             return SwitchOutcome(False, "verify_mismatch", intent=intent)
 
-        intent.state = "active"
+        # Снимаем прежние активные таймеры этой же группы, чтобы они не откатили новый выбор
+        existing = self.load_intents()
+        changed_old = False
+        for old in existing:
+            if old.intent_id != intent.intent_id and old.group == group_name and old.state in ("active", "conflict"):
+                old.state = "superseded"
+                changed_old = True
+        if changed_old:
+            self._save_intents(existing)
+
+        intent.state = "manual" if duration_mode == "manual" else "active"
         self._upsert_intent(intent)
         return SwitchOutcome(True, "switched", intent=intent)
 
