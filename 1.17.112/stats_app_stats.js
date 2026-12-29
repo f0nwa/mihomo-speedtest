@@ -25,8 +25,8 @@ function nodeCell(name) {
   cell.appendChild(el('div', 'node-name', name));
   var sub = el('div', 'node-sub-row');
   sub.appendChild(el('small', 'node-provider', providerLabel(name)));
-  var link = el('a', 'mon-node-link', 'Мониторинг');
-  link.href = '/monitoring/nodes?node=' + encodeURIComponent(String(name || ''));
+  var link = el('a', 'mon-node-link', 'График');
+  link.href = '/nodes/online?node=' + encodeURIComponent(String(name || ''));
   link.setAttribute('data-link', '');
   link.addEventListener('click', function () { lastStatsScrollY = window.scrollY || 0; });
   sub.appendChild(link);
@@ -855,7 +855,7 @@ function buildStabilityTable(rows) {
 }
 
 // Выбор сохраняется при переходе между разделами и после завершения замера.
-var nodeView = 'summary';
+var nodeView = 'nodes';
 var statsSearch = null;
 var selectStatsTab = null;
 
@@ -871,9 +871,9 @@ export function switchStatsView(path) {
 }
 
 function nodeViewFromPath(path) {
-  if (path === '/stats/nodes') { return 'nodes'; }
-  if (path === '/stats/availability') { return 'uptime'; }
-  if (path === '/stats') { return 'summary'; }
+  if (path === '/nodes' || path === '/stats/nodes') { return 'nodes'; }
+  if (path === '/nodes/history' || path === '/stats/availability') { return 'uptime'; }
+  if (path === '/nodes/summary' || path === '/stats') { return 'summary'; }
   return null;
 }
 

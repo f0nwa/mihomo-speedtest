@@ -3,7 +3,7 @@
 // конструкторе конфига, блок «Исключения нод».
 
 import { app, card, clearApp, el, fetchJson, readings, setLoading, showError, showFormMessage, showNotYetMoved, showRefresh, viewGuard } from './app-core.js';
-import { describeState } from './app-monitoring.js';
+import { describeState, memoryCard, snapshotAge } from './app-monitoring.js';
 
 // ----- раздел "Настройки" (/api/settings) -----
 
@@ -750,6 +750,16 @@ export function renderSettingsMonitoring() {
       titleRow.appendChild(el('span', 'mon-pill ' + info.cls, info.label));
       left.appendChild(titleRow);
       left.appendChild(el('p', 'hint', info.detail));
+      if (st && st.running) {
+        var parts = [];
+        if (st.last_success_ts != null) { parts.push('снимок ' + snapshotAge(st, 0)); }
+        if (st.rss_kib != null) {
+          var mem = memoryCard(st);
+          parts.push('память ' + mem[1] + (mem[3] ? (' · ' + mem[2]) : ''));
+        }
+        if (st.poll_interval_s) { parts.push('опрос раз в ' + Math.round(st.poll_interval_s) + ' с'); }
+        if (parts.length) { left.appendChild(el('p', 'hint mon-status-meta', parts.join(' · '))); }
+      }
       head.appendChild(left);
 
       var actions = el('div', 'mon-actions');
@@ -838,6 +848,49 @@ export function renderSettingsMonitoring() {
         'hint',
         'Опрос API каждые ' + activeProfObj.poll_s + ' с · проверка сервисов раз в ' +
         Math.max(1, Math.round(activeProfObj.service_s / 60)) + ' мин · применяется воркером на лету.'
+      ));
+
+      var directSwitchLbl = el('label', 'cx-check-row radar-switch-lbl');
+      var directToggle = el('input');
+      directToggle.id = 'sys-mon-check-direct';
+      directToggle.type = 'checkbox';
+      directToggle.checked = !!cfg.check_direct;
+      directToggle.addEventListener('change', function () {
+        if (busyProfile) { return; }
+        busyProfile = true;
+        directToggle.disabled = true;
+        msg.className = 'hint';
+        msg.textContent = 'Сохранение…';
+        var nextVal = !!directToggle.checked;
+        fetchJson('/api/v1/monitoring/settings', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ check_direct: nextVal })
+        }).then(function () {
+          busyProfile = false;
+          directToggle.disabled = false;
+          if (alive()) {
+            loadAndRender(nextVal
+              ? 'Проверка DIRECT-сервисов включена и подхвачена воркером.'
+              : 'Проверка DIRECT-сервисов выключена.');
+          }
+        })['catch'](function (err) {
+          busyProfile = false;
+          directToggle.disabled = false;
+          directToggle.checked = !nextVal;
+          if (alive()) {
+            msg.className = 'msg-err';
+            msg.textContent = 'Не удалось сохранить настройку: ' + (err && err.message ? err.message : err);
+          }
+        });
+      });
+      directSwitchLbl.appendChild(directToggle);
+      directSwitchLbl.appendChild(el('span', null, 'Проверять сервисы на маршруте DIRECT'));
+      profCard.appendChild(directSwitchLbl);
+      profCard.appendChild(el(
+        'p',
+        'hint',
+        'Прямые HTTP-запросы с роутера по интервалу проверки сервисов (при сбое фиксируются инциденты). REJECT не проверяется.'
       ));
       profCard.appendChild(msg);
       app.appendChild(profCard);
