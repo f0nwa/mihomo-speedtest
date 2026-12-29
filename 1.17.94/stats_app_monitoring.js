@@ -2355,7 +2355,12 @@ export function renderMonitoring() {
           domWrap.appendChild(domLine);
 
           var subH = el('span', 'radar-subhost');
-          if (sample && sample !== base) {
+          if (f.source_group) {
+            subH.appendChild(document.createTextNode('группа '));
+            subH.appendChild(el('strong', null, '«' + f.source_group + '»'));
+            subH.appendChild(document.createTextNode(' сейчас направлена в DIRECT · хост '));
+            subH.appendChild(el('code', null, sample));
+          } else if (sample && sample !== base) {
             subH.appendChild(document.createTextNode('замечен хост '));
             subH.appendChild(el('code', null, sample));
             subH.appendChild(document.createTextNode(' -> правило на '));

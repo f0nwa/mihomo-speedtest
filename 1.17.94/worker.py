@@ -193,6 +193,8 @@ class MonitoringWorker:
         radar_enable_log_stream: bool = True,
         radar_verify_interval_s: float = 20.0,
         radar_min_span_s: float = 4.0,
+        radar_check_provider_fn: Optional[Callable[[], bool]] = None,
+        radar_reload_provider_fn: Optional[Callable[[], bool]] = None,
     ) -> None:
         self.client = client
         self.config = config
@@ -290,12 +292,15 @@ class MonitoringWorker:
             coordinator=self.coordinator,
             config_yaml=config_yaml,
             config_state_dir=config_state_dir,
+            mihomo_dir=mihomo_dir,
             now_fn=now_fn,
             mono_fn=mono_fn,
             log_fn=self._log,
             conns_fn=radar_conns_fn,
             direct_fn=radar_direct_fn or probe_direct_radar,
             probe_fn=radar_probe_fn,
+            check_provider_fn=radar_check_provider_fn,
+            reload_provider_fn=radar_reload_provider_fn,
             enable_log_stream=radar_enable_log_stream,
             verify_interval_s=radar_verify_interval_s,
             min_span_s=radar_min_span_s,

@@ -1070,6 +1070,7 @@ def read_summary(
         "radar_enabled": bool(radar_state.get("enabled", False)),
         "radar_new_count": int(radar_state.get("new_count", 0)),
         "radar_new_domains": radar_new_domains,
+        "radar_auto_bypass_count": int((radar_state.get("auto_bypass") or {}).get("active_count", 0)),
         "settings": read_monitoring_settings(env_path=env_path),
         "subscriptions": read_subscriptions(data_dir=data_dir)["subscriptions"],
         "switches": read_switches(data_dir=data_dir)["intents"],
@@ -1313,6 +1314,41 @@ def cancel_host_check() -> Tuple[int, Dict[str, Any]]:
     return sc, pl
 
 
+def _config_has_auto_bypass_provider(config_yaml: Optional[str]) -> bool:
+    """Пассивно проверяет наличие `mst_auto_bypass:` в config.yaml (0 запросов к Mihomo)."""
+    if not config_yaml or not os.path.isfile(config_yaml):
+        return False
+    try:
+        with open(config_yaml, "r", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                if line.lstrip().startswith("mst_auto_bypass:"):
+                    return True
+    except OSError:
+        pass
+    return False
+
+
+def _make_auto_bypass_manager(data_dir: str, config_yaml: Optional[str]):
+    from monitoring.mihomo_client import ControllerConfig, load_controller_config
+    from monitoring.radar import (
+        AUTO_BYPASS_RULES_REL,
+        AutoBypassManager,
+        ConfiguredDomainIndex,
+    )
+
+    cfg_path = config_yaml or os.path.join(os.environ.get("MIHOMO_DIR", "/opt/etc/mihomo"), "config.yaml")
+    mihomo_dir = os.path.dirname(cfg_path) if cfg_path else os.environ.get("MIHOMO_DIR", "/opt/etc/mihomo")
+    ctrl_cfg = load_controller_config(cfg_path) if os.path.isfile(cfg_path) else ControllerConfig()
+    base_dir = os.environ.get("DIR", "/opt/etc/mihomo-speedtest")
+    state_dir = os.environ.get("CONFIG_STATE_DIR", os.path.join(base_dir, "config-state"))
+    return AutoBypassManager(
+        ctrl_cfg,
+        data_dir=data_dir,
+        rules_path=os.path.join(mihomo_dir, AUTO_BYPASS_RULES_REL),
+        configured=ConfiguredDomainIndex(cfg_path, state_dir),
+    )
+
+
 def read_radar(
     *,
     data_dir: str,
@@ -1322,7 +1358,10 @@ def read_radar(
 ) -> Dict[str, Any]:
     """Возвращает состояние, настройки и находки радара (0 обращений к Mihomo)."""
     from monitoring.radar import (
+        DEFAULT_AUTO_BYPASS_TTL_H,
+        MAX_AUTO_BYPASS_ENTRIES,
         _matches_domain_set,
+        load_auto_bypass_state,
         load_radar_findings,
         load_radar_prefs,
     )
@@ -1350,6 +1389,34 @@ def read_radar(
     except Exception:
         service_names = []
 
+    now_s = int(time.time())
+    ab_raw = load_auto_bypass_state(data_dir).get("entries") or []
+    ab_entries: List[Dict[str, Any]] = []
+    for entry in ab_raw:
+        if not isinstance(entry, dict):
+            continue
+        exp = int(entry.get("expires_ts") or 0)
+        if exp > 0 and exp <= now_s:
+            continue
+        item_copy = dict(entry)
+        item_copy["remaining_s"] = max(0, exp - now_s) if exp > 0 else 0
+        ab_entries.append(item_copy)
+
+    snap_ab = snap.get("auto_bypass") if isinstance(snap.get("auto_bypass"), dict) else {}
+    if "provider_ready" in snap_ab:
+        provider_ready = bool(snap_ab.get("provider_ready"))
+    else:
+        provider_ready = _config_has_auto_bypass_provider(config_yaml)
+
+    auto_bypass = {
+        "enabled": bool(prefs.get("auto_bypass_enabled", False)),
+        "ttl_h": int(prefs.get("auto_bypass_ttl_h", DEFAULT_AUTO_BYPASS_TTL_H)),
+        "provider_ready": provider_ready,
+        "active_count": len(ab_entries),
+        "max_entries": MAX_AUTO_BYPASS_ENTRIES,
+        "entries": ab_entries,
+    }
+
     return {
         "api_version": API_VERSION,
         "enabled": bool(prefs.get("enabled", False)),
@@ -1362,6 +1429,7 @@ def read_radar(
         "new_count": new_count,
         "findings": findings,
         "services": service_names,
+        "auto_bypass": auto_bypass,
     }
 
 
@@ -1373,8 +1441,9 @@ def update_radar_config(
     services_tsv: Optional[str] = None,
     config_yaml: Optional[str] = None,
 ) -> Tuple[int, Dict[str, Any]]:
-    """Сохраняет включение/выключение и порог срабатывания радара в radar_prefs.json."""
+    """Сохраняет включение/выключение, порог и настройки автообхода в radar_prefs.json."""
     from monitoring.radar import (
+        VALID_AUTO_BYPASS_TTL_H,
         load_radar_findings,
         load_radar_prefs,
         save_radar_findings,
@@ -1405,11 +1474,31 @@ def update_radar_config(
         if ws < 30 or ws > 1800:
             return 400, {"api_version": API_VERSION, "ok": False, "error": "invalid_window_s"}
         cur["window_s"] = ws
+    if "auto_bypass_enabled" in body:
+        if not isinstance(body["auto_bypass_enabled"], bool):
+            return 400, {"api_version": API_VERSION, "ok": False, "error": "invalid_auto_bypass_enabled"}
+        cur["auto_bypass_enabled"] = body["auto_bypass_enabled"]
+    if "auto_bypass_ttl_h" in body:
+        try:
+            ttl_h = int(body["auto_bypass_ttl_h"])
+        except (TypeError, ValueError):
+            return 400, {"api_version": API_VERSION, "ok": False, "error": "invalid_auto_bypass_ttl_h"}
+        if ttl_h not in VALID_AUTO_BYPASS_TTL_H:
+            return 400, {"api_version": API_VERSION, "ok": False, "error": "invalid_auto_bypass_ttl_h"}
+        cur["auto_bypass_ttl_h"] = ttl_h
 
     try:
         saved = save_radar_prefs(data_dir, cur)
     except OSError as exc:
         return 500, {"api_version": API_VERSION, "ok": False, "error": str(exc)}
+
+    # При выключении автообхода (или всего радара) сразу очищаем временные правила
+    if not saved["enabled"] or not saved["auto_bypass_enabled"]:
+        try:
+            mgr = _make_auto_bypass_manager(data_dir, config_yaml)
+            mgr.clear()
+        except Exception:
+            pass
 
     # Синхронизируем флаг enabled в RAM-снимке, чтобы UI видел изменение мгновенно
     snap = load_radar_findings(runtime_dir)
@@ -1508,6 +1597,10 @@ def dismiss_radar_finding(
                     save_radar_prefs(data_dir, prefs)
                 except OSError as exc:
                     return 500, {"api_version": API_VERSION, "ok": False, "error": str(exc)}
+            try:
+                _make_auto_bypass_manager(data_dir, config_yaml).remove_domain(base)
+            except Exception:
+                pass
         elif action == "unignore":
             ign = [d for d in (prefs.get("ignored") or []) if d != base and d != norm]
             prefs["ignored"] = ign
@@ -1574,4 +1667,80 @@ def recheck_radar_domain(
         "api_version": API_VERSION,
         "ok": True,
         "queued": {"base_domain": base, "sample_host": sample},
+    }
+
+
+def manage_radar_auto_bypass(
+    body: Dict[str, Any],
+    *,
+    data_dir: str,
+    runtime_dir: str,
+    services_tsv: Optional[str] = None,
+    config_yaml: Optional[str] = None,
+) -> Tuple[int, Dict[str, Any]]:
+    """Управляет временными правилами mst_auto_bypass (add / remove / clear)."""
+    from monitoring.radar import (
+        DEFAULT_AUTO_BYPASS_TTL_H,
+        extract_base_domain,
+        load_radar_prefs,
+        normalize_domain,
+    )
+
+    if not isinstance(body, dict):
+        return 400, {"api_version": API_VERSION, "ok": False, "error": "invalid_request"}
+
+    action = str(body.get("action") or "").strip().lower()
+    if action not in ("add", "remove", "clear"):
+        return 400, {"api_version": API_VERSION, "ok": False, "error": "invalid_action"}
+
+    mgr = _make_auto_bypass_manager(data_dir, config_yaml)
+    prefs = load_radar_prefs(data_dir)
+    reason = "ok"
+
+    if action == "clear":
+        mgr.clear()
+    else:
+        norm = normalize_domain(body.get("domain"))
+        if not norm:
+            return 400, {"api_version": API_VERSION, "ok": False, "error": "invalid_domain"}
+        base = extract_base_domain(norm) or norm
+        if action == "remove":
+            mgr.remove_domain(base)
+        else:
+            sample = normalize_domain(body.get("sample_host")) or norm
+            ttl_h = int(prefs.get("auto_bypass_ttl_h", DEFAULT_AUTO_BYPASS_TTL_H))
+            delay_ms = body.get("delay_ms") if isinstance(body.get("delay_ms"), int) else None
+            ok_add, reason = mgr.add_domain(
+                base,
+                sample,
+                ttl_h=ttl_h,
+                delay_ms=delay_ms,
+                group=str(body.get("group") or "Заблок. сервисы"),
+                ignored=prefs.get("ignored") or (),
+            )
+            if not ok_add:
+                code = 409 if reason in ("provider_missing", "limit_reached") else 400
+                return code, {
+                    "api_version": API_VERSION,
+                    "ok": False,
+                    "error": reason,
+                    "radar": read_radar(
+                        data_dir=data_dir,
+                        runtime_dir=runtime_dir,
+                        services_tsv=services_tsv,
+                        config_yaml=config_yaml,
+                    ),
+                }
+
+    return 200, {
+        "api_version": API_VERSION,
+        "ok": True,
+        "action": action,
+        "reason": reason,
+        "radar": read_radar(
+            data_dir=data_dir,
+            runtime_dir=runtime_dir,
+            services_tsv=services_tsv,
+            config_yaml=config_yaml,
+        ),
     }

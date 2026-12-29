@@ -14,12 +14,14 @@
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+import base64
 import http.client
 import ipaddress
 import json
 import os
 import re
 import socket
+import struct
 import tempfile
 import threading
 import time
@@ -63,6 +65,14 @@ DEFAULT_STALL_AGE_S = 5.0
 RADAR_PREFS_FILENAME = "radar_prefs.json"
 RADAR_FINDINGS_FILENAME = "radar_findings.json"
 RADAR_RECHECK_FILENAME = "radar_recheck.json"
+RADAR_AUTO_BYPASS_FILENAME = "radar_auto_bypass.json"
+
+AUTO_BYPASS_PROVIDER = "mst_auto_bypass"
+AUTO_BYPASS_RULES_REL = os.path.join("rule-providers", "mst-auto-bypass.txt")
+VALID_AUTO_BYPASS_TTL_H = (6, 24, 72)
+DEFAULT_AUTO_BYPASS_TTL_H = 24
+MAX_AUTO_BYPASS_ENTRIES = 50
+AUTO_BYPASS_SYNC_INTERVAL_S = 60.0
 
 MAX_IGNORED_DOMAINS = 200
 MAX_FINDINGS = 50
@@ -181,6 +191,7 @@ class RadarSignal:
     detail: str
     ts_mono: float
     conn_id: str = ""
+    source_group: str = ""
 
 
 @dataclass(frozen=True)
@@ -194,12 +205,14 @@ class RadarTrigger:
     last_seen_mono: float
     trigger_kind: str  # "dial_error" | "tls_freeze" | "mixed"
     last_detail: str
+    source_group: str = ""
 
 
 @dataclass
 class _CandidateWindow:
     base_domain: str
     sample_host: str
+    source_group: str = ""
     events: Deque[Tuple[float, str, str, str]] = field(
         default_factory=lambda: deque(maxlen=MAX_EVENTS_PER_CANDIDATE)
     )  # (ts_mono, kind, host, detail)
@@ -470,8 +483,8 @@ def parse_mihomo_warning_log_line(
         return None
     if m.group("outbound").upper() != "DIRECT":
         return None
-    if m.group("rule").strip().lower() != "match":
-        return None
+    rule_name = m.group("rule").strip().lower()
+    rule_payload = (m.group("payload") or "").strip()
 
     dst_host_raw, dst_port = _split_host_port(m.group("dst"))
     if dst_port is None or dst_port not in allowed_ports:
@@ -482,12 +495,14 @@ def parse_mihomo_warning_log_line(
 
     detail = m.group("err").strip()[:160]
     ts = time.monotonic() if now_mono is None else float(now_mono)
+    src_grp = "" if rule_name == "match" else (rule_payload or rule_name)
     return RadarSignal(
         host=host,
         port=dst_port,
         kind="dial_error",
         detail=detail or "dial DIRECT error",
         ts_mono=ts,
+        source_group=src_grp,
     )
 
 
@@ -530,7 +545,7 @@ def extract_stalled_connections(
     stall_age_s: float = DEFAULT_STALL_AGE_S,
     allowed_ports: Set[int] = RADAR_ALLOWED_PORTS,
 ) -> List[RadarSignal]:
-    """Находит зависшие сессии `Match -> DIRECT` с `upload > 0` и `download == 0`."""
+    """Находит зависшие DIRECT-сессии с `upload > 0` и `download == 0`."""
     if not isinstance(payload, dict):
         return []
     conns = payload.get("connections")
@@ -540,18 +555,15 @@ def extract_stalled_connections(
     wall = time.time() if now_wall is None else float(now_wall)
     mono = time.monotonic() if now_mono is None else float(now_mono)
     min_age = max(1.0, float(stall_age_s))
-    out: List[RadarSignal] = []
+    staged: List[Tuple[float, RadarSignal]] = []
 
     for item in conns:
         if not isinstance(item, dict):
             continue
-        rule = str(item.get("rule") or "").strip().lower()
-        if rule != "match":
-            continue
         chains = item.get("chains")
         if not isinstance(chains, list) or not chains:
             continue
-        # В Mihomo chains идёт от конечного выхода к группе: ["DIRECT"]
+        # В Mihomo chains идёт от конечного выхода к группе: ["DIRECT"] или ["DIRECT", "Discord"]
         if str(chains[0]).upper() != "DIRECT":
             continue
 
@@ -580,20 +592,34 @@ def extract_stalled_connections(
         if port not in allowed_ports:
             continue
 
-        host = normalize_domain(meta.get("host"))
+        host = normalize_domain(meta.get("sniffHost") or meta.get("host"))
         if not host:
             continue
 
+        source_group = ""
+        if len(chains) >= 2:
+            cand_grp = str(chains[-1] or "").strip()
+            if cand_grp and cand_grp.upper() != "DIRECT":
+                source_group = cand_grp
+
+        # Сохраняем реальный относительный разнос по времени старта соединений
+        # (ограниченный 120 с, чтобы долго висящие сессии не выпадали из окна).
+        rel_ts = mono - min(max(0.0, age_s), 120.0)
         conn_id = str(item.get("id") or "")
-        out.append(RadarSignal(
-            host=host,
-            port=port,
-            kind="tls_freeze",
-            detail=f"upload={int(upload)} Б, download=0 Б ({int(age_s)} с)",
-            ts_mono=mono,
-            conn_id=conn_id,
+        staged.append((
+            start_ts,
+            RadarSignal(
+                host=host,
+                port=port,
+                kind="tls_freeze",
+                detail=f"upload={int(upload)} Б, download=0 Б ({int(age_s)} с)",
+                ts_mono=rel_ts,
+                conn_id=conn_id,
+                source_group=source_group,
+            ),
         ))
-    return out
+    staged.sort(key=lambda pair: pair[0])
+    return [sig for _, sig in staged]
 
 
 class _UnixHTTPConnection(http.client.HTTPConnection):
@@ -666,6 +692,20 @@ def fetch_connections_snapshot(
             pass
 
 
+def _open_local_raw_socket(
+    ctrl_cfg: ControllerConfig,
+    timeout_s: float,
+) -> Optional[socket.socket]:
+    if not ctrl_cfg.unix_socket and ctrl_cfg.host.lower() not in LOOPBACK_HOSTS:
+        return None
+    if ctrl_cfg.unix_socket:
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.settimeout(timeout_s)
+        sock.connect(ctrl_cfg.unix_socket)
+        return sock
+    return socket.create_connection((ctrl_cfg.host, ctrl_cfg.port), timeout=timeout_s)
+
+
 def iter_warning_log_lines(
     ctrl_cfg: ControllerConfig,
     *,
@@ -674,65 +714,201 @@ def iter_warning_log_lines(
     read_timeout_s: float = 2.0,
     max_line_bytes: int = MAX_LOG_LINE_BYTES,
 ) -> Iterator[str]:
-    """Потоково читает строки из локального `GET /logs?level=warning`.
+    """Потоково читает строки из локального `GET /logs?level=warning` (WebSocket или HTTP).
 
-    Защищает память: строки длиннее `max_line_bytes` отбрасываются без
-    накопления в буфере. Завершается при установке `stop_event` или обрыве.
+    В Mihomo v1.19.x обычный HTTP GET /logs буферизует заголовки 200 OK до
+    первого события, тогда как WebSocket (`Upgrade: websocket`) отвечает
+    `101 Switching Protocols` сразу. Поддерживается и fallback на HTTP 200.
     """
-    conn = _open_local_controller_conn(ctrl_cfg, timeout_s=max(0.5, float(connect_timeout_s)))
-    if conn is None:
-        return
+    sock: Optional[socket.socket] = None
     limit = max(256, int(max_line_bytes))
     try:
-        headers = {"Accept": "application/json"}
-        if ctrl_cfg.secret:
-            headers["Authorization"] = f"Bearer {ctrl_cfg.secret}"
-        conn.request("GET", "/logs?level=warning", headers=headers)
-        resp = conn.getresponse()
-        if resp.status != 200:
+        sock = _open_local_raw_socket(ctrl_cfg, timeout_s=max(0.5, float(connect_timeout_s)))
+        if sock is None:
             return
-        if conn.sock is not None:
-            conn.sock.settimeout(max(0.2, float(read_timeout_s)))
+        ws_key = base64.b64encode(os.urandom(16)).decode("ascii")
+        host_hdr = "localhost" if ctrl_cfg.unix_socket else f"{ctrl_cfg.host}:{ctrl_cfg.port}"
+        req_lines = [
+            "GET /logs?level=warning HTTP/1.1",
+            f"Host: {host_hdr}",
+            "Upgrade: websocket",
+            "Connection: Upgrade",
+            f"Sec-WebSocket-Key: {ws_key}",
+            "Sec-WebSocket-Version: 13",
+            "Accept: application/json",
+        ]
+        if ctrl_cfg.secret:
+            req_lines.append(f"Authorization: Bearer {ctrl_cfg.secret}")
+        req_raw = ("\r\n".join(req_lines) + "\r\n\r\n").encode("ascii")
+        sock.sendall(req_raw)
 
+        # Читаем HTTP-заголовки ответа
+        hdr_buf = bytearray()
+        while b"\r\n\r\n" not in hdr_buf:
+            chunk = sock.recv(2048)
+            if not chunk:
+                return
+            hdr_buf.extend(chunk)
+            if len(hdr_buf) > 16384:
+                return
+        sep = hdr_buf.find(b"\r\n\r\n")
+        head_text = hdr_buf[:sep].decode("latin-1", errors="replace")
+        rest = bytearray(hdr_buf[sep + 4:])
+        status_line = head_text.splitlines()[0] if head_text else ""
+        is_ws = " 101 " in status_line
+        is_http_ok = " 200 " in status_line
+        if not is_ws and not is_http_ok:
+            return
+
+        sock.settimeout(max(0.2, float(read_timeout_s)))
+
+        if is_ws:
+            def _read_exact(n_bytes: int) -> Optional[bytes]:
+                while len(rest) < n_bytes:
+                    if stop_event.is_set():
+                        return None
+                    try:
+                        c = sock.recv(max(2048, n_bytes - len(rest)))
+                    except socket.timeout:
+                        continue
+                    except OSError:
+                        return None
+                    if not c:
+                        return None
+                    rest.extend(c)
+                out = bytes(rest[:n_bytes])
+                del rest[:n_bytes]
+                return out
+
+            def _discard_exact(n_bytes: int) -> bool:
+                rem = n_bytes
+                if rest:
+                    take = min(rem, len(rest))
+                    del rest[:take]
+                    rem -= take
+                while rem > 0:
+                    if stop_event.is_set():
+                        return False
+                    try:
+                        c = sock.recv(min(4096, rem))
+                    except socket.timeout:
+                        continue
+                    except OSError:
+                        return False
+                    if not c:
+                        return False
+                    rem -= len(c)
+                return True
+
+            while not stop_event.is_set():
+                hdr2 = _read_exact(2)
+                if hdr2 is None:
+                    break
+                b0, b1 = hdr2[0], hdr2[1]
+                opcode = b0 & 0x0F
+                masked = (b1 & 0x80) != 0
+                plen = b1 & 0x7F
+                if plen == 126:
+                    ext = _read_exact(2)
+                    if ext is None:
+                        break
+                    plen = struct.unpack("!H", ext)[0]
+                elif plen == 127:
+                    ext = _read_exact(8)
+                    if ext is None:
+                        break
+                    plen = struct.unpack("!Q", ext)[0]
+                mask_key = _read_exact(4) if masked else b""
+                if masked and not mask_key:
+                    break
+                if opcode == 0x8:  # Close
+                    break
+                if opcode == 0x9:  # Ping -> Pong
+                    if plen <= 125:
+                        pdata = _read_exact(plen)
+                        if pdata is None:
+                            break
+                        pmask = os.urandom(4)
+                        mbytes = bytes(pdata[i] ^ pmask[i & 3] for i in range(len(pdata)))
+                        try:
+                            sock.sendall(bytes([0x8A, 0x80 | len(pdata)]) + pmask + mbytes)
+                        except OSError:
+                            break
+                    elif not _discard_exact(plen):
+                        break
+                    continue
+                if opcode == 0xA:  # Pong
+                    if plen and not _discard_exact(plen):
+                        break
+                    continue
+                if plen > limit:
+                    if not _discard_exact(plen):
+                        break
+                    continue
+                data = _read_exact(plen) if plen else b""
+                if data is None:
+                    break
+                if masked and mask_key:
+                    data = bytes(data[i] ^ mask_key[i & 3] for i in range(len(data)))
+                if opcode in (0x1, 0x0):
+                    text = data.decode("utf-8", errors="replace")
+                    for line in text.splitlines():
+                        s = line.strip()
+                        if s:
+                            yield s
+            return
+
+        # Fallback: обычный HTTP 200 NDJSON (например, для простых тестовых серверов)
         buf = bytearray()
         discarding = False
-        while not stop_event.is_set():
-            try:
-                chunk = resp.read1(2048) if hasattr(resp, "read1") else resp.read(2048)
-            except socket.timeout:
-                continue
-            except (OSError, http.client.HTTPException):
-                break
-            if not chunk:
-                break
 
+        def _feed(chunk_bytes: bytes) -> Iterator[str]:
+            nonlocal discarding
             pos = 0
-            n = len(chunk)
+            n = len(chunk_bytes)
             while pos < n:
-                nl = chunk.find(b"\n", pos)
+                nl = chunk_bytes.find(b"\n", pos)
                 if nl == -1:
                     if not discarding:
                         if len(buf) + (n - pos) > limit:
                             buf.clear()
                             discarding = True
                         else:
-                            buf.extend(chunk[pos:])
+                            buf.extend(chunk_bytes[pos:])
                     break
                 if discarding:
                     discarding = False
                 else:
                     if len(buf) + (nl - pos) <= limit:
-                        buf.extend(chunk[pos:nl])
+                        buf.extend(chunk_bytes[pos:nl])
                         yield buf.decode("utf-8", errors="replace")
                     buf.clear()
                 pos = nl + 1
-    except (OSError, http.client.HTTPException):
+
+        if rest:
+            for ln in _feed(bytes(rest)):
+                yield ln
+            rest.clear()
+
+        while not stop_event.is_set():
+            try:
+                chunk = sock.recv(2048)
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            if not chunk:
+                break
+            for ln in _feed(chunk):
+                yield ln
+    except OSError:
         return
     finally:
-        try:
-            conn.close()
-        except OSError:
-            pass
+        if sock is not None:
+            try:
+                sock.close()
+            except OSError:
+                pass
 
 
 class RadarDetector:
@@ -845,10 +1021,13 @@ class RadarDetector:
             self._bump_filtered("invalid")
             return None
 
+        # Если трафик пришёл через сервисную группу, переключённую в DIRECT,
+        # не отбрасываем домен по ConfiguredDomainIndex (иначе не заметим сбой).
+        eff_configured = None if signal.source_group else self.configured
         reason = is_excluded_domain(
             host,
             ignored=self._ignored,
-            configured=self.configured,
+            configured=eff_configured,
             noise_domains=self.noise_domains,
         )
         if reason is not None:
@@ -864,7 +1043,7 @@ class RadarDetector:
             base_reason = is_excluded_domain(
                 base,
                 ignored=self._ignored,
-                configured=self.configured,
+                configured=eff_configured,
                 noise_domains=self.noise_domains,
             )
             if base_reason is not None:
@@ -889,7 +1068,12 @@ class RadarDetector:
             if len(self._candidates) >= self.max_candidates:
                 oldest = min(self._candidates, key=lambda k: self._candidates[k].last_seen_mono)
                 del self._candidates[oldest]
-            cand = _CandidateWindow(base_domain=base, sample_host=host, last_seen_mono=now)
+            cand = _CandidateWindow(
+                base_domain=base,
+                sample_host=host,
+                source_group=signal.source_group,
+                last_seen_mono=now,
+            )
             self._candidates[base] = cand
 
         cutoff = now - self.window_s
@@ -898,13 +1082,15 @@ class RadarDetector:
 
         cand.events.append((now, signal.kind, host, signal.detail))
         cand.sample_host = host
-        cand.last_seen_mono = now
+        if signal.source_group:
+            cand.source_group = signal.source_group
+        cand.last_seen_mono = max(cand.last_seen_mono, now)
 
         if len(cand.events) < self.min_failures:
             return None
 
-        first_ts = cand.events[0][0]
-        last_ts = cand.events[-1][0]
+        first_ts = min(ev[0] for ev in cand.events)
+        last_ts = max(ev[0] for ev in cand.events)
         if (last_ts - first_ts) < self.min_span_s:
             return None
 
@@ -918,6 +1104,7 @@ class RadarDetector:
             last_seen_mono=last_ts,
             trigger_kind=trigger_kind,
             last_detail=cand.events[-1][3],
+            source_group=cand.source_group,
         )
         self._triggers_count += 1
         self.mark_cooldown(base, self.cooldown_s, now_mono=now)
@@ -960,6 +1147,8 @@ def default_radar_prefs() -> Dict[str, Any]:
         "min_failures": DEFAULT_MIN_FAILURES,
         "window_s": int(DEFAULT_WINDOW_S),
         "ignored": [],
+        "auto_bypass_enabled": False,
+        "auto_bypass_ttl_h": DEFAULT_AUTO_BYPASS_TTL_H,
     }
 
 
@@ -978,6 +1167,13 @@ def normalize_radar_prefs(raw: Any) -> Dict[str, Any]:
     except (TypeError, ValueError):
         ws = int(DEFAULT_WINDOW_S)
     base["window_s"] = max(30, min(1800, ws))
+
+    base["auto_bypass_enabled"] = bool(raw.get("auto_bypass_enabled", False))
+    try:
+        ttl_h = int(raw.get("auto_bypass_ttl_h", DEFAULT_AUTO_BYPASS_TTL_H))
+    except (TypeError, ValueError):
+        ttl_h = DEFAULT_AUTO_BYPASS_TTL_H
+    base["auto_bypass_ttl_h"] = ttl_h if ttl_h in VALID_AUTO_BYPASS_TTL_H else DEFAULT_AUTO_BYPASS_TTL_H
 
     raw_ign = raw.get("ignored")
     clean_ign: List[str] = []
@@ -1137,6 +1333,7 @@ class RadarFinding:
     delay_ms: Optional[int] = None
     checked_nodes: int = 0
     probe_note: str = ""
+    source_group: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -1158,6 +1355,7 @@ class RadarFinding:
             "delay_ms": self.delay_ms,
             "checked_nodes": self.checked_nodes,
             "probe_note": self.probe_note,
+            "source_group": self.source_group,
         }
 
 
@@ -1249,6 +1447,7 @@ def verify_radar_trigger(
                 delay_ms=g_delay,
                 checked_nodes=checked,
                 probe_note="Ступень 1: подтверждено за 1 запрос к общему обходу",
+                source_group=trigger.source_group,
             )
 
     if cancel_fn and cancel_fn():
@@ -1318,6 +1517,7 @@ def verify_radar_trigger(
             delay_ms=best.delay_ms,
             checked_nodes=total_checked,
             probe_note=f"Ступень 2: общий обход не подошёл, найдена рабочая нода за {stage2_checked} проб",
+            source_group=trigger.source_group,
         )
 
     return RadarFinding(
@@ -1334,7 +1534,326 @@ def verify_radar_trigger(
         recommended_group=bypass_group or "",
         checked_nodes=total_checked,
         probe_note=f"Не ответил ни напрямую, ни через {stage2_checked} живых нод - вероятно, сервер недоступен сам по себе",
+        source_group=trigger.source_group,
     )
+
+
+def check_rule_provider_exists(
+    ctrl_cfg: ControllerConfig,
+    provider_name: str = AUTO_BYPASS_PROVIDER,
+    *,
+    timeout_s: float = 3.0,
+) -> bool:
+    """Проверяет через локальный `GET /providers/rules`, объявлен ли провайдер в Mihomo."""
+    conn = _open_local_controller_conn(ctrl_cfg, timeout_s=max(0.5, float(timeout_s)))
+    if conn is None:
+        return False
+    try:
+        headers = {"Accept": "application/json", "Connection": "close"}
+        if ctrl_cfg.secret:
+            headers["Authorization"] = f"Bearer {ctrl_cfg.secret}"
+        conn.request("GET", "/providers/rules", headers=headers)
+        resp = conn.getresponse()
+        if resp.status != 200:
+            return False
+        raw = resp.read(512 * 1024 + 1)
+        if len(raw) > 512 * 1024:
+            return False
+        parsed = json.loads(raw.decode("utf-8"))
+        provs = parsed.get("providers") if isinstance(parsed, dict) else None
+        return isinstance(provs, dict) and provider_name in provs
+    except (OSError, http.client.HTTPException, ValueError):
+        return False
+    finally:
+        try:
+            conn.close()
+        except OSError:
+            pass
+
+
+def reload_rule_provider(
+    ctrl_cfg: ControllerConfig,
+    provider_name: str = AUTO_BYPASS_PROVIDER,
+    *,
+    timeout_s: float = 4.0,
+) -> bool:
+    """Вызывает локальный `PUT /providers/rules/{name}` для мгновенного обновления без рестарта."""
+    if not provider_name or "/" in provider_name or "\\" in provider_name:
+        return False
+    conn = _open_local_controller_conn(ctrl_cfg, timeout_s=max(0.5, float(timeout_s)))
+    if conn is None:
+        return False
+    try:
+        headers = {"Accept": "application/json", "Connection": "close", "Content-Length": "0"}
+        if ctrl_cfg.secret:
+            headers["Authorization"] = f"Bearer {ctrl_cfg.secret}"
+        conn.request("PUT", f"/providers/rules/{provider_name}", body=b"", headers=headers)
+        resp = conn.getresponse()
+        resp.read(4096)
+        return resp.status in (200, 204)
+    except (OSError, http.client.HTTPException):
+        return False
+    finally:
+        try:
+            conn.close()
+        except OSError:
+            pass
+
+
+def load_auto_bypass_state(data_dir: Optional[str]) -> Dict[str, Any]:
+    empty: Dict[str, Any] = {"version": 1, "entries": []}
+    if not data_dir:
+        return empty
+    path = os.path.join(data_dir, RADAR_AUTO_BYPASS_FILENAME)
+    if not os.path.isfile(path):
+        return empty
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            raw = json.load(fh)
+    except (OSError, ValueError):
+        return empty
+    if not isinstance(raw, dict) or not isinstance(raw.get("entries"), list):
+        return empty
+    entries: List[Dict[str, Any]] = []
+    seen: Set[str] = set()
+    for item in raw["entries"]:
+        if not isinstance(item, dict):
+            continue
+        dom = extract_base_domain(str(item.get("base_domain") or ""))
+        if not dom or dom in seen:
+            continue
+        seen.add(dom)
+        entries.append({
+            "base_domain": dom,
+            "sample_host": str(item.get("sample_host") or dom),
+            "added_ts": int(item.get("added_ts") or 0),
+            "expires_ts": int(item.get("expires_ts") or 0),
+            "delay_ms": item.get("delay_ms") if isinstance(item.get("delay_ms"), int) else None,
+            "group": str(item.get("group") or "Заблок. сервисы"),
+        })
+        if len(entries) >= MAX_AUTO_BYPASS_ENTRIES:
+            break
+    return {"version": 1, "entries": entries}
+
+
+def save_auto_bypass_state(data_dir: str, entries: Sequence[Dict[str, Any]]) -> None:
+    path = os.path.join(data_dir, RADAR_AUTO_BYPASS_FILENAME)
+    _atomic_write_json_file(path, {"version": 1, "entries": list(entries)}, fsync=True)
+
+
+def write_auto_bypass_rules_file(rules_path: str, domains: Sequence[str]) -> None:
+    """Атомарно записывает файл `mst-auto-bypass.txt` для Mihomo (behavior: domain, format: text)."""
+    parent = os.path.dirname(os.path.abspath(rules_path))
+    os.makedirs(parent, exist_ok=True)
+    clean: List[str] = []
+    seen: Set[str] = set()
+    for d in domains:
+        norm = extract_base_domain(d)
+        if norm and norm not in seen:
+            seen.add(norm)
+            clean.append(norm)
+    clean.sort()
+    lines = ["# managed by mihomo-speedtest radar"] + [f"+.{d}" for d in clean]
+    content = ("\n".join(lines) + "\n").encode("utf-8")
+
+    fd, tmp_path = tempfile.mkstemp(prefix=".mst-ab-", suffix=".tmp", dir=parent)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(content)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp_path, 0o644)
+        os.replace(tmp_path, rules_path)
+    finally:
+        if os.path.exists(tmp_path):
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+
+
+class AutoBypassManager:
+    """Управляет временными правилами `mst_auto_bypass` (TTL, лимит 50, reload в Mihomo)."""
+
+    def __init__(
+        self,
+        ctrl_cfg: ControllerConfig,
+        *,
+        data_dir: str,
+        rules_path: str,
+        configured: Optional[ConfiguredDomainIndex] = None,
+        now_fn: Callable[[], float] = time.time,
+        check_provider_fn: Optional[Callable[[], bool]] = None,
+        reload_provider_fn: Optional[Callable[[], bool]] = None,
+        log_fn: Optional[Callable[[str, str], None]] = None,
+    ) -> None:
+        self.ctrl_cfg = ctrl_cfg
+        self.data_dir = data_dir
+        self.rules_path = rules_path
+        self.configured = configured
+        self._now = now_fn
+        self._check_provider = check_provider_fn or (lambda: check_rule_provider_exists(self.ctrl_cfg))
+        self._reload_provider = reload_provider_fn or (lambda: reload_rule_provider(self.ctrl_cfg))
+        self._log = log_fn or (lambda _lvl, _msg: None)
+        self._lock = threading.Lock()
+        self._provider_ready: bool = False
+        self._entries: Dict[str, Dict[str, Any]] = {}
+        self._reload_state_from_disk()
+
+    def _reload_state_from_disk(self) -> None:
+        st = load_auto_bypass_state(self.data_dir)
+        self._entries = {e["base_domain"]: e for e in st.get("entries", [])}
+
+    def _commit_unlocked(self, *, trigger_reload: bool = True) -> bool:
+        ordered = sorted(
+            self._entries.values(),
+            key=lambda e: int(e.get("added_ts") or 0),
+            reverse=True,
+        )[:MAX_AUTO_BYPASS_ENTRIES]
+        save_auto_bypass_state(self.data_dir, ordered)
+        write_auto_bypass_rules_file(self.rules_path, [e["base_domain"] for e in ordered])
+        if trigger_reload and self._provider_ready:
+            return bool(self._reload_provider())
+        return True
+
+    def refresh_provider_status(self) -> bool:
+        ready = bool(self._check_provider())
+        with self._lock:
+            self._provider_ready = ready
+        return ready
+
+    def sync(
+        self,
+        *,
+        enabled: bool,
+        ignored: Sequence[str] = (),
+        refresh_provider: bool = True,
+    ) -> bool:
+        """Очищает истёкшие/игнорируемые/закреплённые домены и синхронизирует файл с Mihomo."""
+        if refresh_provider:
+            self.refresh_provider_status()
+        now_s = int(self._now())
+        ign_set = {normalize_domain(x) for x in ignored if normalize_domain(x)}
+        changed = False
+        with self._lock:
+            self._reload_state_from_disk()
+            if not enabled:
+                if self._entries:
+                    self._entries.clear()
+                    changed = True
+            else:
+                for dom in list(self._entries.keys()):
+                    entry = self._entries[dom]
+                    exp = int(entry.get("expires_ts") or 0)
+                    if exp > 0 and exp <= now_s:
+                        del self._entries[dom]
+                        changed = True
+                        continue
+                    if _matches_domain_set(dom, ign_set):
+                        del self._entries[dom]
+                        changed = True
+                        continue
+                    if self.configured is not None and self.configured.is_covered(dom):
+                        del self._entries[dom]
+                        changed = True
+                        continue
+            if changed:
+                try:
+                    self._commit_unlocked(trigger_reload=True)
+                except OSError as exc:
+                    self._log("warn", f"Ошибка синхронизации mst-auto-bypass.txt: {exc}")
+        return changed
+
+    def add_domain(
+        self,
+        base_domain: str,
+        sample_host: str = "",
+        *,
+        ttl_h: int = DEFAULT_AUTO_BYPASS_TTL_H,
+        delay_ms: Optional[int] = None,
+        group: str = "Заблок. сервисы",
+        ignored: Sequence[str] = (),
+    ) -> Tuple[bool, str]:
+        """Добавляет домен во временный автообход и сразу обновляет провайдер в Mihomo."""
+        norm = extract_base_domain(base_domain)
+        if not norm:
+            return False, "invalid_domain"
+        ign_set = {normalize_domain(x) for x in ignored if normalize_domain(x)}
+        reason = is_excluded_domain(norm, ignored=ign_set, configured=self.configured)
+        if reason is not None:
+            return False, f"excluded:{reason}"
+
+        if not self.refresh_provider_status():
+            return False, "provider_missing"
+
+        eff_ttl = int(ttl_h) if int(ttl_h) in VALID_AUTO_BYPASS_TTL_H else DEFAULT_AUTO_BYPASS_TTL_H
+        now_s = int(self._now())
+        with self._lock:
+            self._reload_state_from_disk()
+            if norm not in self._entries and len(self._entries) >= MAX_AUTO_BYPASS_ENTRIES:
+                return False, "limit_reached"
+            self._entries[norm] = {
+                "base_domain": norm,
+                "sample_host": normalize_domain(sample_host) or norm,
+                "added_ts": now_s,
+                "expires_ts": now_s + eff_ttl * 3600,
+                "delay_ms": delay_ms if isinstance(delay_ms, int) else None,
+                "group": group or "Заблок. сервисы",
+            }
+            try:
+                reloaded = self._commit_unlocked(trigger_reload=True)
+            except OSError as exc:
+                self._log("error", f"Ошибка записи mst-auto-bypass.txt: {exc}")
+                return False, "write_error"
+        if not reloaded:
+            return False, "reload_failed"
+        return True, "added"
+
+    def remove_domain(self, base_domain: str) -> bool:
+        norm = extract_base_domain(base_domain)
+        if not norm:
+            return False
+        self.refresh_provider_status()
+        with self._lock:
+            self._reload_state_from_disk()
+            if norm not in self._entries:
+                return False
+            del self._entries[norm]
+            try:
+                self._commit_unlocked(trigger_reload=True)
+            except OSError as exc:
+                self._log("warn", f"Ошибка удаления {norm} из автообхода: {exc}")
+                return False
+        return True
+
+    def clear(self) -> int:
+        self.refresh_provider_status()
+        with self._lock:
+            self._reload_state_from_disk()
+            count = len(self._entries)
+            self._entries.clear()
+            try:
+                self._commit_unlocked(trigger_reload=True)
+            except OSError as exc:
+                self._log("warn", f"Ошибка очистки mst-auto-bypass.txt: {exc}")
+        return count
+
+    def snapshot(self, *, enabled: bool, ttl_h: int) -> Dict[str, Any]:
+        with self._lock:
+            self._reload_state_from_disk()
+            ordered = sorted(
+                self._entries.values(),
+                key=lambda e: int(e.get("added_ts") or 0),
+                reverse=True,
+            )
+            return {
+                "enabled": bool(enabled),
+                "ttl_h": int(ttl_h),
+                "provider_ready": bool(self._provider_ready),
+                "active_count": len(ordered),
+                "max_entries": MAX_AUTO_BYPASS_ENTRIES,
+                "entries": ordered,
+            }
 
 
 class RadarRuntime:
@@ -1349,12 +1868,15 @@ class RadarRuntime:
         coordinator: JobCoordinator,
         config_yaml: Optional[str] = None,
         config_state_dir: Optional[str] = None,
+        mihomo_dir: Optional[str] = None,
         now_fn: Callable[[], float] = time.time,
         mono_fn: Callable[[], float] = time.monotonic,
         log_fn: Optional[Callable[[str, str], None]] = None,
         conns_fn: Optional[Callable[[], Optional[Dict[str, Any]]]] = None,
         direct_fn: Callable[[str], Dict[str, Any]] = probe_direct_radar,
         probe_fn: Optional[Callable[[str, Optional[str], str, Optional[str]], Tuple[Optional[bool], Optional[int]]]] = None,
+        check_provider_fn: Optional[Callable[[], bool]] = None,
+        reload_provider_fn: Optional[Callable[[], bool]] = None,
         enable_log_stream: bool = True,
         connections_poll_s: float = DEFAULT_CONNECTIONS_POLL_S,
         verify_interval_s: float = DEFAULT_VERIFY_INTERVAL_S,
@@ -1390,11 +1912,26 @@ class RadarRuntime:
         self._findings: Dict[str, Dict[str, Any]] = {}
         self._last_conns_mono: float = -1e9
         self._last_verify_mono: float = -1e9
+        self._last_ab_sync_mono: float = -1e9
         self._global_outage: bool = False
         self._suspended: bool = False
 
+        eff_mihomo_dir = mihomo_dir or (os.path.dirname(config_yaml) if config_yaml else "/opt/etc/mihomo")
+        ab_rules_path = os.path.join(eff_mihomo_dir, AUTO_BYPASS_RULES_REL)
+        self.auto_bypass = AutoBypassManager(
+            self.ctrl_cfg,
+            data_dir=data_dir,
+            rules_path=ab_rules_path,
+            configured=self._configured,
+            now_fn=now_fn,
+            check_provider_fn=check_provider_fn,
+            reload_provider_fn=reload_provider_fn,
+            log_fn=self._log,
+        )
+
         self._stream_stop = threading.Event()
         self._stream_thread: Optional[threading.Thread] = None
+        self._conns_thread: Optional[threading.Thread] = None
         self._stream_active: bool = False
 
         # Загружаем сохранённые в /tmp находки (если воркер перезапускался по памяти)
@@ -1493,12 +2030,32 @@ class RadarRuntime:
         self._stream_thread = t
         t.start()
 
+        if self._conns_thread is None or not self._conns_thread.is_alive():
+            def _conns_loop() -> None:
+                while not self._stream_stop.is_set():
+                    if not self._global_outage:
+                        try:
+                            payload = self._conns_fn()
+                            if isinstance(payload, dict):
+                                m_now = self._mono()
+                                w_now = self._now()
+                                for sig in extract_stalled_connections(payload, now_wall=w_now, now_mono=m_now):
+                                    self.ingest_signal(sig, global_outage=self._global_outage)
+                        except Exception:
+                            pass
+                    self._stream_stop.wait(timeout=self._connections_poll_s)
+
+            ct = threading.Thread(target=_conns_loop, name="mst-radar-conns", daemon=True)
+            self._conns_thread = ct
+            ct.start()
+
     def _stop_log_stream(self) -> None:
         self._stream_stop.set()
-        t = self._stream_thread
-        if t is not None and t.is_alive():
-            t.join(timeout=2.5)
-        self._stream_thread = None
+        for attr in ("_stream_thread", "_conns_thread"):
+            t = getattr(self, attr)
+            if t is not None and t.is_alive():
+                t.join(timeout=2.5)
+            setattr(self, attr, None)
         self._stream_active = False
 
     def set_suspended(self, suspended: bool) -> None:
@@ -1564,6 +2121,10 @@ class RadarRuntime:
                 reverse=True,
             )[:MAX_FINDINGS]
             new_cnt = sum(1 for x in ordered if x.get("verdict") in ("group_ok", "node_ok"))
+            ab_snap = self.auto_bypass.snapshot(
+                enabled=bool(self._prefs.get("auto_bypass_enabled", False)),
+                ttl_h=int(self._prefs.get("auto_bypass_ttl_h", DEFAULT_AUTO_BYPASS_TTL_H)),
+            )
             snap = {
                 "version": 1,
                 "updated_ts": int(self._now()),
@@ -1571,6 +2132,7 @@ class RadarRuntime:
                 "stream_active": bool(self._stream_active),
                 "queue_size": len(self._verify_queue),
                 "new_count": new_cnt,
+                "auto_bypass": ab_snap,
                 "findings": ordered,
             }
         try:
@@ -1590,6 +2152,17 @@ class RadarRuntime:
         prefs_changed = self._reload_prefs()
         self._global_outage = bool(global_outage)
         enabled = bool(self._prefs.get("enabled", False))
+        ab_enabled = enabled and bool(self._prefs.get("auto_bypass_enabled", False))
+        mono_s = self._mono()
+        wall_s = self._now()
+
+        if prefs_changed or (mono_s - self._last_ab_sync_mono) >= AUTO_BYPASS_SYNC_INTERVAL_S:
+            self._last_ab_sync_mono = mono_s
+            self.auto_bypass.sync(
+                enabled=ab_enabled,
+                ignored=self._prefs.get("ignored") or (),
+                refresh_provider=True,
+            )
 
         if not enabled or self._suspended:
             self._stop_log_stream()
@@ -1598,9 +2171,6 @@ class RadarRuntime:
             return None
 
         self._start_log_stream()
-
-        mono_s = self._mono()
-        wall_s = self._now()
 
         # Опрос /connections не чаще раз в connections_poll_s
         if not global_outage and (mono_s - self._last_conns_mono) >= self._connections_poll_s:
@@ -1671,6 +2241,31 @@ class RadarRuntime:
                     # Доступен напрямую или отменён - ставим паузу, если не отменено
                     if not _is_cancelled():
                         self.detector.mark_cooldown(trigger.base_domain, now_mono=self._mono())
+
+            # Этап Б: для нового домена из MATCH -> DIRECT с вердиктом group_ok
+            # при включённом автообходе сразу добавляем в mst_auto_bypass и обновляем Mihomo.
+            if (
+                finding is not None
+                and ab_enabled
+                and finding.verdict == "group_ok"
+                and not finding.source_group
+            ):
+                ttl_h = int(self._prefs.get("auto_bypass_ttl_h", DEFAULT_AUTO_BYPASS_TTL_H))
+                added, ab_reason = self.auto_bypass.add_domain(
+                    finding.base_domain,
+                    finding.sample_host,
+                    ttl_h=ttl_h,
+                    delay_ms=finding.delay_ms,
+                    group=finding.recommended_group or "Заблок. сервисы",
+                    ignored=self._prefs.get("ignored") or (),
+                )
+                if added:
+                    self._log(
+                        "info",
+                        f"Радар автообход: +.{finding.base_domain} добавлен в {AUTO_BYPASS_PROVIDER} на {ttl_h} ч",
+                    )
+                elif ab_reason != "provider_missing":
+                    self._log("warn", f"Радар автообход: {finding.base_domain} пропущен ({ab_reason})")
             self._save_snapshot()
         finally:
             self.coordinator.release(acq.lease.job_id)
@@ -1680,10 +2275,17 @@ class RadarRuntime:
     def status_summary(self) -> Dict[str, Any]:
         with self._lock:
             new_cnt = sum(1 for x in self._findings.values() if x.get("verdict") in ("group_ok", "node_ok"))
+            ab_snap = self.auto_bypass.snapshot(
+                enabled=bool(self._prefs.get("auto_bypass_enabled", False)),
+                ttl_h=int(self._prefs.get("auto_bypass_ttl_h", DEFAULT_AUTO_BYPASS_TTL_H)),
+            )
             return {
                 "enabled": bool(self._prefs.get("enabled", False)),
                 "stream_active": bool(self._stream_active),
                 "queue_size": len(self._verify_queue),
                 "findings_count": len(self._findings),
                 "new_count": new_cnt,
+                "auto_bypass_enabled": ab_snap["enabled"],
+                "auto_bypass_provider_ready": ab_snap["provider_ready"],
+                "auto_bypass_active_count": ab_snap["active_count"],
             }
