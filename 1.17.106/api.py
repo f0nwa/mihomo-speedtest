@@ -1085,10 +1085,154 @@ def read_summary(
     }
 
 
+def read_group_options(
+    group_name: str,
+    *,
+    data_dir: str,
+    config_yaml: Optional[str] = None,
+) -> Tuple[int, Dict[str, Any]]:
+    """Читает доступные варианты переключения Selector-группы из локального API Mihomo."""
+    from monitoring.matrix import resolve_selector_chain
+    from monitoring.mihomo_client import ControllerConfig, load_controller_config
+    from monitoring.services import resolve_group_route_chain
+    from monitoring.switcher import make_mihomo_selector_transport
+
+    gname = str(group_name or "").strip()
+    if not gname:
+        return 400, {"api_version": API_VERSION, "error": "group_required"}
+
+    cfg_path = config_yaml or os.path.join(os.environ.get("MIHOMO_DIR", "/opt/etc/mihomo"), "config.yaml")
+    ctrl_cfg = load_controller_config(cfg_path) if os.path.isfile(cfg_path) else ControllerConfig()
+    get_px, _put = make_mihomo_selector_transport(ctrl_cfg)
+    try:
+        proxies = get_px()
+    except OSError as exc:
+        return 503, {"api_version": API_VERSION, "error": f"Контроллер Mihomo недоступен: {exc}"}
+
+    res = resolve_selector_chain(proxies, gname, allow_direct=True, allow_reject=True)
+    if not res.eligible:
+        return 409, {
+            "api_version": API_VERSION,
+            "eligible": False,
+            "reason": res.reason,
+            "group": gname,
+            "current_now": res.current_now,
+            "chain": list(res.chain),
+        }
+
+    # Обогащаем ноды последним статусом, провайдером и пингом из локального реестра
+    reg = _read_json_file(os.path.join(data_dir, "series_registry.json"))
+    by_name: Dict[str, Dict[str, Any]] = {}
+    if isinstance(reg, dict) and isinstance(reg.get("series"), dict):
+        for entry in reg["series"].values():
+            if not isinstance(entry, dict):
+                continue
+            n = str(entry.get("node_name") or "")
+            if n and (n not in by_name or entry.get("last_ok") is True):
+                by_name[n] = entry
+
+    group_types = {"Selector", "URLTest", "Fallback", "LoadBalance", "Relay"}
+    special: List[Dict[str, Any]] = []
+    groups: List[Dict[str, Any]] = []
+    nodes: List[Dict[str, Any]] = []
+
+    for cand in res.allowed_candidates:
+        up = cand.upper()
+        if up in ("DIRECT", "REJECT", "REJECT-DROP"):
+            special.append({
+                "name": cand,
+                "kind": "special",
+                "sub": "Напрямую без прокси" if up == "DIRECT" else "Блокировать трафик группы",
+            })
+            continue
+        pobj = proxies.get(cand) if isinstance(proxies.get(cand), dict) else {}
+        ptype = str(pobj.get("type") or "")
+        if ptype in group_types:
+            leaf, non_proxy, sub_chain = resolve_group_route_chain(proxies, cand)
+            now_leaf = leaf or non_proxy or str(pobj.get("now") or "")
+            groups.append({
+                "name": cand,
+                "kind": "group",
+                "type": ptype,
+                "now": now_leaf,
+                "chain": sub_chain,
+            })
+            continue
+        rentry = by_name.get(cand) or {}
+        ok_val = rentry.get("last_ok")
+        if ok_val is None and isinstance(pobj.get("alive"), bool):
+            ok_val = pobj.get("alive")
+        delay_val = rentry.get("last_delay_ms")
+        nodes.append({
+            "name": cand,
+            "kind": "node",
+            "type": str(rentry.get("node_type") or ptype),
+            "provider": str(rentry.get("provider_name") or ""),
+            "ok": ok_val if isinstance(ok_val, bool) else None,
+            "delay_ms": delay_val if isinstance(delay_val, (int, float)) and delay_val > 0 else None,
+        })
+
+    return 200, {
+        "api_version": API_VERSION,
+        "eligible": True,
+        "reason": "ok",
+        "group": gname,
+        "current_now": res.current_now,
+        "chain": list(res.chain),
+        "special": special,
+        "groups": groups,
+        "nodes": nodes,
+    }
+
+
+def _update_cached_service_route(
+    runtime_dir: Optional[str],
+    group_name: str,
+    proxies: Dict[str, Any],
+) -> None:
+    """Сразу обновляет запись маршрута группы в runtime_dir/service_routes.json."""
+    if not runtime_dir or not group_name or not isinstance(proxies, dict):
+        return
+    try:
+        from monitoring.services import load_service_routes, resolve_group_route_chain, save_service_routes
+
+        routes = load_service_routes(runtime_dir)
+        leaf, non_proxy, chain = resolve_group_route_chain(proxies, group_name)
+        if leaf:
+            routes[group_name] = {"kind": "proxy", "route": leaf, "chain": chain}
+        elif non_proxy in ("REJECT", "REJECT-DROP"):
+            routes[group_name] = {"kind": "reject", "route": non_proxy, "chain": chain}
+        elif non_proxy:
+            routes[group_name] = {"kind": "direct", "route": non_proxy, "chain": chain}
+        save_service_routes(runtime_dir, routes)
+    except OSError:
+        pass
+
+
+def _prune_radar_findings_for_group(runtime_dir: Optional[str], group_name: str) -> None:
+    """Убирает устаревшие находки радара для группы, переключённой с DIRECT на прокси."""
+    if not runtime_dir or not group_name:
+        return
+    try:
+        from monitoring.radar import load_radar_findings, save_radar_findings
+
+        snap = load_radar_findings(runtime_dir)
+        old_findings = [f for f in (snap.get("findings") or []) if isinstance(f, dict)]
+        kept = [f for f in old_findings if str(f.get("source_group") or "") != group_name]
+        if len(kept) == len(old_findings):
+            return
+        snap["findings"] = kept
+        snap["new_count"] = sum(1 for f in kept if f.get("verdict") in ("group_ok", "node_ok"))
+        save_radar_findings(runtime_dir, snap)
+    except OSError:
+        pass
+
+
 def execute_manual_switch(
     body: Dict[str, Any],
     *,
     data_dir: str,
+    runtime_dir: Optional[str] = None,
     config_yaml: Optional[str] = None,
 ) -> Tuple[int, Dict[str, Any]]:
     """Выполняет явное ручное переключение собственного Selector через локальный API Mihomo."""
@@ -1097,7 +1241,7 @@ def execute_manual_switch(
 
     group = body.get("group")
     target_node = body.get("target_node")
-    duration_mode = str(body.get("duration_mode") or "1h")
+    duration_mode = str(body.get("duration_mode") or "manual")
     explicit_confirm = body.get("explicit_confirm") is True
     can_verify_prev = body.get("can_verify_previous") is True
 
@@ -1107,7 +1251,13 @@ def execute_manual_switch(
     cfg_path = config_yaml or os.path.join(os.environ.get("MIHOMO_DIR", "/opt/etc/mihomo"), "config.yaml")
     ctrl_cfg = load_controller_config(cfg_path) if os.path.isfile(cfg_path) else ControllerConfig()
     get_px, put_sel = make_mihomo_selector_transport(ctrl_cfg)
-    switcher = SafeSelectorSwitcher(data_dir, get_proxies_fn=get_px, put_selector_fn=put_sel)
+    switcher = SafeSelectorSwitcher(
+        data_dir,
+        get_proxies_fn=get_px,
+        put_selector_fn=put_sel,
+        allow_direct=True,
+        allow_reject=True,
+    )
     try:
         out = switcher.switch(
             group_name=group,
@@ -1116,6 +1266,10 @@ def execute_manual_switch(
             explicit_confirm=explicit_confirm,
             can_verify_previous=can_verify_prev,
         )
+        if out.ok and runtime_dir:
+            _update_cached_service_route(runtime_dir, group, get_px())
+            if target_node.upper() not in ("DIRECT", "REJECT", "REJECT-DROP"):
+                _prune_radar_findings_for_group(runtime_dir, group)
     except OSError as exc:
         return 503, {"api_version": API_VERSION, "ok": False, "error": str(exc)}
 
@@ -1132,6 +1286,7 @@ def execute_manual_revert(
     body: Dict[str, Any],
     *,
     data_dir: str,
+    runtime_dir: Optional[str] = None,
     config_yaml: Optional[str] = None,
 ) -> Tuple[int, Dict[str, Any]]:
     """Выполняет безопасный возврат прежнего выбора Selector по intent_id."""
@@ -1146,9 +1301,17 @@ def execute_manual_revert(
     cfg_path = config_yaml or os.path.join(os.environ.get("MIHOMO_DIR", "/opt/etc/mihomo"), "config.yaml")
     ctrl_cfg = load_controller_config(cfg_path) if os.path.isfile(cfg_path) else ControllerConfig()
     get_px, put_sel = make_mihomo_selector_transport(ctrl_cfg)
-    switcher = SafeSelectorSwitcher(data_dir, get_proxies_fn=get_px, put_selector_fn=put_sel)
+    switcher = SafeSelectorSwitcher(
+        data_dir,
+        get_proxies_fn=get_px,
+        put_selector_fn=put_sel,
+        allow_direct=True,
+        allow_reject=True,
+    )
     try:
         out = switcher.revert(intent_id, force=force)
+        if out.ok and out.intent and runtime_dir:
+            _update_cached_service_route(runtime_dir, out.intent.group, get_px())
     except OSError as exc:
         return 503, {"api_version": API_VERSION, "ok": False, "error": str(exc)}
 
@@ -1558,25 +1721,28 @@ def dismiss_radar_finding(
         return 400, {"api_version": API_VERSION, "ok": False, "error": "invalid_request"}
 
     action = str(body.get("action") or "dismiss").strip().lower()
-    if action not in ("dismiss", "ignore", "unignore", "clear"):
+    if action not in ("dismiss", "ignore", "unignore", "clear", "clear_all"):
         return 400, {"api_version": API_VERSION, "ok": False, "error": "invalid_action"}
 
     prefs = load_radar_prefs(data_dir)
     snap = load_radar_findings(runtime_dir)
     findings = [f for f in (snap.get("findings") or []) if isinstance(f, dict)]
 
-    if action == "clear":
-        raw_doms = body.get("domains")
-        drop_set = set()
-        if isinstance(raw_doms, list):
-            for d in raw_doms:
-                nd = normalize_domain(d)
-                if nd:
-                    drop_set.add(extract_base_domain(nd) or nd)
-        findings = [
-            f for f in findings
-            if f.get("verdict") != "unresolved" and str(f.get("base_domain") or "") not in drop_set
-        ]
+    if action in ("clear", "clear_all"):
+        if action == "clear_all":
+            findings = []
+        else:
+            raw_doms = body.get("domains")
+            drop_set = set()
+            if isinstance(raw_doms, list):
+                for d in raw_doms:
+                    nd = normalize_domain(d)
+                    if nd:
+                        drop_set.add(extract_base_domain(nd) or nd)
+            findings = [
+                f for f in findings
+                if f.get("verdict") != "unresolved" and str(f.get("base_domain") or "") not in drop_set
+            ]
         snap["findings"] = findings
         snap["new_count"] = sum(1 for f in findings if f.get("verdict") in ("group_ok", "node_ok"))
         try:
