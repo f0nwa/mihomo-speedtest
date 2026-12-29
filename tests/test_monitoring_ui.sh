@@ -69,6 +69,8 @@ grep -q '/api/v1/monitoring/radar/auto-bypass' "$JS" || fail "в stats_app_monit
 grep -q 'ab-panel' "$JS" || fail "в stats_app_monitoring.js нет блока .ab-panel Этапа Б"
 grep -q 'sys-radar-ttl' "$ROOT/web/stats_app_settings.js" || fail "в stats_app_settings.js нет выбора TTL автообхода"
 grep -q 'ab-panel{' "$ROOT/web/stats_style.css" || fail "в stats_style.css нет стилей .ab-panel"
+grep -q 'data-radar-domain' "$JS" || fail "в карточках радара нет якоря data-radar-domain для удержания прокрутки"
+grep -q 'openPickerDomain !== null' "$JS" || fail "фоновый опрос радара должен пропускать перерисовку при открытом выборе сервиса"
 
 command -v node >/dev/null 2>&1 || { echo "SKIP test_monitoring_ui (node): нет node"; echo "OK test_monitoring_ui"; exit 0; }
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
