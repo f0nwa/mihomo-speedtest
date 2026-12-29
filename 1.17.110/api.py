@@ -608,8 +608,12 @@ def read_service_suggestions(
 VALID_PROFILES = ("eco", "balanced", "intensive")
 
 
+def _parse_env_bool(val: str) -> bool:
+    return str(val or "").strip().lower() in ("1", "true", "yes", "on")
+
+
 def read_monitoring_settings(*, env_path: str) -> Dict[str, Any]:
-    """Читает профиль нагрузки и стратегию быстрого пула из monitoring.env."""
+    """Читает профиль нагрузки, проверку DIRECT и стратегию быстрого пула из monitoring.env."""
     from monitoring.pool_strategies import STRATEGIES, load_selected_strategy
     from monitoring.scheduler import ProfileSpec
     from monitoring.worker import default_profile_for_host
@@ -617,6 +621,7 @@ def read_monitoring_settings(*, env_path: str) -> Dict[str, Any]:
     fallback_prof = default_profile_for_host()
     raw_prof = _read_env_value(env_path, "MONITORING_PROFILE", fallback_prof).lower()
     profile = raw_prof if raw_prof in VALID_PROFILES else fallback_prof
+    check_direct = _parse_env_bool(_read_env_value(env_path, "MONITORING_CHECK_DIRECT", "0"))
     profiles_meta = []
     for pid, title in (("eco", "Эко"), ("balanced", "Сбалансированный"), ("intensive", "Интенсивный")):
         spec = ProfileSpec.preset(pid)
@@ -631,13 +636,14 @@ def read_monitoring_settings(*, env_path: str) -> Dict[str, Any]:
         "api_version": API_VERSION,
         "profile": profile,
         "profiles": profiles_meta,
+        "check_direct": check_direct,
         "pool_strategy": load_selected_strategy(env_path),
         "pool_strategies": list(STRATEGIES),
     }
 
 
 def update_monitoring_settings(body: Dict[str, Any], *, env_path: str) -> Tuple[int, Dict[str, Any]]:
-    """Сохраняет профиль нагрузки и/или стратегию быстрого пула в monitoring.env."""
+    """Сохраняет профиль нагрузки, проверку DIRECT и/или стратегию быстрого пула в monitoring.env."""
     from monitoring.pool_strategies import STRATEGIES
 
     updates: Dict[str, str] = {}
@@ -646,6 +652,8 @@ def update_monitoring_settings(body: Dict[str, Any], *, env_path: str) -> Tuple[
         if prof not in VALID_PROFILES:
             return 400, {"api_version": API_VERSION, "ok": False, "error": f"Неизвестный профиль: {prof}"}
         updates["MONITORING_PROFILE"] = prof
+    if "check_direct" in body and body["check_direct"] is not None:
+        updates["MONITORING_CHECK_DIRECT"] = "1" if bool(body["check_direct"]) else "0"
     if "pool_strategy" in body and body["pool_strategy"] is not None:
         strat = str(body["pool_strategy"]).strip()
         if strat not in STRATEGIES:

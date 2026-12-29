@@ -45,6 +45,7 @@ from monitoring.retention import (
 from monitoring.services import (
     ServiceHistoryTracker,
     load_effective_service_plan,
+    probe_direct_delay,
     probe_proxy_delay,
     resolve_group_interval,
     resolve_group_route_chain,
@@ -221,6 +222,7 @@ class WorkerConfig:
     services_tsv_path: Optional[str] = None
     service_check_interval_s: float = 300.0
     service_probe_timeout_ms: int = 4000
+    check_direct: bool = False
     enable_incidents: bool = True
     env_path: Optional[str] = None
 
@@ -238,6 +240,7 @@ class MonitoringWorker:
         now_fn: Callable[[], float] = time.time,
         mono_fn: Callable[[], float] = time.monotonic,
         service_probe_fn: Optional[Callable[[str, str, int], Tuple[Optional[bool], Optional[int]]]] = None,
+        direct_probe_fn: Optional[Callable[[str, int], Tuple[Optional[bool], Optional[int]]]] = None,
         radar_direct_fn: Optional[Callable[[str], Dict[str, object]]] = None,
         radar_probe_fn: Optional[Callable[[str, Optional[str], str, Optional[str]], Tuple[Optional[bool], Optional[int]]]] = None,
         radar_conns_fn: Optional[Callable[[], Optional[Dict[str, object]]]] = None,
@@ -258,6 +261,11 @@ class MonitoringWorker:
                 self.client.config, proxy_name, url, timeout_ms=timeout_ms
             )
         )
+        self._direct_probe_fn = direct_probe_fn or (
+            lambda url, timeout_ms: probe_direct_delay(url, timeout_ms=timeout_ms)
+        )
+        self._check_direct: bool = bool(config.check_direct)
+        self._check_direct_changed: bool = False
 
         os.makedirs(config.data_dir, exist_ok=True)
         os.makedirs(config.tmp_dir, exist_ok=True)
@@ -288,7 +296,7 @@ class MonitoringWorker:
         self._notifier = ExternalNotifier()
         self._notif_cfg_mtime: float = -1.0
         self._known_incident_states: Dict[str, Optional[int]] = {}
-        self.service_tracker = ServiceHistoryTracker(max_slots=48, allow_direct=False)
+        self.service_tracker = ServiceHistoryTracker(max_slots=48, allow_direct=self._check_direct)
         self.sub_tracker = SubscriptionTracker()
         self.coordinator = JobCoordinator(config.tmp_dir)
         self.collector = PassiveCollector()
@@ -507,6 +515,7 @@ class MonitoringWorker:
             return
         self._env_mtime = mt
         prof = default_profile_for_host()
+        new_check_direct = False
         try:
             with open(ep, "r", encoding="utf-8", errors="replace") as fh:
                 for line in fh:
@@ -515,6 +524,9 @@ class MonitoringWorker:
                         cand = s.split("=", 1)[1].strip().strip("'\"").lower()
                         if cand in ("eco", "balanced", "intensive"):
                             prof = cand
+                    elif s.startswith("MONITORING_CHECK_DIRECT="):
+                        val = s.split("=", 1)[1].strip().strip("'\"").lower()
+                        new_check_direct = val in ("1", "true", "yes", "on")
         except OSError:
             return
         from monitoring.scheduler import ProfileSpec
@@ -524,6 +536,14 @@ class MonitoringWorker:
         self._active_profile = prof
         self._active_poll_interval_s = float(spec.http_poll_s)
         self._active_service_interval_s = float(spec.service_s)
+        if new_check_direct != self._check_direct:
+            self._check_direct = new_check_direct
+            self.service_tracker.allow_direct = new_check_direct
+            self._check_direct_changed = True
+            self._log(
+                "info",
+                "Проверка DIRECT-сервисов включена" if new_check_direct else "Проверка DIRECT-сервисов выключена",
+            )
 
     def run_once(self) -> Dict[str, object]:
         """Выполняет один шаг пассивного опроса без накопления очереди."""
@@ -927,7 +947,7 @@ class MonitoringWorker:
             cur_mtime = os.path.getmtime(targets_file) if os.path.isfile(targets_file) else 0.0
         except OSError:
             cur_mtime = 0.0
-        targets_changed = cur_mtime != self._service_targets_mtime
+        targets_changed = (cur_mtime != self._service_targets_mtime) or self._check_direct_changed
 
         mihomo_dir = os.environ.get("MIHOMO_DIR", "/opt/etc/mihomo")
         config_yaml = os.environ.get("CONFIG", os.path.join(mihomo_dir, "config.yaml"))
@@ -990,11 +1010,13 @@ class MonitoringWorker:
                     group_routes[group_name] = {"kind": "direct", "route": non_proxy, "chain": chain}
                 else:
                     group_routes[group_name] = {"kind": "missing", "route": "", "chain": []}
-                if not leaf or not targets:
+                is_direct_checked = (not leaf) and (non_proxy == "DIRECT") and self._check_direct
+                route_key = leaf if leaf else ("DIRECT" if is_direct_checked else "")
+                if not route_key or not targets:
                     self.service_tracker.remove_group(group_name)
                     continue
                 self.service_tracker.sync_group_targets(group_name, targets, mode=gcfg["mode"])
-                primary_routes[group_name] = leaf
+                primary_routes[group_name] = route_key
                 active_groups.append(group_name)
 
                 if group_name not in due_groups:
@@ -1008,11 +1030,14 @@ class MonitoringWorker:
                         break
                     # /proxies знает группу, но может не содержать ноду её провайдера.
                     # В истории по-прежнему разделяем результаты по выбранным нодам.
-                    ok, delay_ms = self._service_probe_fn(group_name, url, self.config.service_probe_timeout_ms)
+                    if is_direct_checked:
+                        ok, delay_ms = self._direct_probe_fn(url, self.config.service_probe_timeout_ms)
+                    else:
+                        ok, delay_ms = self._service_probe_fn(group_name, url, self.config.service_probe_timeout_ms)
                     self.service_tracker.record_sample(
                         group_name,
                         url,
-                        route=leaf,
+                        route=route_key,
                         ts_s=ts_int,
                         status="unknown" if ok is None else ("ok" if ok else "fail"),
                         delay_ms=delay_ms,
@@ -1024,7 +1049,7 @@ class MonitoringWorker:
                             ts_s=ts_int,
                             ok=ok,
                             target_url=url,
-                            detail=f"{group_name} ({label}) через {leaf}",
+                            detail=f"{group_name} ({label}) через {route_key}",
                         )
                 self._group_last_check_mono[group_name] = mono_s
 
@@ -1042,6 +1067,7 @@ class MonitoringWorker:
                 except OSError as exc:
                     self._log("error", f"Ошибка сохранения services_state.json: {exc}")
             self._service_targets_mtime = cur_mtime
+            self._check_direct_changed = False
             self._last_service_check_mono = mono_s
         finally:
             self.coordinator.release(acq.lease.job_id)
@@ -1188,15 +1214,19 @@ def main() -> int:
     tmp_dir = os.environ.get("MONITORING_RUNTIME_DIR", "/tmp/mihomo-speedtest-monitoring")
     env_path = os.environ.get("MONITORING_ENV", os.path.join(base_dir, "monitoring.env"))
     raw_prof = os.environ.get("MONITORING_PROFILE", "").strip().lower()
-    if not raw_prof and os.path.isfile(env_path):
+    raw_check_direct = os.environ.get("MONITORING_CHECK_DIRECT", "").strip().lower()
+    if (not raw_prof or not raw_check_direct) and os.path.isfile(env_path):
         try:
             with open(env_path, "r", encoding="utf-8", errors="replace") as fh:
                 for line in fh:
                     s = line.strip()
-                    if s.startswith("MONITORING_PROFILE="):
+                    if not raw_prof and s.startswith("MONITORING_PROFILE="):
                         raw_prof = s.split("=", 1)[1].strip().strip("'\"").lower()
+                    elif not raw_check_direct and s.startswith("MONITORING_CHECK_DIRECT="):
+                        raw_check_direct = s.split("=", 1)[1].strip().strip("'\"").lower()
         except OSError:
             pass
+    check_direct = raw_check_direct in ("1", "true", "yes", "on")
     from monitoring.scheduler import ProfileSpec
     fallback_prof = default_profile_for_host()
     prof_spec = ProfileSpec.preset(raw_prof if raw_prof in ("eco", "balanced", "intensive") else fallback_prof)
@@ -1225,6 +1255,7 @@ def main() -> int:
         max_rss_kib=max_rss_kib,
         services_tsv_path=(services_tsv or None),
         service_check_interval_s=service_s,
+        check_direct=check_direct,
         env_path=env_path,
     )
     worker = MonitoringWorker(client, wcfg)

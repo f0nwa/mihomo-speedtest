@@ -36,10 +36,11 @@ export function applyUpdatesBadge() {
   for (var i = 0; i < marks.length; i++) { marks[i].hidden = !updatesBadgeOn; }
   var tile = document.getElementById('kpiUpdateTile');
   if (!tile || !badgeTime) { return; }
+  var checked = cachedUpdatesStatus && cachedUpdatesStatus.last_check && cachedUpdatesStatus.last_check.ok;
   tile.classList.toggle('kpi-danger', updatesBadgeOn);
-  tile.classList.toggle('kpi-ok', !updatesBadgeOn);
+  tile.classList.toggle('kpi-ok', !updatesBadgeOn && !!checked);
   var value = document.getElementById('kpiUpdateTileValue');
-  if (value) { value.textContent = updatesBadgeOn ? 'ЕСТЬ ОБНОВЛЕНИЕ' : 'АКТУАЛЬНО'; }
+  if (value) { value.textContent = updatesBadgeOn ? 'Есть обновление' : checked ? 'Актуально' : 'Нет данных'; }
 }
 
 export function refreshUpdatesBadge(force) {
