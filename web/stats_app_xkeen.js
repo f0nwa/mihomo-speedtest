@@ -995,6 +995,7 @@ function drawBar() {
   b.appendChild(bk);
   var undo = el('button', 'submit secondary', 'Отменить правки');
   undo.type = 'button';
+  undo.hidden = !keys.length;
   undo.disabled = !keys.length || !!xk.saving;
   undo.addEventListener('click', function () {
     if (!window.confirm('Отменить все несохранённые правки?')) { return; }

@@ -365,8 +365,7 @@ export function renderConstructor(modeBar, opts) {
       redraw: draw, changed: refreshChanges });
 
     var svcBlk = layout.add(3, 'Сервисы'), svcCard = svcBlk.body;
-    svcCard.appendChild(el('p', 'hint', 'Сервис - группа в Mihomo и правила, по которым в неё попадает трафик. ' +
-      'Куда направить группу (прокси, напрямую), выбирается как обычно в панели Mihomo.'));
+    svcCard.appendChild(el('p', 'hint', 'Группы сервисов в Mihomo и правила, по которым в них попадает трафик.'));
     var svcHost = el('div');
     svcCard.appendChild(svcHost);
 

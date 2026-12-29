@@ -653,6 +653,7 @@ label.config-fs-sec{display:inline-flex;align-items:center;gap:6px;min-width:0;m
 .cx-members .xk-rows{margin:4px 0 6px}
 .cx-members .xk-add select{flex:1 1 180px}
 .xk-savebar{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.xk-savebar .xk-grow{max-width:none}
 .xk-savebar .submit{margin-top:0}
 
 /* Вкладка «Конфиг»: переключатель «Конструктор | YAML» (modeBar() в
@@ -731,9 +732,12 @@ button.geo-chip:hover{border-color:var(--accent)}
 .cx-btitle{font-weight:600}
 .cx-bsum{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted);font-size:12px}
 .cx-bchg{flex:0 0 auto;color:#e0b060;font-size:12px}
-.cx-pane{border-radius:8px;min-width:0;background:var(--card);border:1px solid var(--card-border);padding:14px 16px}
-.cx-panel h2{margin:0 0 8px}
+.cx-pane{border-radius:8px;min-width:0;background:var(--card);border:1px solid var(--card-border);padding:18px 20px}
+.cx-panel h2{margin:0 0 6px}
 .cx-panel[hidden]{display:none}
+.cx-panel>.cx-bbody{padding:0;border-top:0}
+.cx-panel>.cx-bbody>.hint:first-child,.cx-panel .geo-panel>.hint:first-child,.cx-panel .device-body>.hint:first-child{margin:0 0 14px;max-width:none}
+.cx-row input[type=text],.cx-row button,.cx-panel .xk-add input[type=text],.cx-panel .xk-add input[type=url],.cx-panel .xk-add select,.cx-panel .xk-add button{min-height:36px}
 @media (max-width:760px){.cx-layout{grid-template-columns:1fr}.cx-nav{position:static}}
 
 /* вкладка XKeen: блоки команд и ответ команде в окне */
