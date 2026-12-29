@@ -552,6 +552,17 @@ class WebReadContractTest(unittest.TestCase):
         self.assertEqual(hdrs.get("cache-control"), "no-store")
         self.assertEqual(json.loads(body), {"error": "method_not_allowed"})
 
+    def test_config_base_fingerprint_matches_stats_config_sh(self):
+        _write_text(self.config_yaml, "rules:\n  - MATCH,DIRECT\n")
+        status, _, body = self._raw_request("GET", "/api/config", headers=self._auth_headers())
+        self.assertEqual(status, 200)
+        payload = json.loads(body)
+        with open(self.config_yaml, "rb") as fh:
+            raw = fh.read()
+        import hashlib
+        expected_base = f"{hashlib.sha256(raw).hexdigest()}-{len(raw)}"
+        self.assertEqual(payload["base"], expected_base)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
