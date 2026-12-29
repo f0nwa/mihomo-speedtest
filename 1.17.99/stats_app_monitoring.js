@@ -8,6 +8,35 @@ var POLL_MS = 15000;
 var pollTimer = null;
 var hcPollTimer = null;
 var visibilityListener = null;
+var activeMonitoringSwitch = null;
+
+export var MONITORING_TAB_PATHS = {
+  overview: '/monitoring',
+  nodes: '/monitoring/nodes',
+  services: '/monitoring/services',
+  subscriptions: '/monitoring/subscriptions',
+  incidents: '/monitoring/incidents',
+  tools: '/monitoring/tools'
+};
+
+export function monitoringTabFromPath(path) {
+  var p = String(path || '');
+  if (p.length > 1 && p.charAt(p.length - 1) === '/') { p = p.slice(0, -1); }
+  if (p === '/monitoring') { return 'overview'; }
+  if (p === '/monitoring/nodes') { return 'nodes'; }
+  if (p === '/monitoring/services') { return 'services'; }
+  if (p === '/monitoring/subscriptions') { return 'subscriptions'; }
+  if (p === '/monitoring/incidents') { return 'incidents'; }
+  if (p === '/monitoring/tools') { return 'tools'; }
+  return null;
+}
+
+export function switchMonitoringView(path) {
+  var tab = monitoringTabFromPath(path);
+  if (!tab || !activeMonitoringSwitch) { return false; }
+  activeMonitoringSwitch(tab);
+  return true;
+}
 
 var initialState = {
   tab: 'overview',
@@ -30,6 +59,7 @@ export function resetMonitoringFilters() {
 }
 
 export function stopMonitoringPolling() {
+  activeMonitoringSwitch = null;
   if (visibilityListener) {
     document.removeEventListener('visibilitychange', visibilityListener);
     visibilityListener = null;
@@ -280,19 +310,37 @@ export function filterIncidents(items, opts) {
 
 function parseUrlIntent() {
   try {
-    var params = new URLSearchParams(location.search || '');
+    var pathTab = typeof location !== 'undefined' ? monitoringTabFromPath(location.pathname) : null;
+    viewState.tab = pathTab || 'overview';
+    var params = new URLSearchParams((typeof location !== 'undefined' && location.search) || '');
     var tab = params.get('tab');
     var node = params.get('node');
-    if (tab && (tab === 'overview' || tab === 'nodes' || tab === 'services' || tab === 'subscriptions' || tab === 'incidents' || tab === 'tools')) {
+    var normalized = null;
+    if (tab && Object.prototype.hasOwnProperty.call(MONITORING_TAB_PATHS, tab)) {
       viewState.tab = tab;
+      params.delete('tab');
+      normalized = MONITORING_TAB_PATHS[tab];
     }
     if (node) {
       viewState.tab = 'nodes';
       viewState.query = node;
       viewState.urlDrivenQuery = true;
+      if (typeof location !== 'undefined' && location.pathname !== '/monitoring/nodes') {
+        normalized = '/monitoring/nodes';
+      }
     } else if (viewState.urlDrivenQuery) {
       viewState.query = '';
       viewState.urlDrivenQuery = false;
+    }
+    if (normalized && typeof history !== 'undefined' && typeof location !== 'undefined') {
+      var qs = params.toString();
+      var nextUrl = normalized + (qs ? ('?' + qs) : '');
+      if (location.pathname + location.search !== nextUrl) {
+        history.replaceState(null, '', nextUrl);
+        if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+          window.dispatchEvent(new CustomEvent('mst:nav-sync', { detail: normalized }));
+        }
+      }
     }
   } catch (e) { /* ignore */ }
 }
@@ -388,8 +436,37 @@ export function renderMonitoring() {
     });
   }
 
+  function goToTab(tab) {
+    var target = MONITORING_TAB_PATHS[tab] || '/monitoring';
+    viewState.tab = tab;
+    if (typeof location !== 'undefined' && typeof history !== 'undefined' && location.pathname !== target) {
+      history.pushState(null, '', target);
+      if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+        window.dispatchEvent(new CustomEvent('mst:nav-sync', { detail: target }));
+      }
+    }
+    syncView(true);
+  }
+
   function renderHeader(st) {
     var info = describeState(st);
+    if (viewState.tab !== 'overview') {
+      if (info.code === 'ok') { return null; }
+      var alertCls = 'mon-quiet-alert';
+      if (info.code === 'stopped') { alertCls += ' is-muted'; }
+      else if (info.code === 'error') { alertCls += ' is-err'; }
+      var bar = el('div', alertCls);
+      var qLeft = el('div', 'mon-quiet-left');
+      qLeft.appendChild(el('span', 'mon-pill ' + info.cls, info.label));
+      qLeft.appendChild(el('span', null, info.detail));
+      bar.appendChild(qLeft);
+      var ovLink = el('a', null, 'Управление в Обзоре →');
+      ovLink.href = '/monitoring';
+      ovLink.setAttribute('data-link', '');
+      bar.appendChild(ovLink);
+      return bar;
+    }
+
     var head = card();
     head.classList.add('mon-head-card');
     var top = el('div', 'mon-head-row');
@@ -443,41 +520,12 @@ export function renderMonitoring() {
       flushMin + ' мин · работает независимо от расписания Speedtest.'
     ));
     head.appendChild(schedBar);
-
-    var tabs = el('div', 'xk-mode node-tabs mon-tabs');
-    tabs.setAttribute('role', 'tablist');
-    [
-      ['overview', 'Обзор'],
-      ['nodes', 'Ноды (' + nodesData.length + ')'],
-      ['services', 'Сервисы (' + (overviewOnly ? cachedCounts.services : servicesData.length) + ')'],
-      ['subscriptions', 'Подписки (' + (overviewOnly ? cachedCounts.subscriptions : subscriptionsData.length) + ')'],
-      ['incidents', 'Инциденты (' + (overviewOnly ? cachedCounts.incidents : incidentsData.length) + ')'],
-      ['tools', 'Инструменты']
-    ].forEach(function (item) {
-      var b = el('button', viewState.tab === item[0] ? 'active' : '', item[1]);
-      b.type = 'button';
-      b.setAttribute('role', 'tab');
-      b.setAttribute('aria-selected', viewState.tab === item[0] ? 'true' : 'false');
-      b.addEventListener('click', function () {
-        if (viewState.tab === item[0]) { return; }
-        viewState.tab = item[0];
-        syncView(true);
-      });
-      tabs.appendChild(b);
-    });
-    head.appendChild(tabs);
     return head;
   }
 
   function updateHeader() {
     if (!loaded) { return; }
-    var oldTabs = headSlot.querySelector('.mon-tabs');
-    var prevScrollLeft = oldTabs ? oldTabs.scrollLeft : 0;
     replaceChildren(headSlot, renderHeader(statusData));
-    if (prevScrollLeft > 0) {
-      var newTabs = headSlot.querySelector('.mon-tabs');
-      if (newTabs) { newTabs.scrollLeft = prevScrollLeft; }
-    }
   }
 
   function runFindAlternatives(groupName) {
@@ -526,8 +574,7 @@ export function renderMonitoring() {
       var openBtn = el('button', 'small primary-soft', 'Разобрать находки');
       openBtn.type = 'button';
       openBtn.addEventListener('click', function () {
-        viewState.tab = 'tools';
-        syncView(true);
+        goToTab('tools');
       });
       banner.appendChild(openBtn);
       box.appendChild(banner);
@@ -605,9 +652,8 @@ export function renderMonitoring() {
         var btn = el('button', 'small', 'График');
         btn.type = 'button';
         btn.addEventListener('click', function () {
-          viewState.tab = 'nodes';
           viewState.selectedNodeId = n.series_id;
-          syncView(true);
+          goToTab('nodes');
         });
         row.appendChild(btn);
         ul.appendChild(row);
@@ -681,6 +727,14 @@ export function renderMonitoring() {
     wrap.appendChild(chartSlot);
 
     var c = card();
+    var nodesHead = el('div', 'mon-page-head');
+    var nodesTitle = el('div', 'mon-page-title');
+    nodesTitle.appendChild(el('h2', null, 'Ноды'));
+    var nodesCountEl = el('span', 'mon-page-count', '');
+    nodesTitle.appendChild(nodesCountEl);
+    nodesHead.appendChild(nodesTitle);
+    c.appendChild(nodesHead);
+
     var controls = el('div', 'mon-controls');
     var search = el('input', 'mon-search');
     search.type = 'search';
@@ -810,6 +864,9 @@ export function renderMonitoring() {
     }
 
     function updateNodesTable() {
+      var okCount = 0;
+      nodesData.forEach(function (n) { if (nodeStatusGroup(n) === 'ok') { okCount++; } });
+      nodesCountEl.textContent = nodesData.length + ' всего · ' + okCount + ' живых';
       var filtered = sortMonitoringNodes(
         filterMonitoringNodes(nodesData, viewState),
         viewState.sortKey,
@@ -1133,7 +1190,10 @@ export function renderMonitoring() {
     visibleGroups.sort(function (a, b) { return String(a.group).localeCompare(String(b.group)); });
 
     var topRow = el('div', 'mon-head-row');
-    topRow.appendChild(el('h3', null, 'Сервисы по адресам (' + visibleGroups.length + ')'));
+    var svcTitle = el('div', 'mon-page-title');
+    svcTitle.appendChild(el('h2', null, 'Сервисы по адресам'));
+    svcTitle.appendChild(el('span', 'mon-page-count', String(visibleGroups.length)));
+    topRow.appendChild(svcTitle);
     var suggBtn = el('button', 'theme-btn mon-sugg-btn');
     suggBtn.type = 'button';
     if (!suggestionsOpen && suggestionsCount > 0) {
@@ -1536,7 +1596,12 @@ export function renderMonitoring() {
 
   function renderSubscriptions() {
     var c = card();
-    c.appendChild(el('h3', null, 'Подписки и квоты (' + subscriptionsData.length + ')'));
+    var subHead = el('div', 'mon-page-head');
+    var subTitle = el('div', 'mon-page-title');
+    subTitle.appendChild(el('h2', null, 'Подписки и квоты'));
+    subTitle.appendChild(el('span', 'mon-page-count', String(subscriptionsData.length)));
+    subHead.appendChild(subTitle);
+    c.appendChild(subHead);
     if (!subscriptionsData.length) {
       c.appendChild(el('p', 'hint', 'Данных по HTTP-подпискам пока нет - они появятся после ближайшего цикла опроса воркера.'));
       return c;
@@ -1556,8 +1621,7 @@ export function renderMonitoring() {
       openNodesBtn.type = 'button';
       openNodesBtn.addEventListener('click', function () {
         viewState.provider = sub.name;
-        viewState.tab = 'nodes';
-        syncView(true);
+        goToTab('nodes');
       });
       head.appendChild(openNodesBtn);
       box.appendChild(head);
@@ -1622,6 +1686,14 @@ export function renderMonitoring() {
   function mountIncidentsTab() {
     var wrap = el('div', 'mon-inc-wrap');
     var c = card();
+    var incHead = el('div', 'mon-page-head');
+    var incTitle = el('div', 'mon-page-title');
+    incTitle.appendChild(el('h2', null, 'Инциденты'));
+    var incCountEl = el('span', 'mon-page-count', '');
+    incTitle.appendChild(incCountEl);
+    incHead.appendChild(incTitle);
+    c.appendChild(incHead);
+
     var controls = el('div', 'mon-controls');
     var search = el('input', 'mon-search');
     search.type = 'search';
@@ -1673,6 +1745,10 @@ export function renderMonitoring() {
     }
 
     function updateIncList() {
+      var activeCnt = incidentsData.filter(function (it) {
+        return it.resolved_at_s === null || it.resolved_at_s === undefined;
+      }).length;
+      incCountEl.textContent = incidentsData.length + ' всего' + (activeCnt ? (' · ' + activeCnt + ' активных') : '');
       var filtered = filterIncidents(incidentsData, viewState);
       if (!filtered.length) {
         replaceChildren(listSlot, el('p', 'hint', incidentsData.length ? 'По выбранным фильтрам инцидентов нет.' : 'Подтверждённых инцидентов пока нет.'));
@@ -2247,8 +2323,20 @@ export function renderMonitoring() {
       return 'Ошибки dial DIRECT (' + (f.trigger_detail || 'таймаут') + ')';
     }
 
-    function renderCard() {
-      while (rCard.firstChild) { rCard.removeChild(rCard.firstChild); }
+    function renderCard(anchorDomain) {
+      var prevScrollY = typeof window !== 'undefined' ? (window.scrollY || 0) : 0;
+      var prevScrollX = typeof window !== 'undefined' ? (window.scrollX || 0) : 0;
+      var prevTop = null;
+      if (anchorDomain && rCard.querySelectorAll) {
+        var prevItems = rCard.querySelectorAll('.radar-item[data-radar-domain]');
+        for (var pi = 0; pi < prevItems.length; pi++) {
+          if (prevItems[pi].getAttribute('data-radar-domain') === anchorDomain) {
+            prevTop = prevItems[pi].getBoundingClientRect().top;
+            break;
+          }
+        }
+      }
+      var frag = document.createDocumentFragment();
 
       var st = radarState || {
         enabled: radarEnabled,
@@ -2294,10 +2382,10 @@ export function renderMonitoring() {
       cfgLink.setAttribute('data-link', '');
       hActions.appendChild(cfgLink);
       head.appendChild(hActions);
-      rCard.appendChild(head);
+      frag.appendChild(head);
 
       if (localNotice) {
-        rCard.appendChild(el('p', 'hint radar-local-msg', localNotice));
+        frag.appendChild(el('p', 'hint radar-local-msg', localNotice));
       }
 
       if (st.enabled && draftQ.length) {
@@ -2311,7 +2399,7 @@ export function renderMonitoring() {
         openC.href = '/config';
         openC.setAttribute('data-link', '');
         dBar.appendChild(openC);
-        rCard.appendChild(dBar);
+        frag.appendChild(dBar);
       }
 
       // Блок Этапа Б: временный автообход на лету (mst_auto_bypass)
@@ -2344,7 +2432,7 @@ export function renderMonitoring() {
           wActs.appendChild(updLink);
           wHead.appendChild(wActs);
           abWarn.appendChild(wHead);
-          rCard.appendChild(abWarn);
+          frag.appendChild(abWarn);
         } else if (!ab.enabled) {
           var abOff = el('div', 'ab-panel is-off');
           var oHead = el('div', 'ab-head');
@@ -2365,7 +2453,7 @@ export function renderMonitoring() {
           oActs.appendChild(enAbBtn);
           oHead.appendChild(oActs);
           abOff.appendChild(oHead);
-          rCard.appendChild(abOff);
+          frag.appendChild(abOff);
         } else {
           var abOn = el('div', 'ab-panel');
           var aHead = el('div', 'ab-head');
@@ -2438,7 +2526,7 @@ export function renderMonitoring() {
             });
             abOn.appendChild(abList);
           }
-          rCard.appendChild(abOn);
+          frag.appendChild(abOn);
         }
       }
 
@@ -2453,12 +2541,12 @@ export function renderMonitoring() {
           postConfig({ enabled: true });
         });
         offBox.appendChild(enBtn);
-        rCard.appendChild(offBox);
+        frag.appendChild(offBox);
       } else if (!findings.length) {
         var qBox = el('div', 'radar-empty');
         qBox.appendChild(el('strong', null, 'Новых проблемных адресов не обнаружено'));
         qBox.appendChild(el('p', 'hint', 'Радар слушает ошибки Match -> DIRECT в фоне (0 записей на USB). Локальные зоны, .ru/.рф и уже добавленные в конфиг правила отсекаются автоматически.'));
-        rCard.appendChild(qBox);
+        frag.appendChild(qBox);
       } else {
         var list = el('div', 'radar-list');
         findings.forEach(function (f) {
@@ -2466,6 +2554,7 @@ export function renderMonitoring() {
           var sample = f.sample_host || base;
           var drafted = findDraftEntry(base);
           var art = el('article', 'radar-item' + (drafted ? ' is-drafted' : '') + (f.verdict === 'unresolved' ? ' is-unresolved' : ''));
+          art.setAttribute('data-radar-domain', base);
 
           var top = el('div', 'radar-top');
           var domWrap = el('div', 'radar-domain-wrap');
@@ -2584,7 +2673,7 @@ export function renderMonitoring() {
               }
               openPickerDomain = null;
               localNotice = 'Домен ' + base + ' добавлен в черновик Конструктора.';
-              renderCard();
+              renderCard(base);
             });
             picker.appendChild(okSvc);
 
@@ -2592,7 +2681,7 @@ export function renderMonitoring() {
             cancelSvc.type = 'button';
             cancelSvc.addEventListener('click', function () {
               openPickerDomain = null;
-              renderCard();
+              renderCard(base);
             });
             picker.appendChild(cancelSvc);
             art.appendChild(picker);
@@ -2615,7 +2704,7 @@ export function renderMonitoring() {
               });
               openPickerDomain = null;
               localNotice = 'Добавлено в черновик Конструктора: DOMAIN-SUFFIX,' + base + ',' + targetGroup;
-              renderCard();
+              renderCard(base);
             });
             return b;
           }
@@ -2625,7 +2714,7 @@ export function renderMonitoring() {
             b.type = 'button';
             b.addEventListener('click', function () {
               openPickerDomain = (openPickerDomain === base) ? null : base;
-              renderCard();
+              renderCard(base);
             });
             return b;
           }
@@ -2666,7 +2755,7 @@ export function renderMonitoring() {
           art.appendChild(acts);
           list.appendChild(art);
         });
-        rCard.appendChild(list);
+        frag.appendChild(list);
       }
 
       if (ignored.length) {
@@ -2688,11 +2777,36 @@ export function renderMonitoring() {
           chips.appendChild(chip);
         });
         det.appendChild(chips);
-        rCard.appendChild(det);
+        frag.appendChild(det);
+      }
+
+      if (typeof rCard.replaceChildren === 'function') {
+        rCard.replaceChildren(frag);
+      } else {
+        while (rCard.firstChild) { rCard.removeChild(rCard.firstChild); }
+        rCard.appendChild(frag);
+      }
+
+      if (typeof window !== 'undefined') {
+        if (anchorDomain && prevTop !== null && rCard.querySelectorAll) {
+          var nextItems = rCard.querySelectorAll('.radar-item[data-radar-domain]');
+          for (var ni = 0; ni < nextItems.length; ni++) {
+            if (nextItems[ni].getAttribute('data-radar-domain') === anchorDomain) {
+              var delta = nextItems[ni].getBoundingClientRect().top - prevTop;
+              if (Math.abs(delta) > 0.5) {
+                window.scrollBy(0, delta);
+              }
+              return;
+            }
+          }
+        }
+        if (Math.abs((window.scrollY || 0) - prevScrollY) > 1) {
+          window.scrollTo(prevScrollX, prevScrollY);
+        }
       }
     }
 
-    function applyRadarPayload(data) {
+    function applyRadarPayload(data, forceRender) {
       if (!data || typeof data !== 'object') { return; }
       radarState = data;
       readings.radarSnap = data;
@@ -2702,6 +2816,13 @@ export function renderMonitoring() {
         .filter(function (f) { return f && (f.verdict === 'group_ok' || f.verdict === 'node_ok'); })
         .map(function (f) { return f.base_domain; })
         .slice(0, 5);
+      if (!forceRender) {
+        if (openPickerDomain !== null) { return; }
+        var ae = typeof document !== 'undefined' ? document.activeElement : null;
+        if (ae && rCard.contains(ae) && (ae.tagName === 'SELECT' || ae.tagName === 'INPUT')) {
+          return;
+        }
+      }
       renderCard();
     }
 
@@ -2728,7 +2849,7 @@ export function renderMonitoring() {
         } else {
           localNotice = payload.enabled ? 'Радар включён и начнёт отслеживать новые сбои в памяти.' : 'Радар выключен.';
         }
-        if (resp && resp.radar) { applyRadarPayload(resp.radar); }
+        if (resp && resp.radar) { applyRadarPayload(resp.radar, true); }
         else { loadRadar(); }
       })['catch'](function (err) {
         busyRadar = false;
@@ -2750,7 +2871,7 @@ export function renderMonitoring() {
         if (payload.action === 'clear') { localNotice = 'Все временные правила автообхода очищены в Mihomo.'; }
         else if (payload.action === 'remove') { localNotice = 'Домен ' + payload.domain + ' убран из автообхода и обновлён в Mihomo.'; }
         else { localNotice = 'Автообход обновлён.'; }
-        if (resp && resp.radar) { applyRadarPayload(resp.radar); }
+        if (resp && resp.radar) { applyRadarPayload(resp.radar, true); }
         else { loadRadar(); }
       })['catch'](function (err) {
         busyRadar = false;
@@ -2772,7 +2893,7 @@ export function renderMonitoring() {
         if (payload.action === 'ignore') { localNotice = 'Домен ' + payload.domain + ' добавлен в игнорируемые.'; }
         else if (payload.action === 'unignore') { localNotice = 'Домен ' + payload.domain + ' убран из игнорируемых.'; }
         else if (payload.action === 'clear') { localNotice = 'Разобранные и недоступные записи очищены.'; }
-        if (resp && resp.radar) { applyRadarPayload(resp.radar); }
+        if (resp && resp.radar) { applyRadarPayload(resp.radar, true); }
         else { loadRadar(); }
       })['catch'](function (err) {
         busyRadar = false;
@@ -3247,6 +3368,12 @@ export function renderMonitoring() {
     var remaining = lastRead + POLL_MS - Date.now();
     if (!document.hidden && remaining <= 0) { updateHeader(); loadAll(); }
     else { schedulePoll(remaining); }
+  };
+  activeMonitoringSwitch = function (tab) {
+    if (!alive()) { return; }
+    parseUrlIntent();
+    if (tab) { viewState.tab = tab; }
+    syncView(true);
   };
   document.addEventListener('visibilitychange', visibilityListener);
   syncView(true);

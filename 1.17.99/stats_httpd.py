@@ -912,7 +912,7 @@ def read_config_fast():
             raw = f.read()
     except OSError:
         return 500, {"ok": False, "error": "read_failed", "message": "Не удалось прочитать конфиг"}
-    digest = hashlib.sha256(raw).hexdigest()
+    digest = "%s-%d" % (hashlib.sha256(raw).hexdigest(), len(raw))
     text = raw.decode("utf-8", errors="replace")
     if text and not text.endswith("\n"):
         text += "\n"
