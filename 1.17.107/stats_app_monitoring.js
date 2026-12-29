@@ -1621,11 +1621,21 @@ export function renderMonitoring() {
 
     var okSvcCnt = visibleGroups.filter(function (g) { return g.status === 'ok'; }).length;
     var failSvcCnt = visibleGroups.filter(function (g) { return g.status === 'fail' || g.status === 'partial'; }).length;
+    var profKey = (settingsData && settingsData.profile) || (statusData && statusData.profile) || 'balanced';
+    var baseSvcSec = (statusData && statusData.service_check_interval_s)
+      ? Number(statusData.service_check_interval_s)
+      : (profKey === 'eco' ? 900 : (profKey === 'intensive' ? 60 : 300));
+    var baseSvcMin = Math.max(1, Math.round(baseSvcSec / 60));
 
     var topRow = el('div', 'mon-head-row');
     var svcTitle = el('div', 'mon-page-title');
     svcTitle.appendChild(el('h2', null, 'Сервисы'));
-    svcTitle.appendChild(el('span', 'mon-page-count', okSvcCnt + ' работают' + (failSvcCnt ? (' · ' + failSvcCnt + ' сбой') : (' · всего ' + visibleGroups.length))));
+    svcTitle.appendChild(el(
+      'span',
+      'mon-page-count',
+      okSvcCnt + ' работают' + (failSvcCnt ? (' · ' + failSvcCnt + ' сбой') : (' · всего ' + visibleGroups.length)) +
+      ' · проверка раз в ' + baseSvcMin + ' мин'
+    ));
     topRow.appendChild(svcTitle);
 
     var topActs = el('div', 'mon-actions');
@@ -1847,9 +1857,7 @@ export function renderMonitoring() {
       });
       details.setAttribute('data-svc-hay', hayParts.join(' ').toLowerCase());
       details.setAttribute('data-svc-st', String(grp.status || 'unknown'));
-      details.open = (grp.group in svcOpenState)
-        ? svcOpenState[grp.group]
-        : (grp.status !== 'ok' && grp.status !== 'direct' && grp.status !== 'reject');
+      details.open = !!svcOpenState[grp.group];
       details.addEventListener('toggle', function () {
         svcOpenState[grp.group] = details.open;
       });
@@ -1859,7 +1867,9 @@ export function renderMonitoring() {
       left.appendChild(makeServiceIcon(grp.icon || (cfg && cfg.icon) || ''));
       left.appendChild(el('strong', null, grp.group));
       left.appendChild(el('span', 'mon-pill ' + m[1], m[0]));
-      left.appendChild(el('small', 'hint', 'интервал: ' + (modeLabels[effMode] || effMode)));
+      if (effMode && effMode !== 'normal' && effMode !== 'inherit') {
+        left.appendChild(el('span', 'mon-pill mon-pill-muted', modeLabels[effMode] || effMode));
+      }
       sum.appendChild(left);
 
       var rKind = grp.route_kind || (cfg && cfg.route_kind) || '';
@@ -2913,14 +2923,13 @@ export function renderMonitoring() {
 
       var hActions = el('div', 'radar-head-actions');
       if (st.enabled && findings.length) {
-        var clearBtn = el('button', 'small ghost', 'Очистить разобранные');
-        clearBtn.type = 'button';
-        clearBtn.disabled = busyRadar;
-        clearBtn.addEventListener('click', function () {
-          var draftedDomains = draftQ.map(function (x) { return x.base_domain; });
-          postDismiss({ action: 'clear', domains: draftedDomains });
+        var clearAllBtn = el('button', 'small ghost', 'Очистить всё');
+        clearAllBtn.type = 'button';
+        clearAllBtn.disabled = busyRadar;
+        clearAllBtn.addEventListener('click', function () {
+          postDismiss({ action: 'clear_all' });
         });
-        hActions.appendChild(clearBtn);
+        hActions.appendChild(clearAllBtn);
       }
       var cfgLink = el('a', 'small', 'Настройки');
       cfgLink.href = '/settings/monitoring';
@@ -3289,6 +3298,15 @@ export function renderMonitoring() {
           });
           actSec.appendChild(toHc);
 
+          var dismBtn = el('button', 'small ghost', 'Убрать');
+          dismBtn.type = 'button';
+          dismBtn.disabled = busyRadar;
+          dismBtn.title = 'Убрать запись из списка без добавления в игнор';
+          dismBtn.addEventListener('click', function () {
+            postDismiss({ action: 'dismiss', domain: base });
+          });
+          actSec.appendChild(dismBtn);
+
           var ignBtn = el('button', 'small ghost', 'Игнорировать');
           ignBtn.type = 'button';
           ignBtn.disabled = busyRadar;
@@ -3357,6 +3375,7 @@ export function renderMonitoring() {
       readings.radarSnap = data;
       radarEnabled = !!data.enabled;
       radarNewCount = Number(data.new_count || 0);
+      syncRadarNavBadge();
       radarNewDomains = (data.findings || [])
         .filter(function (f) { return f && (f.verdict === 'group_ok' || f.verdict === 'node_ok'); })
         .map(function (f) { return f.base_domain; })

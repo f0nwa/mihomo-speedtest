@@ -1209,6 +1209,25 @@ def _update_cached_service_route(
         pass
 
 
+def _prune_radar_findings_for_group(runtime_dir: Optional[str], group_name: str) -> None:
+    """Убирает устаревшие находки радара для группы, переключённой с DIRECT на прокси."""
+    if not runtime_dir or not group_name:
+        return
+    try:
+        from monitoring.radar import load_radar_findings, save_radar_findings
+
+        snap = load_radar_findings(runtime_dir)
+        old_findings = [f for f in (snap.get("findings") or []) if isinstance(f, dict)]
+        kept = [f for f in old_findings if str(f.get("source_group") or "") != group_name]
+        if len(kept) == len(old_findings):
+            return
+        snap["findings"] = kept
+        snap["new_count"] = sum(1 for f in kept if f.get("verdict") in ("group_ok", "node_ok"))
+        save_radar_findings(runtime_dir, snap)
+    except OSError:
+        pass
+
+
 def execute_manual_switch(
     body: Dict[str, Any],
     *,
@@ -1249,6 +1268,8 @@ def execute_manual_switch(
         )
         if out.ok and runtime_dir:
             _update_cached_service_route(runtime_dir, group, get_px())
+            if target_node.upper() not in ("DIRECT", "REJECT", "REJECT-DROP"):
+                _prune_radar_findings_for_group(runtime_dir, group)
     except OSError as exc:
         return 503, {"api_version": API_VERSION, "ok": False, "error": str(exc)}
 
@@ -1700,25 +1721,28 @@ def dismiss_radar_finding(
         return 400, {"api_version": API_VERSION, "ok": False, "error": "invalid_request"}
 
     action = str(body.get("action") or "dismiss").strip().lower()
-    if action not in ("dismiss", "ignore", "unignore", "clear"):
+    if action not in ("dismiss", "ignore", "unignore", "clear", "clear_all"):
         return 400, {"api_version": API_VERSION, "ok": False, "error": "invalid_action"}
 
     prefs = load_radar_prefs(data_dir)
     snap = load_radar_findings(runtime_dir)
     findings = [f for f in (snap.get("findings") or []) if isinstance(f, dict)]
 
-    if action == "clear":
-        raw_doms = body.get("domains")
-        drop_set = set()
-        if isinstance(raw_doms, list):
-            for d in raw_doms:
-                nd = normalize_domain(d)
-                if nd:
-                    drop_set.add(extract_base_domain(nd) or nd)
-        findings = [
-            f for f in findings
-            if f.get("verdict") != "unresolved" and str(f.get("base_domain") or "") not in drop_set
-        ]
+    if action in ("clear", "clear_all"):
+        if action == "clear_all":
+            findings = []
+        else:
+            raw_doms = body.get("domains")
+            drop_set = set()
+            if isinstance(raw_doms, list):
+                for d in raw_doms:
+                    nd = normalize_domain(d)
+                    if nd:
+                        drop_set.add(extract_base_domain(nd) or nd)
+            findings = [
+                f for f in findings
+                if f.get("verdict") != "unresolved" and str(f.get("base_domain") or "") not in drop_set
+            ]
         snap["findings"] = findings
         snap["new_count"] = sum(1 for f in findings if f.get("verdict") in ("group_ok", "node_ok"))
         try:
