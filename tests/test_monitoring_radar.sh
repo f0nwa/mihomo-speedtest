@@ -616,5 +616,159 @@ finally:
     wt.join(timeout=2.0)
     ws_srv.close()
 
+# 11. Этап Б, Порция 2: AutoBypassManager + GET/PUT /providers/rules + интеграция в worker
+from monitoring.radar import (
+    AUTO_BYPASS_PROVIDER,
+    AUTO_BYPASS_RULES_REL,
+    AutoBypassManager,
+    check_rule_provider_exists,
+    load_auto_bypass_state,
+    reload_rule_provider,
+)
+
+# 11a. HTTP транспорт GET /providers/rules и PUT /providers/rules/mst_auto_bypass
+rp_state = {"exists": True, "reloads": 0}
+
+
+class RuleProviderHandler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, fmt, *args):
+        pass
+
+    def do_GET(self):
+        if self.headers.get("Authorization") != f"Bearer {secret}":
+            self.send_response(401); self.end_headers(); return
+        if self.path == "/providers/rules":
+            provs = {AUTO_BYPASS_PROVIDER: {"behavior": "domain"}} if rp_state["exists"] else {}
+            body = json.dumps({"providers": provs}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        else:
+            self.send_response(404); self.end_headers()
+
+    def do_PUT(self):
+        if self.headers.get("Authorization") != f"Bearer {secret}":
+            self.send_response(401); self.end_headers(); return
+        if self.path == f"/providers/rules/{AUTO_BYPASS_PROVIDER}":
+            rp_state["reloads"] += 1
+            self.send_response(204); self.end_headers()
+        else:
+            self.send_response(404); self.end_headers()
+
+
+srv_rp = http.server.ThreadingHTTPServer(("127.0.0.1", 0), RuleProviderHandler)
+t_rp = threading.Thread(target=srv_rp.serve_forever, daemon=True)
+t_rp.start()
+try:
+    rp_cfg = ControllerConfig(host="127.0.0.1", port=srv_rp.server_address[1], secret=secret)
+    assert check_rule_provider_exists(rp_cfg) is True
+    assert reload_rule_provider(rp_cfg) is True and rp_state["reloads"] == 1
+    rp_state["exists"] = False
+    assert check_rule_provider_exists(rp_cfg) is False
+    # Нелокальный адрес запрещён
+    assert check_rule_provider_exists(ControllerConfig(host="192.168.10.1", port=srv_rp.server_address[1], secret=secret)) is False
+    assert reload_rule_provider(ControllerConfig(host="192.168.10.1", port=srv_rp.server_address[1], secret=secret)) is False
+finally:
+    srv_rp.shutdown()
+    srv_rp.server_close()
+
+# 11b. AutoBypassManager: предохранители, TTL, очистка при выключении и при добавлении в config.yaml
+with tempfile.TemporaryDirectory() as tmp:
+    data_d = os.path.join(tmp, "data")
+    mih_d = os.path.join(tmp, "mihomo")
+    cfg_y = os.path.join(mih_d, "config.yaml")
+    os.makedirs(data_d, exist_ok=True)
+    os.makedirs(mih_d, exist_ok=True)
+    with open(cfg_y, "w", encoding="utf-8") as fh:
+        fh.write("rules:\n  - MATCH,DIRECT\n")
+
+    ab_clk = {"now": 1766970000.0}
+    prov_ok = {"ready": False, "reloads": 0}
+    rules_file = os.path.join(mih_d, AUTO_BYPASS_RULES_REL)
+    mgr = AutoBypassManager(
+        ControllerConfig(),
+        data_dir=data_d,
+        rules_path=rules_file,
+        configured=ConfiguredDomainIndex(cfg_y),
+        now_fn=lambda: ab_clk["now"],
+        check_provider_fn=lambda: prov_ok["ready"],
+        reload_provider_fn=lambda: (prov_ok.__setitem__("reloads", prov_ok["reloads"] + 1) or True),
+    )
+
+    # Пока провайдер не объявлен в Mihomo -> отказ provider_missing
+    ok_a, why_a = mgr.add_domain("cursor.com", "api2.cursor.com", ttl_h=24, delay_ms=68)
+    assert ok_a is False and why_a == "provider_missing"
+
+    # Включаем провайдер: .ru и локальные всё равно отклоняются
+    prov_ok["ready"] = True
+    ok_ru, why_ru = mgr.add_domain("sberbank.ru")
+    assert ok_ru is False and why_ru == "excluded:regional_direct"
+
+    # Успешное добавление cursor.com
+    ok_c, why_c = mgr.add_domain("cursor.com", "api2.cursor.com", ttl_h=24, delay_ms=68)
+    assert ok_c is True and why_c == "added" and prov_ok["reloads"] == 1
+    with open(rules_file, "r", encoding="utf-8") as fh:
+        txt = fh.read()
+    assert "+.cursor.com\n" in txt
+    assert len(load_auto_bypass_state(data_d)["entries"]) == 1
+
+    # Проматываем время на 25 часов -> sync удаляет истёкший домен и перезагружает провайдер
+    ab_clk["now"] += 25 * 3600
+    assert mgr.sync(enabled=True) is True
+    assert prov_ok["reloads"] == 2
+    assert len(load_auto_bypass_state(data_d)["entries"]) == 0
+    with open(rules_file, "r", encoding="utf-8") as fh:
+        assert "+.cursor.com" not in fh.read()
+
+    # Добавляем снова и проверяем очистку при выключении автообхода
+    ok_c2, _ = mgr.add_domain("vpnstatus.site", ttl_h=6)
+    assert ok_c2 is True
+    assert mgr.sync(enabled=False) is True
+    assert len(load_auto_bypass_state(data_d)["entries"]) == 0
+
+    # 11c. Интеграция с MonitoringWorker: MATCH+group_ok попадает в автообход, а source_group="Discord" - НЕТ
+    run_d = os.path.join(tmp, "run")
+    os.makedirs(run_d, exist_ok=True)
+    save_radar_prefs(data_d, {"enabled": True, "min_failures": 3, "window_s": 180, "ignored": [], "auto_bypass_enabled": True, "auto_bypass_ttl_h": 24})
+    os.environ["MIHOMO_DIR"] = mih_d
+    os.environ["CONFIG"] = cfg_y
+    try:
+        w2 = MonitoringWorker(
+            FakeClient(),
+            WorkerConfig(data_dir=data_d, tmp_dir=run_d, provider_names=(), poll_interval_s=60.0),
+            rss_fn=lambda: 20 * 1024,
+            now_fn=lambda: ab_clk["now"],
+            mono_fn=lambda: ab_clk["now"],
+            radar_direct_fn=lambda url: {"status": "fail", "delay_ms": 4000, "http_code": None, "detail": "Таймаут"},
+            radar_probe_fn=lambda n, p, u, e: (True, 70),
+            radar_conns_fn=lambda: {"connections": []},
+            radar_enable_log_stream=False,
+            radar_verify_interval_s=0.0,
+            radar_min_span_s=4.0,
+            radar_check_provider_fn=lambda: True,
+            radar_reload_provider_fn=lambda: (prov_ok.__setitem__("reloads", prov_ok["reloads"] + 1) or True),
+        )
+        # 1) Новый домен из MATCH -> должен попасть в mst-auto-bypass.txt
+        for i in range(3):
+            w2.radar.ingest_signal(RadarSignal("api2.cursor.com", 443, "dial_error", "timeout", ab_clk["now"] + i * 3.0))
+        ab_clk["now"] += 20.0
+        st_ab = w2.run_once()
+        assert st_ab["radar"]["auto_bypass_active_count"] == 1
+        assert "+.cursor.com" in open(rules_file, encoding="utf-8").read()
+
+        # 2) Discord из группы (source_group="Discord") -> в находки попадёт, но в mst-auto-bypass.txt НЕТ
+        for i in range(3):
+            w2.radar.ingest_signal(RadarSignal("discord.com", 443, "tls_freeze", "0 B", ab_clk["now"] + i * 3.0, conn_id=f"dc-{i}", source_group="Discord"))
+        ab_clk["now"] += 20.0
+        st_ab2 = w2.run_once()
+        assert st_ab2["radar"]["auto_bypass_active_count"] == 1
+        assert "+.discord.com" not in open(rules_file, encoding="utf-8").read()
+        w2.radar.stop()
+    finally:
+        os.environ.pop("MIHOMO_DIR", None)
+        os.environ.pop("CONFIG", None)
+
 print("PASS test_monitoring_radar")
 PY
