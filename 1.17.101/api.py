@@ -193,7 +193,11 @@ def read_worker_status(
             pass
 
     hb_age_s = None if hb_ts is None else max(0.0, round(now_val - hb_ts, 2))
-    worker_available = bool(pid_running and hb is not None and bool(hb.get("running", False)))
+    hb_pid = hb.get("pid") if hb is not None else None
+    hb_matches_pid = (pid is None or not isinstance(hb_pid, int) or hb_pid == pid)
+    worker_available = bool(
+        pid_running and hb is not None and hb_matches_pid and bool(hb.get("running", False))
+    )
 
     paused = bool(hb.get("paused", False)) if hb else False
     last_success_ts = hb.get("last_success_ts") if hb else None
@@ -1192,8 +1196,15 @@ def control_worker(
             ),
         }
 
+    exec_action = action
     if action == "start":
         set_monitoring_enabled(env_path, True)
+        cur = read_worker_status(
+            data_dir=data_dir, runtime_dir=runtime_dir, env_path=env_path
+        )
+        pid = _read_pid_file(os.path.join(runtime_dir, "worker.pid"))
+        if not cur.get("running") and pid is not None and _pid_alive(pid):
+            exec_action = "restart"
     elif action == "stop":
         set_monitoring_enabled(env_path, False)
 
@@ -1203,7 +1214,7 @@ def control_worker(
     env["MONITORING_ENV"] = env_path
     try:
         proc = subprocess.run(
-            ["sh", init_script, action],
+            ["sh", init_script, exec_action],
             env=env,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,

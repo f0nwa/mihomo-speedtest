@@ -1014,6 +1014,7 @@ class MonitoringWorker:
         """Запускает основной цикл воркера под блокировкой одного экземпляра."""
         self.lock.acquire()
         self._log("info", "Воркер мониторинга запущен")
+        self._write_heartbeat()
         ticks = 0
         next_tick_mono = self._mono()
         try:
