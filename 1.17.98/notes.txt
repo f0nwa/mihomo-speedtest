@@ -1,1 +1,0 @@
-Нововведение: 6 вкладок Мониторинга (Обзор, Ноды, Сервисы, Подписки, Инциденты, Инструменты) вынесены в подразделы меню со своими страницами (/monitoring, /monitoring/nodes, /monitoring/services, /monitoring/subscriptions, /monitoring/incidents, /monitoring/tools); карточка управления воркером оставлена только в Обзоре.
