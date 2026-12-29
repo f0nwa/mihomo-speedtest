@@ -5,7 +5,7 @@
 // перезапуск, автооткат; состояние пишется только после успеха.
 // См. docs/superpowers/specs/2026-10-05-config-constructor-design.md, п. 3-4.
 
-import { app, card, clearApp, el, fetchJson, nextView, setLoading, showError, viewGuard } from './app-core.js';
+import { app, card, clearApp, el, fetchJson, nextView, readings, setLoading, showError, viewGuard } from './app-core.js';
 import { createModules, parseWords } from './app-constructor-modules-model.js';
 import { buildDevice, createLayout, createModuleCards, plural } from './app-constructor-modules.js';
 import { ROUTES, createModel, parseTemplateBase, parseCatalog, parseCatalogDate, searchCatalog, parseIconCatalog, searchIcons, stateBody } from './app-constructor-model.js';
@@ -131,6 +131,48 @@ export function renderConstructor(modeBar, opts) {
     // Подписки, свои ноды и фильтр при переносе тоже берутся из config.yaml.
     var initial = data.imported ? { services: '', user_rules: '' } : model.serialize();
     var initialMods = mods.serialize();
+
+    // Подхват доменов, переданных из «Мониторинг -> Инструменты -> Радар»
+    var radarAddedCount = 0;
+    if (Array.isArray(readings.radarDraftQueue) && readings.radarDraftQueue.length) {
+      var queued = readings.radarDraftQueue.slice();
+      readings.radarDraftQueue = [];
+      queued.forEach(function (item) {
+        if (!item || !item.base_domain) { return; }
+        var dom = String(item.base_domain).trim().toLowerCase();
+        if (!dom) { return; }
+        if (item.kind === 'user_rule') {
+          var grp = String(item.group || 'Заблок. сервисы').trim() || 'Заблок. сервисы';
+          var line = 'DOMAIN-SUFFIX,' + dom + ',' + grp;
+          var curLines = model.userRules().split('\n').map(function (x) { return x.trim(); }).filter(Boolean);
+          if (curLines.indexOf(line) < 0) {
+            curLines.push(line);
+            try { model.setUserRules(curLines.join('\n')); radarAddedCount++; } catch (e) { /* ignore */ }
+          }
+        } else if (item.kind === 'service' && item.service) {
+          var targetSvc = model.services().filter(function (s) {
+            return !s.deleted && s.name.toLowerCase() === String(item.service).toLowerCase();
+          })[0];
+          if (targetSvc) {
+            try { model.addDomain(targetSvc.id, 'suffix', dom); radarAddedCount++; } catch (e) { /* already exists */ }
+          }
+        } else if (item.kind === 'new_service') {
+          var existing = model.services().filter(function (s) {
+            return !s.deleted && s.name.toLowerCase() === dom;
+          })[0];
+          var svcId = existing ? existing.id : null;
+          if (!svcId) {
+            try { svcId = model.addService(dom, 'other', ''); } catch (e) { svcId = null; }
+          }
+          if (svcId) {
+            try { model.addDomain(svcId, 'suffix', dom); radarAddedCount++; } catch (e) { /* already exists */ }
+            if (item.sample_host) {
+              try { model.setCheckUrl(svcId, 'https://' + item.sample_host); } catch (e) { /* ignore */ }
+            }
+          }
+        }
+      });
+    }
     var savedWords = initialMods.geofilter ? parseWords(initialMods.geofilter) : mods.defaultWords();
     var selectedServiceId = null;
     var svcMobileView = 'list';
@@ -196,6 +238,9 @@ export function renderConstructor(modeBar, opts) {
       'Перед применением конфиг собирается на роутере и проверяется mihomo -t, текущая версия уходит в бэкап.'));
     var msgBox = el('div');
     head.appendChild(msgBox);
+    if (radarAddedCount > 0) {
+      msgBox.appendChild(el('p', 'msg-ok', 'Добавлено из радара новых адресов: ' + radarAddedCount + '. Проверьте изменения и нажмите «Проверить и применить».'));
+    }
     if (opts.flash) { msgBox.appendChild(el('p', opts.flashKind === 'err' ? 'msg-err' : (opts.flashKind === 'warn' ? 'hint' : 'msg-ok'), opts.flash)); }
     if (data.manual_edits) {
       var w = el('div', 'geo-warn warn');
