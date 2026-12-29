@@ -1602,7 +1602,7 @@ def make_handler(docroot, state_dir=None, runtime_dir=None, app_dir=None):
                         405, {"error": "method_not_allowed"}, (("Allow", "GET, HEAD"),)
                     )
                     return
-                qs = parse_qs(parsed.query)
+                qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
                 gname = (qs.get("group") or [""])[0]
                 sc, pl = monitoring_api.read_group_options(
                     gname, data_dir=paths["data_dir"]

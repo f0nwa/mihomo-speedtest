@@ -388,6 +388,25 @@ class MonitoringApiHttpTests(unittest.TestCase):
         st, _ = self._req("POST", "/api/v1/monitoring/radar/auto-bypass", csrf=True, body={"action": "unknown"})
         self.assertEqual(st, 400)
 
+    def test_group_options_http_endpoint(self):
+        # Без авторизации -> 401
+        st, _ = self._req("GET", "/api/v1/monitoring/group-options?group=AI", auth=False)
+        self.assertEqual(st, 401)
+        # Без параметра group -> 400 (проверяет разбор query в stats_httpd.py)
+        st, body = self._req("GET", "/api/v1/monitoring/group-options")
+        self.assertEqual(st, 400)
+        self.assertEqual(body.get("error"), "group_required")
+        # С параметром group и фейковым контроллером Mihomo (из setUp) -> 409 group_not_found
+        mihomo_port = self.mihomo_srv.server_address[1]
+        cfg_path = os.path.join(self.base, "config.yaml")
+        with open(cfg_path, "w", encoding="utf-8") as fh:
+            fh.write(f"external-controller: 127.0.0.1:{mihomo_port}\n")
+        os.environ["CONFIG"] = cfg_path
+        os.environ["MIHOMO_DIR"] = self.base
+        st, body = self._req("GET", "/api/v1/monitoring/group-options?group=AI")
+        self.assertEqual(st, 409)
+        self.assertEqual(body.get("reason"), "group_not_found")
+
 
 suite = unittest.defaultTestLoader.loadTestsFromTestCase(MonitoringApiHttpTests)
 result = unittest.TextTestRunner(verbosity=2).run(suite)

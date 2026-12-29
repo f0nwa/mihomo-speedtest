@@ -1847,9 +1847,7 @@ export function renderMonitoring() {
       });
       details.setAttribute('data-svc-hay', hayParts.join(' ').toLowerCase());
       details.setAttribute('data-svc-st', String(grp.status || 'unknown'));
-      details.open = (grp.group in svcOpenState)
-        ? svcOpenState[grp.group]
-        : (grp.status !== 'ok' && grp.status !== 'direct' && grp.status !== 'reject');
+      details.open = !!svcOpenState[grp.group];
       details.addEventListener('toggle', function () {
         svcOpenState[grp.group] = details.open;
       });
