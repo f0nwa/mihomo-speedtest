@@ -11,23 +11,21 @@ var visibilityListener = null;
 var activeMonitoringSwitch = null;
 
 export var MONITORING_TAB_PATHS = {
-  overview: '/monitoring',
-  services: '/monitoring/services',
-  nodes: '/monitoring/nodes',
-  radar: '/monitoring/radar',
-  incidents: '/monitoring/incidents',
-  tools: '/monitoring/tools'
+  services: '/services',
+  nodes: '/nodes/online',
+  radar: '/services/radar',
+  incidents: '/services/incidents',
+  tools: '/services/tools'
 };
 
 export function monitoringTabFromPath(path) {
   var p = String(path || '');
   if (p.length > 1 && p.charAt(p.length - 1) === '/') { p = p.slice(0, -1); }
-  if (p === '/monitoring') { return 'overview'; }
-  if (p === '/monitoring/services') { return 'services'; }
-  if (p === '/monitoring/nodes' || p === '/monitoring/subscriptions') { return 'nodes'; }
-  if (p === '/monitoring/radar') { return 'radar'; }
-  if (p === '/monitoring/incidents') { return 'incidents'; }
-  if (p === '/monitoring/tools') { return 'tools'; }
+  if (p === '/services' || p === '/monitoring' || p === '/monitoring/services') { return 'services'; }
+  if (p === '/nodes/online' || p === '/monitoring/nodes' || p === '/monitoring/subscriptions') { return 'nodes'; }
+  if (p === '/services/radar' || p === '/monitoring/radar') { return 'radar'; }
+  if (p === '/services/incidents' || p === '/monitoring/incidents') { return 'incidents'; }
+  if (p === '/services/tools' || p === '/monitoring/tools') { return 'tools'; }
   return null;
 }
 
@@ -39,7 +37,7 @@ export function switchMonitoringView(path) {
 }
 
 var initialState = {
-  tab: 'overview',
+  tab: 'services',
   query: '',
   urlDrivenQuery: false,
   status: 'all',
@@ -347,13 +345,15 @@ export function filterIncidents(items, opts) {
 function parseUrlIntent() {
   try {
     var pathTab = typeof location !== 'undefined' ? monitoringTabFromPath(location.pathname) : null;
-    viewState.tab = pathTab || 'overview';
+    viewState.tab = pathTab || 'services';
     var params = new URLSearchParams((typeof location !== 'undefined' && location.search) || '');
     var tab = params.get('tab');
     var node = params.get('node');
     var normalized = null;
     if (tab === 'subscriptions') {
       tab = 'nodes';
+    } else if (tab === 'overview') {
+      tab = 'services';
     }
     if (tab && Object.prototype.hasOwnProperty.call(MONITORING_TAB_PATHS, tab)) {
       viewState.tab = tab;
@@ -364,8 +364,8 @@ function parseUrlIntent() {
       viewState.tab = 'nodes';
       viewState.query = node;
       viewState.urlDrivenQuery = true;
-      if (typeof location !== 'undefined' && location.pathname !== '/monitoring/nodes') {
-        normalized = '/monitoring/nodes';
+      if (typeof location !== 'undefined' && location.pathname !== '/nodes/online') {
+        normalized = '/nodes/online';
       }
     } else if (viewState.urlDrivenQuery) {
       viewState.query = '';
@@ -409,8 +409,6 @@ export function renderMonitoring() {
   var radarEnabled = false;
   var radarNewCount = 0;
   var radarNewDomains = [];
-  var notifSummaryText = readings.notifLabel || null;
-  var notifFetched = !!notifSummaryText;
   var busyAction = false;
   var busyServiceEdit = false;
   var suggestionsOpen = false;
@@ -430,7 +428,7 @@ export function renderMonitoring() {
 
   function syncRadarNavBadge() {
     if (typeof document === 'undefined') { return; }
-    var link = document.querySelector('#subNav a[href="/monitoring/radar"]');
+    var link = document.querySelector('#subNav a[href="/services/radar"]');
     if (!link) { return; }
     var badge = link.querySelector('.subnav-badge');
     if (radarNewCount > 0) {
@@ -492,7 +490,7 @@ export function renderMonitoring() {
   }
 
   function goToTab(tab) {
-    var target = MONITORING_TAB_PATHS[tab] || '/monitoring';
+    var target = MONITORING_TAB_PATHS[tab] || '/services';
     viewState.tab = tab;
     if (typeof location !== 'undefined' && typeof history !== 'undefined' && location.pathname !== target) {
       history.pushState(null, '', target);
@@ -505,85 +503,35 @@ export function renderMonitoring() {
 
   function renderHeader(st) {
     var info = describeState(st);
-    if (viewState.tab !== 'overview') {
-      if (info.code === 'ok') { return null; }
-      var alertCls = 'mon-quiet-alert';
-      if (info.code === 'stopped') { alertCls += ' is-muted'; }
-      else if (info.code === 'error') { alertCls += ' is-err'; }
-      var bar = el('div', alertCls);
-      var qLeft = el('div', 'mon-quiet-left');
-      qLeft.appendChild(el('span', 'mon-pill ' + info.cls, info.label));
-      qLeft.appendChild(el('span', null, info.detail));
-      bar.appendChild(qLeft);
-      var ovLink = el('a', null, 'Управление в Обзоре →');
-      ovLink.href = '/monitoring';
-      ovLink.setAttribute('data-link', '');
-      bar.appendChild(ovLink);
-      return bar;
-    }
-
-    if (!st || (!st.running && !nodesData.length)) {
-      return null;
-    }
-
-    var bar = el('div', 'mon-status-bar');
-    var left = el('div', 'mon-status-bar-left');
-    left.appendChild(el('span', 'mon-pill ' + info.cls, info.label));
-
-    var pollSec = (st && st.poll_interval_s) ? Math.round(st.poll_interval_s) : 60;
-    var profNames = { eco: 'Эко', balanced: 'Сбалансированный', intensive: 'Интенсивный' };
-    var profLabel = profNames[(settingsData && settingsData.profile) || 'balanced'] || 'Сбалансированный';
-    var ageText = st.last_success_ts == null ? 'нет снимка' : ('снимок ' + snapshotAge(st, Date.now() - lastRead));
-
-    var memory = memoryCard(st);
-    if (st.rss_kib != null) {
-      ageText += ' · память ' + memory[1] + (memory[3] ? ' · ' + memory[2] : '');
-    }
-    var meta = el('span', 'mon-status-meta mon-settings-strip');
-    meta.appendChild(document.createTextNode(
-      ageText + ' · опрос раз в ' + pollSec + ' с · профиль «' + profLabel + '» · '
-    ));
-    var profLink = el('a', null, 'Настройки');
-    profLink.href = '/settings/monitoring';
-    profLink.setAttribute('data-link', '');
-    meta.appendChild(profLink);
-    meta.appendChild(document.createTextNode(' · '));
-    var notifLink = el('a', null, 'Уведомления' + (notifSummaryText && notifSummaryText !== 'выключены' ? (' (' + notifSummaryText + ')') : ''));
-    notifLink.href = '/settings/notifications';
-    notifLink.setAttribute('data-link', '');
-    meta.appendChild(notifLink);
-    left.appendChild(meta);
-    bar.appendChild(left);
-
-    var actions = el('div', 'mon-actions');
+    if (info.code === 'ok' || viewState.tab === 'tools') { return null; }
+    var alertCls = 'mon-quiet-alert';
+    if (info.code === 'stopped') { alertCls += ' is-muted'; }
+    else if (info.code === 'error') { alertCls += ' is-err'; }
+    var bar = el('div', alertCls);
+    var qLeft = el('div', 'mon-quiet-left');
+    qLeft.appendChild(el('span', 'mon-pill ' + info.cls, info.label));
+    qLeft.appendChild(el('span', null, info.detail));
+    bar.appendChild(qLeft);
+    var qActions = el('div', 'mon-actions');
     var unavailable = busyAction || Date.now() - lastRead >= POLL_MS;
     if (!st || !st.running) {
       var startBtn = el('button', 'submit', busyAction ? 'Запускаю…' : 'Включить мониторинг');
       startBtn.type = 'button';
       startBtn.disabled = unavailable;
       startBtn.addEventListener('click', function () { postControl('start'); });
-      actions.appendChild(startBtn);
-    } else {
-      var pauseBtn = el('button', st.paused ? 'submit' : 'small', st.paused ? 'Продолжить' : 'Пауза');
-      pauseBtn.type = 'button';
-      pauseBtn.disabled = unavailable;
-      pauseBtn.addEventListener('click', function () { postControl(st.paused ? 'resume' : 'pause'); });
-      actions.appendChild(pauseBtn);
-
-      var restartBtn = el('button', 'small', 'Перезапустить');
-      restartBtn.type = 'button';
-      restartBtn.disabled = unavailable;
-      restartBtn.addEventListener('click', function () { postControl('restart'); });
-      actions.appendChild(restartBtn);
-
-      var stopBtn = el('button', 'small theme-btn danger', 'Остановить');
-      stopBtn.type = 'button';
-      stopBtn.disabled = unavailable;
-      stopBtn.addEventListener('click', function () { postControl('stop'); });
-      actions.appendChild(stopBtn);
+      qActions.appendChild(startBtn);
+    } else if (st.paused) {
+      var resumeBtn = el('button', 'submit', busyAction ? 'Возобновляю…' : 'Продолжить');
+      resumeBtn.type = 'button';
+      resumeBtn.disabled = unavailable;
+      resumeBtn.addEventListener('click', function () { postControl('resume'); });
+      qActions.appendChild(resumeBtn);
     }
-
-    bar.appendChild(actions);
+    var cfgLink = el('a', null, 'Настройки →');
+    cfgLink.href = '/settings/monitoring';
+    cfgLink.setAttribute('data-link', '');
+    qActions.appendChild(cfgLink);
+    bar.appendChild(qActions);
     return bar;
   }
 
@@ -613,170 +561,6 @@ export function renderMonitoring() {
         syncView(false);
       }
     });
-  }
-
-  function renderOverview(st) {
-    var box = el('div', 'mon-overview');
-
-    if (!st || (!st.running && !nodesData.length)) {
-      var welcome = card();
-      var wHead = el('div', 'mon-page-head');
-      var wTitle = el('div', 'mon-page-title');
-      wTitle.appendChild(el('h2', null, 'Мониторинг'));
-      wTitle.appendChild(el('span', 'mon-pill mon-pill-muted', 'Выключен'));
-      wHead.appendChild(wTitle);
-      var wStart = el('button', 'submit', busyAction ? 'Запускаю…' : 'Включить мониторинг');
-      wStart.type = 'button';
-      wStart.disabled = busyAction;
-      wStart.addEventListener('click', function () { postControl('start'); });
-      wHead.appendChild(wStart);
-      welcome.appendChild(wHead);
-      welcome.appendChild(el('p', 'hint', 'Служба выключена по умолчанию и не нагружает роутер. После включения она начнёт:'));
-      var wList = el('div', 'mon-att-list');
-      [
-        ['Следить за нодами и подписками', 'Читает готовые проверки Mihomo раз в минуту, без лишнего трафика.'],
-        ['Проверять нужные сервисы', 'Показывает, какие сайты открываются и через какую ноду идут.'],
-        ['Искать новые заблокированные адреса (Радар)', 'Помогает быстро добавить их в обход без ручного поиска доменов.']
-      ].forEach(function (it) {
-        var r = el('div', 'mon-att-row');
-        var m = el('div', 'mon-att-main');
-        m.appendChild(el('span', 'mon-dot mon-dot-ok'));
-        var txt = el('div');
-        txt.appendChild(el('div', 'mon-att-title', it[0]));
-        txt.appendChild(el('div', 'mon-att-sub', it[1]));
-        m.appendChild(txt);
-        r.appendChild(m);
-        wList.appendChild(r);
-      });
-      welcome.appendChild(wList);
-      var toolsHint = el('p', 'hint');
-      toolsHint.appendChild(document.createTextNode('Разовые проверки хоста и сетевые утилиты работают в разделе '));
-      var toolsLink = el('a', null, 'Инструменты');
-      toolsLink.href = '/monitoring/tools';
-      toolsLink.setAttribute('data-link', '');
-      toolsHint.appendChild(toolsLink);
-      toolsHint.appendChild(document.createTextNode(' даже без включения службы.'));
-      welcome.appendChild(toolsHint);
-      box.appendChild(welcome);
-      return box;
-    }
-
-    var summary = monitoringCounts(nodesData, servicesData, incidentsData);
-    var failSvcs = summary.failedServices;
-    var activeInc = summary.active;
-    var probs = summary.failedNodes;
-    var attItems = [];
-
-    if (radarNewCount > 0) {
-      var rRow = el('div', 'mon-att-row is-accent radar-overview-banner');
-      var rMain = el('div', 'mon-att-main');
-      rMain.appendChild(el('span', 'mon-dot mon-dot-ok'));
-      var rTxt = el('div');
-      rTxt.appendChild(el('div', 'mon-att-title', 'Радар нашёл новые недоступные адреса (' + radarNewCount + ')'));
-      var rSub = el('div', 'mon-att-sub');
-      if (radarNewDomains.length) {
-        radarNewDomains.forEach(function (d, idx) {
-          if (idx > 0) { rSub.appendChild(document.createTextNode(', ')); }
-          rSub.appendChild(el('code', null, d));
-        });
-        rSub.appendChild(document.createTextNode(' - маршрут уже подобран.'));
-      } else {
-        rSub.appendChild(document.createTextNode('Рабочий маршрут уже подобран.'));
-      }
-      rTxt.appendChild(rSub);
-      rMain.appendChild(rTxt);
-      rRow.appendChild(rMain);
-      var openRadarBtn = el('button', 'small primary-soft', 'Открыть радар');
-      openRadarBtn.type = 'button';
-      openRadarBtn.addEventListener('click', function () { goToTab('radar'); });
-      rRow.appendChild(openRadarBtn);
-      attItems.push(rRow);
-    }
-
-    failSvcs.slice(0, 3).forEach(function (sg) {
-      var sRow = el('div', 'mon-att-row is-warn');
-      var sMain = el('div', 'mon-att-main');
-      sMain.appendChild(el('span', 'mon-dot mon-dot-err'));
-      var sTxt = el('div');
-      sTxt.appendChild(el('div', 'mon-att-title', 'Сервис «' + sg.group + '» ' + (sg.status === 'partial' ? 'частично недоступен' : 'не открывается')));
-      var sSubText = sg.route ? ('Текущий маршрут: ' + sg.route) : 'Проверьте маршрут или подберите замену.';
-      sTxt.appendChild(el('div', 'mon-att-sub', sSubText));
-      sMain.appendChild(sTxt);
-      sRow.appendChild(sMain);
-      var sBtn = el('button', 'small', 'К сервисам');
-      sBtn.type = 'button';
-      sBtn.addEventListener('click', function () {
-        svcOpenState[sg.group] = true;
-        goToTab('services');
-      });
-      sRow.appendChild(sBtn);
-      attItems.push(sRow);
-    });
-
-    if (activeInc.length) {
-      var iRow = el('div', 'mon-att-row is-warn');
-      var iMain = el('div', 'mon-att-main');
-      iMain.appendChild(el('span', 'mon-dot mon-dot-err'));
-      var iTxt = el('div');
-      iTxt.appendChild(el('div', 'mon-att-title', 'Активные инциденты (' + activeInc.length + ')'));
-      iTxt.appendChild(el('div', 'mon-att-sub', activeInc[0].summary || activeInc[0].object_id || 'Есть незакрытые сбои.'));
-      iMain.appendChild(iTxt);
-      iRow.appendChild(iMain);
-      var iBtn = el('button', 'small', 'К инцидентам');
-      iBtn.type = 'button';
-      iBtn.addEventListener('click', function () {
-        viewState.incStatus = 'active';
-        goToTab('incidents');
-      });
-      iRow.appendChild(iBtn);
-      attItems.push(iRow);
-    }
-
-    if (probs.length) {
-      var nRow = el('div', 'mon-att-row');
-      var nMain = el('div', 'mon-att-main');
-      nMain.appendChild(el('span', 'mon-dot mon-dot-warn'));
-      var nTxt = el('div');
-      nTxt.appendChild(el('div', 'mon-att-title', probs.length + ' нод не отвечают в последнем снимке'));
-      var sampleNames = probs.slice(0, 3).map(function (n) {
-        return n.node_name + (n.provider_name ? (' (' + n.provider_name + ')') : '');
-      }).join(', ');
-      if (probs.length > 3) { sampleNames += ' и ещё ' + (probs.length - 3); }
-      nTxt.appendChild(el('div', 'mon-att-sub', sampleNames));
-      nMain.appendChild(nTxt);
-      nRow.appendChild(nMain);
-      var nBtn = el('button', 'small', 'Показать сбойные');
-      nBtn.type = 'button';
-      nBtn.addEventListener('click', function () {
-        viewState.status = 'fail';
-        goToTab('nodes');
-      });
-      nRow.appendChild(nBtn);
-      attItems.push(nRow);
-    }
-
-    var attCard = card();
-    var attHead = el('div', 'mon-page-head');
-    var attTitle = el('div', 'mon-page-title');
-    attTitle.appendChild(el('h3', null, 'Требует внимания'));
-    if (attItems.length) {
-      attTitle.appendChild(el('span', 'mon-page-count', String(attItems.length)));
-    }
-    attHead.appendChild(attTitle);
-    attCard.appendChild(attHead);
-
-    if (!attItems.length) {
-      attCard.appendChild(el('p', 'hint', st.state === 'waiting_first_snapshot'
-        ? 'Ожидаем первый снимок от Mihomo.'
-        : 'Всё работает штатно - сбоев и новых находок радара нет.'));
-    } else {
-      var list = el('div', 'mon-att-list');
-      attItems.forEach(function (r) { list.appendChild(r); });
-      attCard.appendChild(list);
-    }
-    box.appendChild(attCard);
-
-    return box;
   }
 
   function renderNodeChartPanel(node, onChange) {
@@ -3790,7 +3574,7 @@ export function renderMonitoring() {
         toolsView = mountToolsTab();
         replaceChildren(bodySlot, toolsView.card);
       } else {
-        replaceChildren(bodySlot, renderOverview(statusData));
+        replaceChildren(bodySlot, renderServices());
       }
       return;
     }
@@ -3803,14 +3587,12 @@ export function renderMonitoring() {
       incidentsView.refresh();
     } else if (viewState.tab === 'tools' && toolsView) {
       toolsView.refresh();
-    } else if (viewState.tab === 'services') {
+    } else {
       var ae = document.activeElement;
       if (ae && bodySlot.contains(ae) && (ae.tagName === 'INPUT' || ae.tagName === 'SELECT')) {
         return;
       }
       replaceChildren(bodySlot, renderServices());
-    } else {
-      replaceChildren(bodySlot, renderOverview(statusData));
     }
   }
 
@@ -3840,26 +3622,6 @@ export function renderMonitoring() {
     });
   }
 
-  function loadNotifSummaryOnce() {
-    if (notifFetched) { return; }
-    notifFetched = true;
-    var cache = readings;
-    fetchJson('/api/v1/monitoring/notifications').then(function (resp) {
-      if (!alive()) { return; }
-      var cfg = resp && resp.config;
-      var ch = [];
-      if (cfg && cfg.telegram && cfg.telegram.enabled) { ch.push('Telegram'); }
-      if (cfg && cfg.webhook && cfg.webhook.enabled) { ch.push('Webhook'); }
-      notifSummaryText = ch.length ? ch.join(', ') : 'выключены';
-      cache.notifLabel = notifSummaryText;
-      if (loaded && viewState.tab === 'overview') { syncView(false); }
-    })['catch'](function () {
-      if (!alive()) { return; }
-      notifSummaryText = 'недоступны';
-      if (loaded && viewState.tab === 'overview') { syncView(false); }
-    });
-  }
-
   function loadAll() {
     if (loadingNow || !alive()) { return; }
     var cache = readings;
@@ -3875,7 +3637,6 @@ export function renderMonitoring() {
       if (cache !== readings) { loadAll(); return; }
       useSnapshot(cacheMonitoringSummary(cache, data));
       showRefresh(false);
-      loadNotifSummaryOnce();
       syncView(false);
       schedulePoll(POLL_MS);
     })['catch'](function () {
@@ -3920,6 +3681,5 @@ export function renderMonitoring() {
   };
   document.addEventListener('visibilitychange', visibilityListener);
   syncView(true);
-  if (loaded) { loadNotifSummaryOnce(); }
   visibilityListener();
 }

@@ -3,7 +3,7 @@
 // конструкторе конфига, блок «Исключения нод».
 
 import { app, card, clearApp, el, fetchJson, readings, setLoading, showError, showFormMessage, showNotYetMoved, showRefresh, viewGuard } from './app-core.js';
-import { describeState } from './app-monitoring.js';
+import { describeState, memoryCard, snapshotAge } from './app-monitoring.js';
 
 // ----- раздел "Настройки" (/api/settings) -----
 
@@ -750,6 +750,16 @@ export function renderSettingsMonitoring() {
       titleRow.appendChild(el('span', 'mon-pill ' + info.cls, info.label));
       left.appendChild(titleRow);
       left.appendChild(el('p', 'hint', info.detail));
+      if (st && st.running) {
+        var parts = [];
+        if (st.last_success_ts != null) { parts.push('снимок ' + snapshotAge(st, 0)); }
+        if (st.rss_kib != null) {
+          var mem = memoryCard(st);
+          parts.push('память ' + mem[1] + (mem[3] ? (' · ' + mem[2]) : ''));
+        }
+        if (st.poll_interval_s) { parts.push('опрос раз в ' + Math.round(st.poll_interval_s) + ' с'); }
+        if (parts.length) { left.appendChild(el('p', 'hint mon-status-meta', parts.join(' · '))); }
+      }
       head.appendChild(left);
 
       var actions = el('div', 'mon-actions');

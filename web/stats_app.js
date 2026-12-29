@@ -28,18 +28,17 @@ export var NAV_LAYOUT = [
   { id: 'activity', title: 'Активность', pages: [
     { path: '/', label: 'Активность' }
   ] },
-  { id: 'stats', title: 'Статистика', pages: [
-    { path: '/stats', label: 'Сводка', title: 'Статистика' },
-    { path: '/stats/nodes', label: 'Ноды', title: 'Статистика: Ноды' },
-    { path: '/stats/availability', label: 'Доступность', title: 'Статистика: Доступность' }
+  { id: 'services', title: 'Сервисы', pages: [
+    { path: '/services', label: 'Группы', title: 'Сервисы' },
+    { path: '/services/radar', label: 'Радар', title: 'Сервисы: Радар' },
+    { path: '/services/incidents', label: 'Инциденты', title: 'Сервисы: Инциденты' },
+    { path: '/services/tools', label: 'Инструменты', title: 'Сервисы: Инструменты' }
   ] },
-  { id: 'monitoring', title: 'Мониторинг', pages: [
-    { path: '/monitoring', label: 'Обзор', title: 'Мониторинг' },
-    { path: '/monitoring/services', label: 'Сервисы', title: 'Мониторинг: Сервисы' },
-    { path: '/monitoring/nodes', label: 'Ноды', title: 'Мониторинг: Ноды' },
-    { path: '/monitoring/radar', label: 'Радар', title: 'Мониторинг: Радар' },
-    { path: '/monitoring/incidents', label: 'Инциденты', title: 'Мониторинг: Инциденты' },
-    { path: '/monitoring/tools', label: 'Инструменты', title: 'Мониторинг: Инструменты' }
+  { id: 'nodes', title: 'Ноды', pages: [
+    { path: '/nodes', label: 'Замеры скорости', title: 'Ноды: Замеры скорости' },
+    { path: '/nodes/summary', label: 'По провайдерам', title: 'Ноды: По провайдерам' },
+    { path: '/nodes/history', label: 'История прогонов', title: 'Ноды: История прогонов' },
+    { path: '/nodes/online', label: 'Онлайн и подписки', title: 'Ноды: Онлайн и подписки' }
   ] },
   { id: 'config', title: 'Конфиг', pages: [
     { path: '/config', label: 'Конфиг' },
@@ -63,9 +62,18 @@ export var NAV_LAYOUT = [
 
 // Старые адреса (закладки, ссылки из уведомлений) открывают новые страницы.
 export var PATH_ALIASES = {
-  '/diag': '/monitoring/tools',
-  '/monitoring/diag': '/monitoring/tools',
-  '/monitoring/subscriptions': '/monitoring/nodes'
+  '/stats': '/nodes/summary',
+  '/stats/nodes': '/nodes',
+  '/stats/availability': '/nodes/history',
+  '/monitoring': '/services',
+  '/monitoring/services': '/services',
+  '/monitoring/nodes': '/nodes/online',
+  '/monitoring/subscriptions': '/nodes/online',
+  '/monitoring/radar': '/services/radar',
+  '/monitoring/incidents': '/services/incidents',
+  '/monitoring/tools': '/services/tools',
+  '/monitoring/diag': '/services/tools',
+  '/diag': '/services/tools'
 };
 
 export function canonicalPath(path) {
@@ -244,9 +252,8 @@ function render(path) {
   else if (path === '/config') { renderConfig(); }
   else if (path === '/xkeen') { renderXkeen(); }
   else if (path === '/files') { renderFiles(); }
-  else if (path === '/monitoring/diag') { renderDiag(); }
-  else if (path === '/monitoring' || path.indexOf('/monitoring/') === 0) { renderMonitoring(); }
-  else if (findNavPage(path).section.id === 'stats') { renderStats(); }
+  else if (path === '/services' || path.indexOf('/services/') === 0 || path === '/nodes/online') { renderMonitoring(); }
+  else if (path === '/nodes' || path.indexOf('/nodes/') === 0) { renderStats(); }
   else { renderActivity(); }
   if (path !== '/updates') { refreshUpdatesBadge(); }
 }
