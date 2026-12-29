@@ -1,8 +1,8 @@
 FORMAT_VERSION=2
-RELEASE_TAG=1.17.89
-RELEASE_VERSION=160
+RELEASE_TAG=1.17.93
+RELEASE_VERSION=164
 MIN_UPDATER_VERSION=4
-CONFIG_SCHEMA_VERSION=16
+CONFIG_SCHEMA_VERSION=17
 COMPONENT|updater|Обновлятор
 COMPONENT|speedtest-runtime|Ядро спидтеста
 COMPONENT|web|Веб-интерфейс статистики
@@ -16,8 +16,8 @@ NOTE|config-tools|Новый шаблон и инструменты; рабоч�
 DEPENDS|web|speedtest-runtime
 DEPENDS|web|installer
 DEPENDS|config-tools|installer
-FILE|updater|update_transaction.sh|/opt/etc/mihomo-speedtest/update_transaction.sh|39675|5527837cfa5c0975fc6a8f4ff26ac07fe194e17d4415ee9b53519542015f121b|0755|sh
-FILE|updater|update_prepare.sh|/opt/etc/mihomo-speedtest/update_prepare.sh|30565|ff2739b49f0469765797ad52c5d78dfcbed36d44aaa558359baa253079e61c94|0755|sh
+FILE|updater|update_transaction.sh|/opt/etc/mihomo-speedtest/update_transaction.sh|39951|d475594e1e5a7a47f8344604ea2472ca025a62736dbd48fdf9b539b9df08f2f6|0755|sh
+FILE|updater|update_prepare.sh|/opt/etc/mihomo-speedtest/update_prepare.sh|30874|d873c404094fd7eaa2f325d7faecaa8fccea309fd5322147335f3576362b9d57|0755|sh
 FILE|updater|update.sh|/opt/etc/mihomo-speedtest/update.sh|51165|1563e3e7c0a7c8b901b4129cf32bff08952a245d260830f20a0c407685b05d9f|0755|sh
 FILE|updater|update_plan.awk|/opt/etc/mihomo-speedtest/update_plan.awk|22055|81ab9c1d43c3d9f0ca5a6122c79e1f27112303de7980cc39b4b10c12ef387571|0644|awk
 FILE|speedtest-runtime|speedtest2.sh|/opt/etc/mihomo-speedtest/speedtest2.sh|71775|466bc0b5694d7e20a550467132c0153be3946bd85f5f135cdd108b86576cfd11|0755|sh
@@ -30,7 +30,7 @@ FILE|web|stats_cgi.sh|/opt/etc/mihomo-speedtest/stats_cgi.sh|30900|b5cc678d143e2
 FILE|web|stats_local_dns.sh|/opt/etc/mihomo-speedtest/stats_local_dns.sh|8190|c94bdc4be4d6cdbae96cad7e65e8e5ce8a9eaae126e8878f551919ab6ab52c17|0755|sh
 FILE|web|stats_run.sh|/opt/etc/mihomo-speedtest/stats_run.sh|5349|48b8b486b9781dde8f63cc12c6fad22b31e5f0cf038b2d2ec345b1790a67f628|0755|sh
 FILE|web|stats_update.sh|/opt/etc/mihomo-speedtest/stats_update.sh|37587|f8a4f4e51c27c7b510341d3f93b58a5017fe3e76061edf23f6b60c617fe93b16|0755|sh
-FILE|web|stats_config.sh|/opt/etc/mihomo-speedtest/stats_config.sh|40994|53ebfd61a3bbf8f87fd0ba766d17aaa50261f0b13dc01e8ba54f17b4a6afeeb3|0755|sh
+FILE|web|stats_config.sh|/opt/etc/mihomo-speedtest/stats_config.sh|41276|c2984079604994135ccf870425ad6c4bc0b00fcf2d442a313de4baee2c00936b|0755|sh
 FILE|web|stats_xkeen.sh|/opt/etc/mihomo-speedtest/stats_xkeen.sh|27398|73c9763e9a0b33efc3aad0883429a32cfae9bffa2eca389fca6d1db71cb84c06|0755|sh
 FILE|web|stats_diag.sh|/opt/etc/mihomo-speedtest/stats_diag.sh|29914|dc20cf17fdd72a87aead866b18636b700422054ce755d3ecdc592fca5fc4d523|0755|sh
 FILE|web|diag.awk|/opt/etc/mihomo-speedtest/diag.awk|15362|b97899cd2cbb8a07e52cb14a863aeb17c2f9201c995a882abc6584535fe07903|0644|awk
@@ -41,20 +41,20 @@ FILE|web|stats_files.py|/opt/etc/mihomo-speedtest/stats_files.py|18240|2261a2a9a
 FILE|web|stats_auth.py|/opt/etc/mihomo-speedtest/stats_auth.py|20563|611a3fb4e9075b9535a1d7ff0f9849ec541fe31f234fe55da255b0a6be505b28|0644|py
 FILE|web|stats_auth.sh|/opt/etc/mihomo-speedtest/stats_auth.sh|1374|82721fca9482f2a3bc55c51aa97566085bb8e1917cb8b1b0d8fda09674f43323|0755|sh
 FILE|web|stats_index.html|/opt/etc/mihomo-speedtest/stats_index.html|6109|75ad767de6e72d13e52f47867a3832f2e54efa00c5f3001c1d2ddafbe0b12901|0644|none
-FILE|web|stats_style.css|/opt/etc/mihomo-speedtest/stats_style.css|98236|818030ba1499d3b7121cb020a0afbb5ba4e3640d4f01df45ac49d6dfc74323a4|0644|none
+FILE|web|stats_style.css|/opt/etc/mihomo-speedtest/stats_style.css|103137|e0f7ee1a91836e9c0d7d13e41ab47eb0e7d3c359cf72f7ee8fdf924cc23c81ae|0644|none
 FILE|web|stats_app.js|/opt/etc/mihomo-speedtest/stats_app.js|20044|72d49f2816dcad31b11306cd3cf8396a30c6c889b94d0f17c26a32967eea42ac|0644|none
 FILE|web|stats_app_core.js|/opt/etc/mihomo-speedtest/stats_app_core.js|7554|647f8bc670465e49dd95f0a0b2453aa8d7739d1f618298b0b33a4e0c234c2c5a|0644|none
 FILE|web|stats_app_stats.js|/opt/etc/mihomo-speedtest/stats_app_stats.js|52276|80b0bf1a05e2ea772e95369e4864617efb9e5fc293490c334a86801fa9363c0f|0644|none
-FILE|web|stats_app_settings.js|/opt/etc/mihomo-speedtest/stats_app_settings.js|66118|dac9abce7919bae035c622feb8f981803ba2067c13172aa88338b8ca5c346906|0644|none
+FILE|web|stats_app_settings.js|/opt/etc/mihomo-speedtest/stats_app_settings.js|70737|90f17cb8dc21eec94d880d11a91532ca0a1894e5e72cfd75167d2fa230b8e5f1|0644|none
 FILE|web|stats_app_updates.js|/opt/etc/mihomo-speedtest/stats_app_updates.js|25335|83ed75ea53c9392c375ff86100f866bb61caa5c5015e92cf1cc0fc18b31719a4|0644|none
 FILE|web|stats_app_log.js|/opt/etc/mihomo-speedtest/stats_app_log.js|8353|8a2d34a4ea06f6d5dc52c52203174696f3bd0bcebb381c023804c1fa4b1aeb5d|0644|none
 FILE|web|stats_app_config.js|/opt/etc/mihomo-speedtest/stats_app_config.js|91931|18caab4cea5e9e63be8bb24c69a55d058e710eb6d9c8840d51699d8edca087e9|0644|none
 FILE|web|stats_app_files.js|/opt/etc/mihomo-speedtest/stats_app_files.js|31466|f88101ee9b6dd39631cdb87b66d2c193bf6180c98bc220e386d05ca7e01b714f|0644|none
 FILE|web|stats_app_xkeen.js|/opt/etc/mihomo-speedtest/stats_app_xkeen.js|55823|dd18fe6fdb5e605d5dd40be00861f665c0aefc72f53cf1f29c619f9e0a02fc20|0644|none
 FILE|web|stats_app_diag.js|/opt/etc/mihomo-speedtest/stats_app_diag.js|18182|e2ec9ff1027c237d80d1d5ddd35115eb9aaa5187f6c9d50f55ff98183990db9d|0644|none
-FILE|web|stats_app_monitoring.js|/opt/etc/mihomo-speedtest/stats_app_monitoring.js|110195|965f51309497627d5c078062799b89a9e01dab1d0742b103a426d71a81000e70|0644|none
+FILE|web|stats_app_monitoring.js|/opt/etc/mihomo-speedtest/stats_app_monitoring.js|133976|2034f2cb8afea04696c8852b35b604d5f2b062c06dcb9465171a1303189c3ca9|0644|none
 FILE|web|stats_app_components.js|/opt/etc/mihomo-speedtest/stats_app_components.js|8708|e0dea41b7b79800532dcc5e75da9cf6af57bd3f518a1f491ff4b7fa8917306be|0644|none
-FILE|web|stats_app_constructor.js|/opt/etc/mihomo-speedtest/stats_app_constructor.js|76950|5298a3e08362cd3455c887d2dda89e9ef48b8c365706629ddd5102410ebce40b|0644|none
+FILE|web|stats_app_constructor.js|/opt/etc/mihomo-speedtest/stats_app_constructor.js|79379|82bcd16a77597afe799c3feb506c456d56e8bd337cfe025dc52d712d9cbcec0b|0644|none
 FILE|web|stats_app_constructor_model.js|/opt/etc/mihomo-speedtest/stats_app_constructor_model.js|43616|55508c7b656d24e19f9783e36661322f2c9c99e360eb62710247b919dac12296|0644|none
 FILE|web|stats_app_constructor_modules.js|/opt/etc/mihomo-speedtest/stats_app_constructor_modules.js|92204|5c8adbf5df2894946766f7c60e199edf5d961947bdddbdf5927ea1f5f8a486e7|0644|none
 FILE|web|stats_app_constructor_modules_model.js|/opt/etc/mihomo-speedtest/stats_app_constructor_modules_model.js|57697|c1daf586ad7b79451ecaf8182d667bb064305d9da9d5078f104c4bb252b8c0c5|0644|none
@@ -69,7 +69,7 @@ FILE|web|intervals.py|/opt/etc/mihomo-speedtest/monitoring/intervals.py|10989|df
 FILE|web|storage.py|/opt/etc/mihomo-speedtest/monitoring/storage.py|16386|4f6cfc7413bd82172fe8f97ab5976679236d427b01d0195775e12d79848138ad|0644|py
 FILE|web|retention.py|/opt/etc/mihomo-speedtest/monitoring/retention.py|23635|140b04a07bd31e9cb450e0b9a3f331dffcf7cc5b82f8eb3a08c0511dbbe705c2|0644|py
 FILE|web|mihomo_client.py|/opt/etc/mihomo-speedtest/monitoring/mihomo_client.py|12761|95b4ccbced64186224cbd59e8518225d9482835f1289ad7e88004a9dd95e346a|0644|py
-FILE|web|worker.py|/opt/etc/mihomo-speedtest/monitoring/worker.py|51835|7ff25197bd5da9f17ce77c12a08db6c92afa98068f559b6f94c1bda311c52e68|0644|py
+FILE|web|worker.py|/opt/etc/mihomo-speedtest/monitoring/worker.py|52123|9649d044ec372b4fc577a977768ba57eea39feb914a89dffe69fcaf6656badae|0644|py
 FILE|web|api.py|/opt/etc/mihomo-speedtest/monitoring/api.py|61615|0a72bb0f34189742af7d486e56b32bf629f4e1d6514fa8d510eb82d87dedacb6|0644|py
 FILE|web|coordinator.py|/opt/etc/mihomo-speedtest/monitoring/coordinator.py|11920|be77957ccb2d4e2c246b2096f852adf33930b42dcea1e6747fe8c4f9ec34afa6|0644|py
 FILE|web|scheduler.py|/opt/etc/mihomo-speedtest/monitoring/scheduler.py|17626|9215c0511f0c292bf2619b82030a7528f376fce13c6a867a46ab0dd3057e3f6c|0644|py
@@ -86,10 +86,10 @@ FILE|web|quality.py|/opt/etc/mihomo-speedtest/monitoring/quality.py|8196|6713a91
 FILE|web|node_prefs.py|/opt/etc/mihomo-speedtest/monitoring/node_prefs.py|8188|824f624f58c4e7c4edf379c959c06a28d4b63c56ce3839854f6c925ea7fd501e|0644|py
 FILE|web|pool_strategies.py|/opt/etc/mihomo-speedtest/monitoring/pool_strategies.py|6378|d74b2f1c861a6d3e07f5e24870f7e30eb4308e2599b93618e14ef2536ca6832b|0644|py
 FILE|web|host_check.py|/opt/etc/mihomo-speedtest/monitoring/host_check.py|31284|7fc2b4ed347b0c4275f4fc3ae08a8261a82dc6778a754d334a44b3a93ee6db8b|0644|py
-FILE|web|radar.py|/opt/etc/mihomo-speedtest/monitoring/radar.py|62039|719922dbdbe325a0f9b3386eb88ac9834cd6d9a11ab4ae995706db6de72ee65c|0644|py
+FILE|web|radar.py|/opt/etc/mihomo-speedtest/monitoring/radar.py|87120|6daf76e3a8a1c1ab02ce47a6f22e5385c709670f97374ca67c3e044fc1d63918|0644|py
 FILE|web|monitoring_init.sh|/opt/etc/mihomo-speedtest/monitoring_init.sh|3787|4ace619d4cc669a5de330486cb629597e98629caeb9aa008d9ea230b177ff77e|0755|sh
 FILE|installer|uninstall.sh|/opt/etc/mihomo-speedtest/uninstall.sh|28021|550305f6921f4c3e9320074b1b2fe9e261522d7fb0d99913bc39be180c1dc726|0755|sh
-FILE|installer|install.sh|/opt/etc/mihomo-speedtest/install.sh|153218|bffdd2f4e8e229192f78de68f4f3fe6d330891f186e51a402356767fce21c344|0755|sh
+FILE|installer|install.sh|/opt/etc/mihomo-speedtest/install.sh|153500|bbdb993bbd226907a232f20365103293092e236b30e194cddf16177871d85005|0755|sh
 FILE|installer|version_check.sh|/opt/etc/mihomo-speedtest/version_check.sh|9855|4cb9a8feb4837a1e8bcae27a7f7ca2fe9c02d50fd8456b86771db1ecb206dd86|0755|sh
 FILE|installer|local_dns_check.sh|/opt/etc/mihomo-speedtest/local_dns_check.sh|2558|c1bc5164cfef466d323653395ee7b0cc886693f0fe335a181a61d08744caeb4f|0755|sh
 FILE|installer|ui.sh|/opt/etc/mihomo-speedtest/ui.sh|15789|de67e1f26ff3e148ad5051ff6eaff4ecb306997d0eccfac051a3f1c12860a9f2|0755|sh
@@ -99,13 +99,13 @@ FILE|installer|update_interactive.sh|/opt/etc/mihomo-speedtest/update_interactiv
 FILE|config-tools|migrate_config.sh|/opt/etc/mihomo-speedtest/migrate_config.sh|5036|25c674718915112bbacb0a30fc1c582ae79f782f3b7c645141a0a3678d7d9b17|0755|sh
 FILE|config-tools|migrate_config.awk|/opt/etc/mihomo-speedtest/migrate_config.awk|22383|ce74b1e69c093217e2e203eb755b8482f021c6da23418b4274bdf2837be22315|0644|awk
 FILE|config-tools|config_diff.awk|/opt/etc/mihomo-speedtest/config_diff.awk|2267|a774dfb460c4906230b4aed1fd18b7327677a495cc5a1080c726e89e082538a7|0644|awk
-FILE|config-tools|setup.sh|/opt/etc/mihomo-speedtest/setup.sh|33038|f1b3f54984a74665478c03c95f020ed3986de588b736834f97ab4e0c28689272|0755|sh
+FILE|config-tools|setup.sh|/opt/etc/mihomo-speedtest/setup.sh|33403|5bb5228a16ceb9c26db02f634ea5a16add1f0ac88e6a7f475110d4b7b29b16e0|0755|sh
 FILE|config-tools|detect_ua.sh|/opt/etc/mihomo-speedtest/detect_ua.sh|17122|7263ac00418b6f78344edefca4d7c61cd70b436d2ff950b975bca0e68695ab82|0755|sh
 FILE|config-tools|render_config.awk|/opt/etc/mihomo-speedtest/render_config.awk|9786|4efc06e869fbef95577cca1ffa6bb7b2317ea2777aed564c2b9757f39584caff|0644|awk
 FILE|config-tools|fast_wg.awk|/opt/etc/mihomo-speedtest/fast_wg.awk|5221|f9a36b4183ea25c1c0ce79eac56ade8f47c72f0862a8829eb389d95e1d928519|0644|awk
 FILE|config-tools|wg_import.awk|/opt/etc/mihomo-speedtest/wg_import.awk|14265|6dea2216ff1a0e9fea95435b8df8daa3e5fb67c76cc262043cbd8b89ae6187f3|0644|awk
 FILE|config-tools|existing_config.awk|/opt/etc/mihomo-speedtest/existing_config.awk|8807|186fad46188295ccea5247209b430e2ba4a0e462ffb21fac2d1dfa10be0ccfae|0644|awk
-FILE|config-tools|config.example.yaml|/opt/etc/mihomo-speedtest/config.example.yaml|25070|7e53fb8d19d7b84d1609ea8c5876cdc0b00b9e804f429401fb0fcc9a5f659beb|0644|none
+FILE|config-tools|config.example.yaml|/opt/etc/mihomo-speedtest/config.example.yaml|25247|6b943e4171673e25cf5c20150f461158fca3cba85a01c22c1e56088b14ff4c8f|0644|none
 FILE|config-tools|render_services.awk|/opt/etc/mihomo-speedtest/render_services.awk|38459|a32e9f9faa2a2c0477ec7d414f9e8890ca7cecd2fe8232e86273a4fa719d82fb|0644|awk
 FILE|config-tools|services.default.tsv|/opt/etc/mihomo-speedtest/services.default.tsv|18558|2399d8073b5cfc647acc9689e806e207ef614c4735fed19d2f0b422b43ce72d5|0644|none
 FILE|config-tools|config_to_state.awk|/opt/etc/mihomo-speedtest/config_to_state.awk|25640|9439da6fb28b6fb8641ad0ed89a5796a8dd035c0d2305167c85a509e3ce5992e|0644|awk

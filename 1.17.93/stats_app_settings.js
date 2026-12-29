@@ -731,12 +731,14 @@ export function renderSettingsMonitoring() {
   var alive = viewGuard();
   var busyControl = false;
   var busyProfile = false;
+  var busyRadar = false;
   var hasCached = !!(readings.status && readings.monSettings);
   if (!hasCached) { setLoading(); }
 
-  function draw(st, cfg, savedMsg) {
+  function draw(st, cfg, radarCfg, savedMsg) {
     clearApp();
     cfg = cfg || {};
+    radarCfg = radarCfg || { enabled: false, min_failures: 3, window_s: 180 };
 
     // 1. Состояние службы и управление
     var info = describeState(st);
@@ -839,6 +841,92 @@ export function renderSettingsMonitoring() {
       ));
       profCard.appendChild(msg);
       app.appendChild(profCard);
+
+      // 3. Радар новых недоступных адресов (Этап А)
+      var radCard = card('Радар новых недоступных адресов');
+      var radSwitchLbl = el('label', 'cx-check-row radar-switch-lbl');
+      var radToggle = el('input');
+      radToggle.type = 'checkbox';
+      radToggle.checked = !!radarCfg.enabled;
+      radSwitchLbl.appendChild(radToggle);
+      radSwitchLbl.appendChild(el('span', null, 'Включить фоновый радар (Этап А, без автоправки config.yaml)'));
+      radCard.appendChild(radSwitchLbl);
+      radCard.appendChild(el(
+        'p',
+        'hint',
+        'Замечает новые сайты из MATCH -> DIRECT при серии ошибок или зависаний TLS, проверяет DIRECT и подбирает обход в памяти (0 записей на USB). Домены .ru/.рф/.su/.by/.kz и локальные адреса исключены.'
+      ));
+
+      var radFields = el('div', 'radar-sys-fields');
+      var f1 = el('div', 'radar-sys-field');
+      var l1 = el('label', null, 'Порог срабатывания (ошибок подряд)');
+      l1.htmlFor = 'sys-radar-minfail';
+      var s1 = el('select');
+      s1.id = 'sys-radar-minfail';
+      [['2', '2 сбоя'], ['3', '3 сбоя (рекомендуется)'], ['5', '5 сбоев (строже)']].forEach(function (it) {
+        var o = el('option', null, it[1]);
+        o.value = it[0];
+        if (Number(radarCfg.min_failures || 3) === Number(it[0])) { o.selected = true; }
+        s1.appendChild(o);
+      });
+      f1.appendChild(l1);
+      f1.appendChild(s1);
+      radFields.appendChild(f1);
+
+      var f2 = el('div', 'radar-sys-field');
+      var l2 = el('label', null, 'Окно наблюдения');
+      l2.htmlFor = 'sys-radar-win';
+      var s2 = el('select');
+      s2.id = 'sys-radar-win';
+      [['120', '2 минуты'], ['180', '3 минуты (рекомендуется)'], ['300', '5 минут']].forEach(function (it) {
+        var o = el('option', null, it[1]);
+        o.value = it[0];
+        if (Number(radarCfg.window_s || 180) === Number(it[0])) { o.selected = true; }
+        s2.appendChild(o);
+      });
+      f2.appendChild(l2);
+      f2.appendChild(s2);
+      radFields.appendChild(f2);
+      radCard.appendChild(radFields);
+
+      var radAct = el('div', 'mon-actions');
+      var radSaveBtn = el('button', 'submit', 'Сохранить настройки радара');
+      radSaveBtn.type = 'button';
+      var radMsg = el('span', 'hint', '');
+      radSaveBtn.addEventListener('click', function () {
+        if (busyRadar) { return; }
+        busyRadar = true;
+        radSaveBtn.disabled = true;
+        radMsg.className = 'hint';
+        radMsg.textContent = 'Сохранение…';
+        fetchJson('/api/v1/monitoring/radar/config', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            enabled: !!radToggle.checked,
+            min_failures: Number(s1.value || 3),
+            window_s: Number(s2.value || 180)
+          })
+        }).then(function (resp) {
+          busyRadar = false;
+          radSaveBtn.disabled = false;
+          if (!alive()) { return; }
+          if (resp && resp.radar) { readings.radarSnap = resp.radar; }
+          radMsg.className = 'msg-ok';
+          radMsg.textContent = 'Настройки радара сохранены и подхвачены воркером.';
+        })['catch'](function (err) {
+          busyRadar = false;
+          radSaveBtn.disabled = false;
+          if (alive()) {
+            radMsg.className = 'msg-err';
+            radMsg.textContent = 'Ошибка сохранения: ' + (err && err.message ? err.message : err);
+          }
+        });
+      });
+      radAct.appendChild(radSaveBtn);
+      radAct.appendChild(radMsg);
+      radCard.appendChild(radAct);
+      app.appendChild(radCard);
   }
 
   var prevSig = '';
@@ -846,19 +934,22 @@ export function renderSettingsMonitoring() {
     if (background) { showRefresh(true); }
     Promise.all([
       fetchJson('/api/v1/monitoring/status')['catch'](function () { return null; }),
-      fetchJson('/api/v1/monitoring/settings')
-    ]).then(function (pair) {
+      fetchJson('/api/v1/monitoring/settings'),
+      fetchJson('/api/v1/monitoring/radar')['catch'](function () { return null; })
+    ]).then(function (triple) {
       if (!alive()) { return; }
       showRefresh(false);
-      var st = pair[0];
-      var cfg = pair[1] || {};
+      var st = triple[0];
+      var cfg = triple[1] || {};
+      var rcfg = triple[2] || readings.radarSnap || { enabled: false, min_failures: 3, window_s: 180 };
       readings.status = st;
       readings.statusTime = Date.now();
       readings.monSettings = cfg;
-      var nextSig = JSON.stringify([st, cfg]);
+      if (triple[2]) { readings.radarSnap = triple[2]; }
+      var nextSig = JSON.stringify([st, cfg, { e: rcfg.enabled, m: rcfg.min_failures, w: rcfg.window_s }]);
       if (!background || savedMsg || nextSig !== prevSig) {
         prevSig = nextSig;
-        draw(st, cfg, savedMsg);
+        draw(st, cfg, rcfg, savedMsg);
       }
     })['catch'](function (err) {
       if (!alive()) { return; }
@@ -868,8 +959,9 @@ export function renderSettingsMonitoring() {
   }
 
   if (hasCached) {
-    prevSig = JSON.stringify([readings.status, readings.monSettings]);
-    draw(readings.status, readings.monSettings);
+    var cachedRad = readings.radarSnap || { enabled: false, min_failures: 3, window_s: 180 };
+    prevSig = JSON.stringify([readings.status, readings.monSettings, { e: cachedRad.enabled, m: cachedRad.min_failures, w: cachedRad.window_s }]);
+    draw(readings.status, readings.monSettings, cachedRad);
     loadAndRender(null, true);
   } else {
     loadAndRender(null, false);

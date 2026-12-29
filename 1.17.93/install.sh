@@ -2252,6 +2252,10 @@ reset_to_template() {
 # поднялось); 2 - ядро не поднялось даже на прежнем конфиге.
 apply_candidate_config() {
   ac_new=$1; ac_target=$2; ac_ok=$3; ac_work=$4
+  if [ -d "$MIHOMO_DIR" ] && [ ! -f "$MIHOMO_DIR/rule-providers/mst-auto-bypass.txt" ]; then
+    mkdir -p "$MIHOMO_DIR/rule-providers" 2>/dev/null || true
+    printf '# managed by mihomo-speedtest radar\n' > "$MIHOMO_DIR/rule-providers/mst-auto-bypass.txt" 2>/dev/null || true
+  fi
   # Вывод mihomo -t - в журнал установки; ui_run при ошибке сам покажет его
   # последние строки (раньше это делал tail -n 5).
   if ! ui_run "Новый конфиг: mihomo -t" "$BIN" -t -d "$MIHOMO_DIR" -f "$ac_new"; then

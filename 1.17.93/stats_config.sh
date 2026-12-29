@@ -223,6 +223,10 @@ check_file() {
     echo "mihomo не найден: $BIN" > "$WORK/check.log"
     return 2
   fi
+  if [ -d "$MIHOMO_DIR" ] && [ ! -f "$MIHOMO_DIR/rule-providers/mst-auto-bypass.txt" ]; then
+    mkdir -p "$MIHOMO_DIR/rule-providers" 2>/dev/null || true
+    printf '# managed by mihomo-speedtest radar\n' > "$MIHOMO_DIR/rule-providers/mst-auto-bypass.txt" 2>/dev/null || true
+  fi
   "$BIN" -t -d "$MIHOMO_DIR" -f "$1" > "$WORK/check.log" 2>&1 < /dev/null
 }
 
