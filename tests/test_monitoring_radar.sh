@@ -510,5 +510,111 @@ with tempfile.TemporaryDirectory() as tmp:
 
     worker.radar.stop()
 
+# 10. Регрессия на реальный случай Keenetic:
+# 10a. Discord в группе, переключённой в DIRECT (rule=RuleSet, chains=["DIRECT","Discord"]),
+# несколько зависших сессий в одном снимке /connections с разными start-временами
+discord_snap = {
+    "connections": [
+        {
+            "id": "d-1", "rule": "RuleSet", "rulePayload": "discord@classical",
+            "chains": ["DIRECT", "Discord"], "upload": 1791, "download": 0,
+            "start": "2025-12-28T22:11:00Z",
+            "metadata": {"host": "discord.com", "sniffHost": "discord.com", "destinationPort": "443"},
+        },
+        {
+            "id": "d-2", "rule": "RuleSet", "rulePayload": "discord@classical",
+            "chains": ["DIRECT", "Discord"], "upload": 1791, "download": 0,
+            "start": "2025-12-28T22:12:00Z",
+            "metadata": {"host": "discord.com", "sniffHost": "discord.com", "destinationPort": "443"},
+        },
+        {
+            "id": "d-3", "rule": "RuleSet", "rulePayload": "discord@classical",
+            "chains": ["DIRECT", "Discord"], "upload": 1791, "download": 0,
+            "start": "2025-12-28T22:13:05Z",
+            "metadata": {"host": "discord.com", "sniffHost": "discord.com", "destinationPort": "443"},
+        },
+        # Параллельный burst из 3 соединений за 0.5 с не должен триггерить
+        {
+            "id": "b-1", "rule": "Match", "rulePayload": "",
+            "chains": ["DIRECT"], "upload": 500, "download": 0,
+            "start": "2025-12-28T22:13:10.0Z",
+            "metadata": {"host": "burst.example.org", "destinationPort": "443"},
+        },
+        {
+            "id": "b-2", "rule": "Match", "rulePayload": "",
+            "chains": ["DIRECT"], "upload": 500, "download": 0,
+            "start": "2025-12-28T22:13:10.2Z",
+            "metadata": {"host": "burst.example.org", "destinationPort": "443"},
+        },
+        {
+            "id": "b-3", "rule": "Match", "rulePayload": "",
+            "chains": ["DIRECT"], "upload": 500, "download": 0,
+            "start": "2025-12-28T22:13:10.4Z",
+            "metadata": {"host": "burst.example.org", "destinationPort": "443"},
+        },
+    ]
+}
+sigs_d = extract_stalled_connections(discord_snap, now_wall=now_wall, now_mono=2000.0, stall_age_s=5.0)
+det_d = RadarDetector(min_failures=3, window_s=180.0, min_span_s=4.0)
+fired = [det_d.ingest(s) for s in sigs_d]
+fired = [x for x in fired if x is not None]
+assert len(fired) == 1, fired
+assert fired[0].base_domain == "discord.com" and fired[0].source_group == "Discord"
+
+# 10b. dial DIRECT при rule=RuleSet тоже разбирается
+rs_line = json.dumps({
+    "type": "warning",
+    "payload": "[TCP] dial DIRECT (match RuleSet/discord@classical) 192.168.10.5:50000 --> discord.com:443 error: i/o timeout",
+})
+sig_rs = parse_mihomo_warning_log_line(rs_line, now_mono=50.0)
+assert sig_rs is not None and sig_rs.host == "discord.com" and sig_rs.source_group == "discord@classical"
+
+# 10c. WebSocket 101 Switching Protocols для /logs?level=warning (как на реальном Mihomo v1.19.34)
+import socket as _sock
+ws_srv = _sock.socket(_sock.AF_INET, _sock.SOCK_STREAM)
+ws_srv.setsockopt(_sock.SOL_SOCKET, _sock.SO_REUSEADDR, 1)
+ws_srv.bind(("127.0.0.1", 0))
+ws_srv.listen(1)
+ws_port = ws_srv.getsockname()[1]
+
+
+def _ws_server_once():
+    conn, _ = ws_srv.accept()
+    try:
+        req = conn.recv(4096)
+        assert b"Upgrade: websocket" in req
+        conn.sendall(
+            b"HTTP/1.1 101 Switching Protocols\r\n"
+            b"Upgrade: websocket\r\n"
+            b"Connection: Upgrade\r\n"
+            b"Sec-WebSocket-Accept: dummy\r\n\r\n"
+        )
+        # Отправляем 1 текстовый фрейм (FIN=1, opcode=1, unmasked)
+        msg = rs_line.encode("utf-8")
+        if len(msg) < 126:
+            frame = bytes([0x81, len(msg)]) + msg
+        else:
+            frame = bytes([0x81, 126]) + len(msg).to_bytes(2, "big") + msg
+        conn.sendall(frame)
+        # Close frame
+        conn.sendall(b"\x88\x00")
+    finally:
+        conn.close()
+
+
+wt = threading.Thread(target=_ws_server_once, daemon=True)
+wt.start()
+try:
+    ws_stop = threading.Event()
+    ws_lines = list(iter_warning_log_lines(
+        ControllerConfig(host="127.0.0.1", port=ws_port),
+        stop_event=ws_stop,
+        read_timeout_s=0.5,
+    ))
+    assert len(ws_lines) == 1 and "discord.com" in ws_lines[0], ws_lines
+finally:
+    wt.join(timeout=2.0)
+    ws_srv.close()
+
 print("PASS test_monitoring_radar")
 PY
