@@ -62,6 +62,10 @@ grep -q 'readings.radarDraftQueue' "$JS" || fail "в stats_app_monitoring.js н�
 grep -q 'readings.radarDraftQueue' "$ROOT/web/stats_app_constructor.js" || fail "в stats_app_constructor.js нет подхвата очереди радара"
 grep -q '/api/v1/monitoring/radar/config' "$ROOT/web/stats_app_settings.js" || fail "в stats_app_settings.js нет настроек радара"
 grep -q 'radar-overview-banner{' "$ROOT/web/stats_style.css" || fail "в stats_style.css нет стилей радара"
+grep -q '/api/v1/monitoring/radar/auto-bypass' "$JS" || fail "в stats_app_monitoring.js нет API автообхода Этапа Б"
+grep -q 'ab-panel' "$JS" || fail "в stats_app_monitoring.js нет блока .ab-panel Этапа Б"
+grep -q 'sys-radar-ttl' "$ROOT/web/stats_app_settings.js" || fail "в stats_app_settings.js нет выбора TTL автообхода"
+grep -q 'ab-panel{' "$ROOT/web/stats_style.css" || fail "в stats_style.css нет стилей .ab-panel"
 
 command -v node >/dev/null 2>&1 || { echo "SKIP test_monitoring_ui (node): нет node"; echo "OK test_monitoring_ui"; exit 0; }
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT

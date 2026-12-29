@@ -842,7 +842,8 @@ export function renderSettingsMonitoring() {
       profCard.appendChild(msg);
       app.appendChild(profCard);
 
-      // 3. Радар новых недоступных адресов (Этап А)
+      // 3. Радар новых недоступных адресов (Этап А + Этап Б)
+      var abCfg = (radarCfg && radarCfg.auto_bypass) || { enabled: false, ttl_h: 24, provider_ready: false };
       var radCard = card('Радар новых недоступных адресов');
       var radSwitchLbl = el('label', 'cx-check-row radar-switch-lbl');
       var radToggle = el('input');
@@ -855,6 +856,20 @@ export function renderSettingsMonitoring() {
         'p',
         'hint',
         'Замечает новые сайты из MATCH -> DIRECT при серии ошибок или зависаний TLS, проверяет DIRECT и подбирает обход в памяти (0 записей на USB). Домены .ru/.рф/.su/.by/.kz и локальные адреса исключены.'
+      ));
+
+      var abSwitchLbl = el('label', 'cx-check-row radar-switch-lbl');
+      var abToggle = el('input');
+      abToggle.id = 'sys-radar-ab-toggle';
+      abToggle.type = 'checkbox';
+      abToggle.checked = !!abCfg.enabled;
+      abSwitchLbl.appendChild(abToggle);
+      abSwitchLbl.appendChild(el('span', null, 'Временно пускать подтверждённые находки в «Заблок. сервисы» на лету (Этап Б)'));
+      radCard.appendChild(abSwitchLbl);
+      radCard.appendChild(el(
+        'p',
+        'hint',
+        'Работает только для новых доменов из MATCH -> DIRECT с подтверждённым вердиктом «общий обход». Не трогает .ru/.рф, локальные зоны и группы, вручную направленные в DIRECT.'
       ));
 
       var radFields = el('div', 'radar-sys-fields');
@@ -887,6 +902,32 @@ export function renderSettingsMonitoring() {
       f2.appendChild(l2);
       f2.appendChild(s2);
       radFields.appendChild(f2);
+
+      var f3 = el('div', 'radar-sys-field');
+      var l3 = el('label', null, 'Срок жизни временного правила (TTL)');
+      l3.htmlFor = 'sys-radar-ttl';
+      var s3 = el('select');
+      s3.id = 'sys-radar-ttl';
+      [['6', '6 часов'], ['24', '24 часа (рекомендуется)'], ['72', '72 часа (3 дня)']].forEach(function (it) {
+        var o = el('option', null, it[1]);
+        o.value = it[0];
+        if (Number(abCfg.ttl_h || 24) === Number(it[0])) { o.selected = true; }
+        s3.appendChild(o);
+      });
+      f3.appendChild(l3);
+      f3.appendChild(s3);
+      radFields.appendChild(f3);
+
+      var f4 = el('div', 'radar-sys-field');
+      f4.appendChild(el('label', null, 'Статус правила в Mihomo'));
+      var stWrap = el('div', 'radar-sys-status');
+      stWrap.appendChild(el(
+        'span',
+        'mon-pill ' + (abCfg.provider_ready ? 'mon-pill-ok' : 'mon-pill-warn'),
+        abCfg.provider_ready ? 'mst_auto_bypass подключён' : 'Нет правила в config.yaml (схема 17)'
+      ));
+      f4.appendChild(stWrap);
+      radFields.appendChild(f4);
       radCard.appendChild(radFields);
 
       var radAct = el('div', 'mon-actions');
@@ -905,7 +946,9 @@ export function renderSettingsMonitoring() {
           body: JSON.stringify({
             enabled: !!radToggle.checked,
             min_failures: Number(s1.value || 3),
-            window_s: Number(s2.value || 180)
+            window_s: Number(s2.value || 180),
+            auto_bypass_enabled: !!abToggle.checked,
+            auto_bypass_ttl_h: Number(s3.value || 24)
           })
         }).then(function (resp) {
           busyRadar = false;
