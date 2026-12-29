@@ -1,5 +1,5 @@
 #!/bin/sh
-# Тесты двухуровневой навигации (Oh My Boot): 6 разделов в #mainNav,
+# Тесты двухуровневой навигации (Oh My Boot): 7 разделов в #mainNav,
 # строка подвкладок #subNav, абсолютные пути ресурсов и алиасы старых URL.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
@@ -9,10 +9,10 @@ HTML=$ROOT/web/stats_index.html
 APP=$ROOT/web/stats_app.js
 CSS=$ROOT/web/stats_style.css
 
-# 1. В шапке ровно 6 разделов верхнего уровня и пустой контейнер #subNav.
+# 1. В шапке ровно 7 разделов верхнего уровня и пустой контейнер #subNav.
 count=$(grep -c 'data-section="' "$HTML")
-[ "$count" = "6" ] || fail "ожидалось 6 разделов в #mainNav, получено $count"
-for sec in stats monitoring config xkeen log system; do
+[ "$count" = "7" ] || fail "ожидалось 7 разделов в #mainNav, получено $count"
+for sec in activity stats monitoring config xkeen log system; do
   grep -q "data-section=\"$sec\"" "$HTML" || fail "нет раздела data-section=\"$sec\""
 done
 grep -q 'id="subNav" class="subnav"' "$HTML" || fail "нет контейнера #subNav"
@@ -55,7 +55,7 @@ const code = src.slice(start, end)
 const fn = new Function(code + '\nreturn { NAV_LAYOUT, PATH_ALIASES, canonicalPath, findNavPage };');
 const { NAV_LAYOUT, PATH_ALIASES, canonicalPath, findNavPage } = fn();
 
-assert.strictEqual(NAV_LAYOUT.length, 6, 'должно быть 6 разделов');
+assert.strictEqual(NAV_LAYOUT.length, 7, 'должно быть 7 разделов');
 assert.strictEqual(PATH_ALIASES['/diag'], '/monitoring/tools');
 assert.strictEqual(PATH_ALIASES['/monitoring/diag'], '/monitoring/tools');
 assert.strictEqual(PATH_ALIASES['/monitoring/subscriptions'], '/monitoring/nodes');
@@ -64,7 +64,7 @@ assert.strictEqual(canonicalPath('/monitoring/diag/'), '/monitoring/tools');
 assert.strictEqual(canonicalPath('/monitoring/subscriptions'), '/monitoring/nodes');
 assert.strictEqual(canonicalPath('/'), '/');
 
-assert.strictEqual(findNavPage('/').section.id, 'stats');
+assert.strictEqual(findNavPage('/').section.id, 'activity');
 assert.strictEqual(findNavPage('/stats').section.id, 'stats');
 assert.strictEqual(findNavPage('/stats/nodes').section.id, 'stats');
 assert.strictEqual(findNavPage('/stats/availability').section.id, 'stats');
@@ -89,7 +89,7 @@ assert.strictEqual(findNavPage('/settings/monitoring').section.id, 'system');
 assert.strictEqual(findNavPage('/settings/notifications').section.id, 'system');
 assert.strictEqual(findNavPage('/settings/access').section.id, 'system');
 assert.strictEqual(NAV_LAYOUT.find((s) => s.id === 'system').pages.length, 5, 'в Системе должно быть 5 страниц');
-assert.strictEqual(findNavPage('/unknown').section.id, 'stats');
+assert.strictEqual(findNavPage('/unknown').section.id, 'activity');
 EOF
 fi
 

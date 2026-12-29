@@ -51,6 +51,7 @@ FILE|web|web/stats_index.html|/opt/etc/mihomo-speedtest/stats_index.html|0644|no
 FILE|web|web/stats_style.css|/opt/etc/mihomo-speedtest/stats_style.css|0644|none
 FILE|web|web/stats_app.js|/opt/etc/mihomo-speedtest/stats_app.js|0644|none
 FILE|web|web/stats_app_core.js|/opt/etc/mihomo-speedtest/stats_app_core.js|0644|none
+FILE|web|web/stats_app_activity.js|/opt/etc/mihomo-speedtest/stats_app_activity.js|0644|none
 FILE|web|web/stats_app_stats.js|/opt/etc/mihomo-speedtest/stats_app_stats.js|0644|none
 FILE|web|web/stats_app_settings.js|/opt/etc/mihomo-speedtest/stats_app_settings.js|0644|none
 FILE|web|web/stats_app_updates.js|/opt/etc/mihomo-speedtest/stats_app_updates.js|0644|none

@@ -22,6 +22,7 @@ mkdir -p "$WWW" "$APP"
 printf '<!doctype html><div>auth-spa-shell</div>\n' > "$APP/stats_index.html"
 printf 'body{}\n' > "$APP/stats_style.css"
 printf 'console.log("app")\n' > "$APP/stats_app.js"
+cp "$ROOT/web/stats_app_activity.js" "$APP/stats_app_activity.js"
 cat > "$APP/stats_cgi.sh" <<'CGI'
 #!/bin/sh
 printf 'Content-Type: application/json; charset=utf-8\n\n'
@@ -67,6 +68,8 @@ code=$(command curl -s -o /dev/null -w '%{http_code}' "$BASE/stats")
 [ "$code" = 503 ] || fail "страница открыта до инициализации: $code"
 code=$(command curl -s -o /dev/null -w '%{http_code}' "$BASE/app.js")
 [ "$code" = 200 ] || fail "app.js нужен экрану настройки: $code"
+command curl -fsS "$BASE/app-activity.js" > "$TMP/activity.js" || fail "модуль активности недоступен до входа"
+cmp "$TMP/activity.js" "$APP/stats_app_activity.js" || fail "неверное содержимое app-activity.js"
 code=$(command curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/app.js")
 [ "$code" = 401 ] || fail "POST к публичному ресурсу без сессии должен вернуть 401: $code"
 
