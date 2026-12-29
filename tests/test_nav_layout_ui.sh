@@ -12,7 +12,7 @@ CSS=$ROOT/web/stats_style.css
 # 1. В шапке ровно 7 разделов верхнего уровня и пустой контейнер #subNav.
 count=$(grep -c 'data-section="' "$HTML")
 [ "$count" = "7" ] || fail "ожидалось 7 разделов в #mainNav, получено $count"
-for sec in activity stats monitoring config xkeen log system; do
+for sec in activity services nodes config xkeen log system; do
   grep -q "data-section=\"$sec\"" "$HTML" || fail "нет раздела data-section=\"$sec\""
 done
 grep -q 'id="subNav" class="subnav"' "$HTML" || fail "нет контейнера #subNav"
@@ -56,29 +56,45 @@ const fn = new Function(code + '\nreturn { NAV_LAYOUT, PATH_ALIASES, canonicalPa
 const { NAV_LAYOUT, PATH_ALIASES, canonicalPath, findNavPage } = fn();
 
 assert.strictEqual(NAV_LAYOUT.length, 7, 'должно быть 7 разделов');
-assert.strictEqual(PATH_ALIASES['/diag'], '/monitoring/tools');
-assert.strictEqual(PATH_ALIASES['/monitoring/diag'], '/monitoring/tools');
-assert.strictEqual(PATH_ALIASES['/monitoring/subscriptions'], '/monitoring/nodes');
-assert.strictEqual(canonicalPath('/diag'), '/monitoring/tools');
-assert.strictEqual(canonicalPath('/monitoring/diag/'), '/monitoring/tools');
-assert.strictEqual(canonicalPath('/monitoring/subscriptions'), '/monitoring/nodes');
+assert.strictEqual(PATH_ALIASES['/diag'], '/services/tools');
+assert.strictEqual(PATH_ALIASES['/monitoring/diag'], '/services/tools');
+assert.strictEqual(PATH_ALIASES['/monitoring/subscriptions'], '/nodes/online');
+assert.strictEqual(PATH_ALIASES['/monitoring'], '/services');
+assert.strictEqual(PATH_ALIASES['/stats'], '/nodes/summary');
+assert.strictEqual(PATH_ALIASES['/stats/nodes'], '/nodes');
+assert.strictEqual(PATH_ALIASES['/stats/availability'], '/nodes/history');
+assert.strictEqual(canonicalPath('/diag'), '/services/tools');
+assert.strictEqual(canonicalPath('/monitoring/diag/'), '/services/tools');
+assert.strictEqual(canonicalPath('/monitoring/subscriptions'), '/nodes/online');
+assert.strictEqual(canonicalPath('/stats/nodes'), '/nodes');
 assert.strictEqual(canonicalPath('/'), '/');
 
 assert.strictEqual(findNavPage('/').section.id, 'activity');
-assert.strictEqual(findNavPage('/stats').section.id, 'stats');
-assert.strictEqual(findNavPage('/stats/nodes').section.id, 'stats');
-assert.strictEqual(findNavPage('/stats/availability').section.id, 'stats');
-assert.strictEqual(NAV_LAYOUT.find((s) => s.id === 'stats').pages.length, 3, 'в Статистике должно быть 3 страницы');
-assert.strictEqual(findNavPage('/diag').section.id, 'monitoring');
-assert.strictEqual(findNavPage('/diag').page.path, '/monitoring/tools');
-assert.strictEqual(findNavPage('/monitoring').section.id, 'monitoring');
-assert.strictEqual(findNavPage('/monitoring/services').section.id, 'monitoring');
-assert.strictEqual(findNavPage('/monitoring/nodes').section.id, 'monitoring');
-assert.strictEqual(findNavPage('/monitoring/subscriptions').page.path, '/monitoring/nodes');
-assert.strictEqual(findNavPage('/monitoring/radar').section.id, 'monitoring');
-assert.strictEqual(findNavPage('/monitoring/incidents').section.id, 'monitoring');
-assert.strictEqual(findNavPage('/monitoring/tools').section.id, 'monitoring');
-assert.strictEqual(NAV_LAYOUT.find((s) => s.id === 'monitoring').pages.length, 6, 'в Мониторинге должно быть 6 подразделов');
+assert.strictEqual(findNavPage('/services').section.id, 'services');
+assert.strictEqual(findNavPage('/services/radar').section.id, 'services');
+assert.strictEqual(findNavPage('/services/incidents').section.id, 'services');
+assert.strictEqual(findNavPage('/services/tools').section.id, 'services');
+assert.strictEqual(NAV_LAYOUT.find((s) => s.id === 'services').pages.length, 4, 'в Сервисах должно быть 4 страницы');
+assert.strictEqual(findNavPage('/nodes').section.id, 'nodes');
+assert.strictEqual(findNavPage('/nodes/summary').section.id, 'nodes');
+assert.strictEqual(findNavPage('/nodes/history').section.id, 'nodes');
+assert.strictEqual(findNavPage('/nodes/online').section.id, 'nodes');
+assert.strictEqual(NAV_LAYOUT.find((s) => s.id === 'nodes').pages.length, 4, 'в Нодах должно быть 4 страницы');
+assert.strictEqual(findNavPage('/stats').section.id, 'nodes');
+assert.strictEqual(findNavPage('/stats').page.path, '/nodes/summary');
+assert.strictEqual(findNavPage('/stats/nodes').page.path, '/nodes');
+assert.strictEqual(findNavPage('/stats/availability').page.path, '/nodes/history');
+assert.strictEqual(findNavPage('/diag').section.id, 'services');
+assert.strictEqual(findNavPage('/diag').page.path, '/services/tools');
+assert.strictEqual(findNavPage('/monitoring').section.id, 'services');
+assert.strictEqual(findNavPage('/monitoring').page.path, '/services');
+assert.strictEqual(findNavPage('/monitoring/services').page.path, '/services');
+assert.strictEqual(findNavPage('/monitoring/nodes').section.id, 'nodes');
+assert.strictEqual(findNavPage('/monitoring/nodes').page.path, '/nodes/online');
+assert.strictEqual(findNavPage('/monitoring/subscriptions').page.path, '/nodes/online');
+assert.strictEqual(findNavPage('/monitoring/radar').page.path, '/services/radar');
+assert.strictEqual(findNavPage('/monitoring/incidents').page.path, '/services/incidents');
+assert.strictEqual(findNavPage('/monitoring/tools').page.path, '/services/tools');
 assert.strictEqual(findNavPage('/files').section.id, 'config');
 assert.strictEqual(findNavPage('/log').section.id, 'log');
 assert.strictEqual(findNavPage('/log/monitoring').section.id, 'log');

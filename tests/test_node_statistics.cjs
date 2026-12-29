@@ -64,9 +64,9 @@ function check(views, key) {
   }
 }
 let views = mount();
-check(views, 'summary');
-c.selectStatsTab('nodes');
 check(views, 'nodes');
+c.selectStatsTab('summary');
+check(views, 'summary');
 c.selectStatsTab('uptime');
 check(mount(), 'uptime');
 console.log('test_node_statistics: OK (панели и восстановление вида)');
@@ -125,19 +125,26 @@ assert.ok(f.reset.hidden);
 console.log('test_node_statistics: OK (статусы, счётчики, раскрытие и сброс)');
 
 // Переход по внешнему адресу выбирает ту же панель без клика и смены URL.
-c.location = {pathname:'/stats', search:''};
+c.location = {pathname:'/nodes', search:''};
 c.history = {replaceState() { assert.fail('повторная запись URL'); }};
-assert.equal(c.switchStatsView('/stats/nodes'), false);
+assert.equal(c.switchStatsView('/nodes/summary'), false);
 c.statsSearch = '';
 views = mount();
+assert.equal(c.switchStatsView('/nodes/summary'), true);
+check(views, 'summary');
+assert.equal(c.switchStatsView('/nodes'), true);
+check(views, 'nodes');
+assert.equal(c.switchStatsView('/nodes/history'), true);
+check(views, 'uptime');
+assert.equal(c.switchStatsView('/nodes/online'), false);
+assert.equal(c.switchStatsView('/services'), false);
 assert.equal(c.switchStatsView('/stats/nodes'), true);
 check(views, 'nodes');
 assert.equal(c.switchStatsView('/stats/availability'), true);
 check(views, 'uptime');
-assert.equal(c.switchStatsView('/monitoring'), false);
 c.location.search = '?node=other';
-assert.equal(c.switchStatsView('/stats'), false);
+assert.equal(c.switchStatsView('/nodes/summary'), false);
 c.location.search = '';
 c.stopProgressPolling();
-assert.equal(c.switchStatsView('/stats'), false);
+assert.equal(c.switchStatsView('/nodes/summary'), false);
 console.log('test_node_statistics: OK (переходы без повторного открытия)');

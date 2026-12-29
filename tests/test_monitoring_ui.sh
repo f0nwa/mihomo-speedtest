@@ -7,10 +7,11 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 JS=$ROOT/web/stats_app_monitoring.js
 [ -f "$JS" ] || fail "нет web/stats_app_monitoring.js"
 
-grep -q 'href="/monitoring" data-link data-section="monitoring">Мониторинг</a>' "$ROOT/web/stats_index.html" || fail "нет раздела Мониторинг в меню"
-grep -q "'/diag': '/monitoring/tools'" "$ROOT/web/stats_app.js" || fail "старый адрес /diag должен перенаправляться на /monitoring/tools"
-grep -q "'/monitoring/diag': '/monitoring/tools'" "$ROOT/web/stats_app.js" || fail "старый адрес /monitoring/diag должен перенаправляться на /monitoring/tools"
-grep -q "path === '/monitoring' || path.indexOf('/monitoring/') === 0" "$ROOT/web/stats_app.js" || fail "нет ветки /monitoring* в render()"
+grep -q 'href="/services" data-link data-section="services">Сервисы</a>' "$ROOT/web/stats_index.html" || fail "нет раздела Сервисы в меню"
+grep -q 'href="/nodes" data-link data-section="nodes">Ноды</a>' "$ROOT/web/stats_index.html" || fail "нет раздела Ноды в меню"
+grep -q "'/diag': '/services/tools'" "$ROOT/web/stats_app.js" || fail "старый адрес /diag должен перенаправляться на /services/tools"
+grep -q "'/monitoring/diag': '/services/tools'" "$ROOT/web/stats_app.js" || fail "старый адрес /monitoring/diag должен перенаправляться на /services/tools"
+grep -q "path === '/services' || path.indexOf('/services/') === 0 || path === '/nodes/online'" "$ROOT/web/stats_app.js" || fail "нет ветки /services* и /nodes/online в render()"
 grep -q "switchMonitoringView(path)" "$ROOT/web/stats_app.js" || fail "render() не вызывает switchMonitoringView()"
 grep -q "stopMonitoringPolling()" "$ROOT/web/stats_app.js" || fail "render() не останавливает опрос мониторинга"
 grep -q '/api/v1/monitoring/host-check/start' "$JS" || fail "нет запуска проверки хоста /api/v1/monitoring/host-check/start"
@@ -42,11 +43,10 @@ grep -q '/api/v1/monitoring/control' "$JS" || fail "нет управления 
 grep -q '/api/v1/monitoring/logs' "$ROOT/web/stats_app_log.js" || fail "журнал воркера должен читаться в stats_app_log.js"
 ! grep -q "'logs', 'Журнал'" "$JS" || fail "вкладка Журнал должна быть убрана из Мониторинга"
 ! grep -q "el('button',.*'Ручная диагностика'" "$JS" || fail "дублирующая кнопка Ручная диагностика должна быть убрана из шапки Мониторинга"
-grep -q "mon-settings-strip" "$JS" || fail "в Обзоре мониторинга должна быть строка состояния со ссылками в Систему"
-grep -q '/settings/monitoring' "$JS" || fail "в Обзоре нет ссылки на /settings/monitoring"
-grep -q '/settings/notifications' "$JS" || fail "в Обзоре нет ссылки на /settings/notifications"
-! grep -q '/api/v1/monitoring/status' "$ROOT/web/stats_app_stats.js" || fail "Статистика не должна опрашивать мониторинг"
-grep -q '/monitoring/nodes?node=' "$ROOT/web/stats_app_stats.js" || fail "в Статистике нет перехода к ноде в мониторинге"
+grep -q '/settings/monitoring' "$JS" || fail "в плашке мониторинга нет ссылки на /settings/monitoring"
+grep -q 'mon-status-meta' "$ROOT/web/stats_app_settings.js" || fail "в Система -> Мониторинг нет строки телеметрии воркера"
+! grep -q '/api/v1/monitoring/status' "$ROOT/web/stats_app_stats.js" || fail "Замеры не должны опрашивать мониторинг"
+grep -q '/nodes/online?node=' "$ROOT/web/stats_app_stats.js" || fail "в Замерах нет перехода к графику ноды /nodes/online?node="
 ! grep -q "xk-mode node-tabs mon-tabs" "$JS" || fail "внутренние вкладки .mon-tabs должны быть перенесены в #subNav"
 grep -q "mon-quiet-alert" "$JS" || fail "нет тихой полосы состояния для нештатного воркера на подразделах"
 grep -q "mon-quiet-alert{" "$ROOT/web/stats_style.css" || fail "в stats_style.css нет стилей .mon-quiet-alert"
@@ -62,7 +62,7 @@ grep -q "mon-switch-body{" "$ROOT/web/stats_style.css" || fail "в stats_style.c
 ! grep -q 'var(--accent-ink' "$ROOT/web/stats_style.css" || fail "в stats_style.css осталась неопределённая переменная --accent-ink"
 ! grep -q 'showError(' "$JS" || fail "stats_app_monitoring.js не должен вызывать глобальный showError (стирает экран)"
 grep -q 'showNotice(' "$JS" || fail "stats_app_monitoring.js должен показывать нефатальные ошибки через showNotice"
-grep -q 'radar-overview-banner' "$JS" || fail "в stats_app_monitoring.js нет условного баннера радара в Обзоре"
+! grep -q 'function renderOverview' "$JS" || fail "дублирующий Обзор должен быть удалён из stats_app_monitoring.js"
 grep -q '/api/v1/monitoring/radar' "$JS" || fail "в stats_app_monitoring.js нет обращения к API радара"
 grep -q 'readings.radarDraftQueue' "$JS" || fail "в stats_app_monitoring.js нет передачи находок в черновик конструктора"
 grep -q 'readings.radarDraftQueue' "$ROOT/web/stats_app_constructor.js" || fail "в stats_app_constructor.js нет подхвата очереди радара"
@@ -74,7 +74,6 @@ grep -q 'sys-radar-ttl' "$ROOT/web/stats_app_settings.js" || fail "в stats_app_
 grep -q 'ab-panel{' "$ROOT/web/stats_style.css" || fail "в stats_style.css нет стилей .ab-panel"
 grep -q 'data-radar-domain' "$JS" || fail "в карточках радара нет якоря data-radar-domain для удержания прокрутки"
 grep -q 'openPickerDomain !== null' "$JS" || fail "фоновый опрос радара должен пропускать перерисовку при открытом выборе сервиса"
-grep -q 'mon-status-bar' "$JS" || fail "в Обзоре мониторинга должна быть компактная строка статуса .mon-status-bar"
 grep -q 'mon-sub-strip' "$JS" || fail "в Нодах должна быть встроенная полоса подписок .mon-sub-strip"
 grep -q 'mon-drawer-panel' "$JS" || fail "форма добавления адреса в Сервисах должна раскрываться в .mon-drawer-panel"
 grep -q 'mon-seg-tabs' "$JS" || fail "в Инструментах должен быть переключатель .mon-seg-tabs"
@@ -99,15 +98,18 @@ function eq(a, b, what) {
   if (A !== B) { console.error('FAIL: ' + what + '\n  ожидалось ' + B + '\n  получено  ' + A); failed = 1; }
 }
 
-eq(M.monitoringTabFromPath('/monitoring'), 'overview', 'route overview');
-eq(M.monitoringTabFromPath('/monitoring/'), 'overview', 'route overview trailing slash');
-eq(M.monitoringTabFromPath('/monitoring/services'), 'services', 'route services');
-eq(M.monitoringTabFromPath('/monitoring/nodes'), 'nodes', 'route nodes');
+eq(M.monitoringTabFromPath('/services'), 'services', 'route services');
+eq(M.monitoringTabFromPath('/services/'), 'services', 'route services trailing slash');
+eq(M.monitoringTabFromPath('/monitoring'), 'services', 'legacy route monitoring -> services');
+eq(M.monitoringTabFromPath('/monitoring/services'), 'services', 'legacy route monitoring/services');
+eq(M.monitoringTabFromPath('/nodes/online'), 'nodes', 'route nodes/online');
+eq(M.monitoringTabFromPath('/monitoring/nodes'), 'nodes', 'legacy route monitoring/nodes');
 eq(M.monitoringTabFromPath('/monitoring/subscriptions'), 'nodes', 'route subscriptions alias to nodes');
-eq(M.monitoringTabFromPath('/monitoring/radar'), 'radar', 'route radar');
-eq(M.monitoringTabFromPath('/monitoring/incidents'), 'incidents', 'route incidents');
-eq(M.monitoringTabFromPath('/monitoring/tools'), 'tools', 'route tools');
-eq(M.monitoringTabFromPath('/stats'), null, 'route non-monitoring');
+eq(M.monitoringTabFromPath('/services/radar'), 'radar', 'route radar');
+eq(M.monitoringTabFromPath('/services/incidents'), 'incidents', 'route incidents');
+eq(M.monitoringTabFromPath('/services/tools'), 'tools', 'route tools');
+eq(M.monitoringTabFromPath('/nodes'), null, 'route non-monitoring (/nodes)');
+eq(M.monitoringTabFromPath('/stats'), null, 'route non-monitoring (/stats)');
 
 const sub = { active_count: 1, alive_count: 0, nodes: [{ last_ok: null }] };
 eq(M.subscriptionStatus(sub).cls, 'mon-pill-muted', 'нет результатов проверки');
