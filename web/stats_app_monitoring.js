@@ -8,6 +8,35 @@ var POLL_MS = 15000;
 var pollTimer = null;
 var hcPollTimer = null;
 var visibilityListener = null;
+var activeMonitoringSwitch = null;
+
+export var MONITORING_TAB_PATHS = {
+  overview: '/monitoring',
+  nodes: '/monitoring/nodes',
+  services: '/monitoring/services',
+  subscriptions: '/monitoring/subscriptions',
+  incidents: '/monitoring/incidents',
+  tools: '/monitoring/tools'
+};
+
+export function monitoringTabFromPath(path) {
+  var p = String(path || '');
+  if (p.length > 1 && p.charAt(p.length - 1) === '/') { p = p.slice(0, -1); }
+  if (p === '/monitoring') { return 'overview'; }
+  if (p === '/monitoring/nodes') { return 'nodes'; }
+  if (p === '/monitoring/services') { return 'services'; }
+  if (p === '/monitoring/subscriptions') { return 'subscriptions'; }
+  if (p === '/monitoring/incidents') { return 'incidents'; }
+  if (p === '/monitoring/tools') { return 'tools'; }
+  return null;
+}
+
+export function switchMonitoringView(path) {
+  var tab = monitoringTabFromPath(path);
+  if (!tab || !activeMonitoringSwitch) { return false; }
+  activeMonitoringSwitch(tab);
+  return true;
+}
 
 var initialState = {
   tab: 'overview',
@@ -30,6 +59,7 @@ export function resetMonitoringFilters() {
 }
 
 export function stopMonitoringPolling() {
+  activeMonitoringSwitch = null;
   if (visibilityListener) {
     document.removeEventListener('visibilitychange', visibilityListener);
     visibilityListener = null;
@@ -280,19 +310,37 @@ export function filterIncidents(items, opts) {
 
 function parseUrlIntent() {
   try {
-    var params = new URLSearchParams(location.search || '');
+    var pathTab = typeof location !== 'undefined' ? monitoringTabFromPath(location.pathname) : null;
+    viewState.tab = pathTab || 'overview';
+    var params = new URLSearchParams((typeof location !== 'undefined' && location.search) || '');
     var tab = params.get('tab');
     var node = params.get('node');
-    if (tab && (tab === 'overview' || tab === 'nodes' || tab === 'services' || tab === 'subscriptions' || tab === 'incidents' || tab === 'tools')) {
+    var normalized = null;
+    if (tab && Object.prototype.hasOwnProperty.call(MONITORING_TAB_PATHS, tab)) {
       viewState.tab = tab;
+      params.delete('tab');
+      normalized = MONITORING_TAB_PATHS[tab];
     }
     if (node) {
       viewState.tab = 'nodes';
       viewState.query = node;
       viewState.urlDrivenQuery = true;
+      if (typeof location !== 'undefined' && location.pathname !== '/monitoring/nodes') {
+        normalized = '/monitoring/nodes';
+      }
     } else if (viewState.urlDrivenQuery) {
       viewState.query = '';
       viewState.urlDrivenQuery = false;
+    }
+    if (normalized && typeof history !== 'undefined' && typeof location !== 'undefined') {
+      var qs = params.toString();
+      var nextUrl = normalized + (qs ? ('?' + qs) : '');
+      if (location.pathname + location.search !== nextUrl) {
+        history.replaceState(null, '', nextUrl);
+        if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+          window.dispatchEvent(new CustomEvent('mst:nav-sync', { detail: normalized }));
+        }
+      }
     }
   } catch (e) { /* ignore */ }
 }
@@ -388,8 +436,37 @@ export function renderMonitoring() {
     });
   }
 
+  function goToTab(tab) {
+    var target = MONITORING_TAB_PATHS[tab] || '/monitoring';
+    viewState.tab = tab;
+    if (typeof location !== 'undefined' && typeof history !== 'undefined' && location.pathname !== target) {
+      history.pushState(null, '', target);
+      if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+        window.dispatchEvent(new CustomEvent('mst:nav-sync', { detail: target }));
+      }
+    }
+    syncView(true);
+  }
+
   function renderHeader(st) {
     var info = describeState(st);
+    if (viewState.tab !== 'overview') {
+      if (info.code === 'ok') { return null; }
+      var alertCls = 'mon-quiet-alert';
+      if (info.code === 'stopped') { alertCls += ' is-muted'; }
+      else if (info.code === 'error') { alertCls += ' is-err'; }
+      var bar = el('div', alertCls);
+      var qLeft = el('div', 'mon-quiet-left');
+      qLeft.appendChild(el('span', 'mon-pill ' + info.cls, info.label));
+      qLeft.appendChild(el('span', null, info.detail));
+      bar.appendChild(qLeft);
+      var ovLink = el('a', null, 'Управление в Обзоре →');
+      ovLink.href = '/monitoring';
+      ovLink.setAttribute('data-link', '');
+      bar.appendChild(ovLink);
+      return bar;
+    }
+
     var head = card();
     head.classList.add('mon-head-card');
     var top = el('div', 'mon-head-row');
@@ -443,41 +520,12 @@ export function renderMonitoring() {
       flushMin + ' мин · работает независимо от расписания Speedtest.'
     ));
     head.appendChild(schedBar);
-
-    var tabs = el('div', 'xk-mode node-tabs mon-tabs');
-    tabs.setAttribute('role', 'tablist');
-    [
-      ['overview', 'Обзор'],
-      ['nodes', 'Ноды (' + nodesData.length + ')'],
-      ['services', 'Сервисы (' + (overviewOnly ? cachedCounts.services : servicesData.length) + ')'],
-      ['subscriptions', 'Подписки (' + (overviewOnly ? cachedCounts.subscriptions : subscriptionsData.length) + ')'],
-      ['incidents', 'Инциденты (' + (overviewOnly ? cachedCounts.incidents : incidentsData.length) + ')'],
-      ['tools', 'Инструменты']
-    ].forEach(function (item) {
-      var b = el('button', viewState.tab === item[0] ? 'active' : '', item[1]);
-      b.type = 'button';
-      b.setAttribute('role', 'tab');
-      b.setAttribute('aria-selected', viewState.tab === item[0] ? 'true' : 'false');
-      b.addEventListener('click', function () {
-        if (viewState.tab === item[0]) { return; }
-        viewState.tab = item[0];
-        syncView(true);
-      });
-      tabs.appendChild(b);
-    });
-    head.appendChild(tabs);
     return head;
   }
 
   function updateHeader() {
     if (!loaded) { return; }
-    var oldTabs = headSlot.querySelector('.mon-tabs');
-    var prevScrollLeft = oldTabs ? oldTabs.scrollLeft : 0;
     replaceChildren(headSlot, renderHeader(statusData));
-    if (prevScrollLeft > 0) {
-      var newTabs = headSlot.querySelector('.mon-tabs');
-      if (newTabs) { newTabs.scrollLeft = prevScrollLeft; }
-    }
   }
 
   function runFindAlternatives(groupName) {
@@ -526,8 +574,7 @@ export function renderMonitoring() {
       var openBtn = el('button', 'small primary-soft', 'Разобрать находки');
       openBtn.type = 'button';
       openBtn.addEventListener('click', function () {
-        viewState.tab = 'tools';
-        syncView(true);
+        goToTab('tools');
       });
       banner.appendChild(openBtn);
       box.appendChild(banner);
@@ -605,9 +652,8 @@ export function renderMonitoring() {
         var btn = el('button', 'small', 'График');
         btn.type = 'button';
         btn.addEventListener('click', function () {
-          viewState.tab = 'nodes';
           viewState.selectedNodeId = n.series_id;
-          syncView(true);
+          goToTab('nodes');
         });
         row.appendChild(btn);
         ul.appendChild(row);
@@ -681,6 +727,14 @@ export function renderMonitoring() {
     wrap.appendChild(chartSlot);
 
     var c = card();
+    var nodesHead = el('div', 'mon-page-head');
+    var nodesTitle = el('div', 'mon-page-title');
+    nodesTitle.appendChild(el('h2', null, 'Ноды'));
+    var nodesCountEl = el('span', 'mon-page-count', '');
+    nodesTitle.appendChild(nodesCountEl);
+    nodesHead.appendChild(nodesTitle);
+    c.appendChild(nodesHead);
+
     var controls = el('div', 'mon-controls');
     var search = el('input', 'mon-search');
     search.type = 'search';
@@ -810,6 +864,9 @@ export function renderMonitoring() {
     }
 
     function updateNodesTable() {
+      var okCount = 0;
+      nodesData.forEach(function (n) { if (nodeStatusGroup(n) === 'ok') { okCount++; } });
+      nodesCountEl.textContent = nodesData.length + ' всего · ' + okCount + ' живых';
       var filtered = sortMonitoringNodes(
         filterMonitoringNodes(nodesData, viewState),
         viewState.sortKey,
@@ -1133,7 +1190,10 @@ export function renderMonitoring() {
     visibleGroups.sort(function (a, b) { return String(a.group).localeCompare(String(b.group)); });
 
     var topRow = el('div', 'mon-head-row');
-    topRow.appendChild(el('h3', null, 'Сервисы по адресам (' + visibleGroups.length + ')'));
+    var svcTitle = el('div', 'mon-page-title');
+    svcTitle.appendChild(el('h2', null, 'Сервисы по адресам'));
+    svcTitle.appendChild(el('span', 'mon-page-count', String(visibleGroups.length)));
+    topRow.appendChild(svcTitle);
     var suggBtn = el('button', 'theme-btn mon-sugg-btn');
     suggBtn.type = 'button';
     if (!suggestionsOpen && suggestionsCount > 0) {
@@ -1536,7 +1596,12 @@ export function renderMonitoring() {
 
   function renderSubscriptions() {
     var c = card();
-    c.appendChild(el('h3', null, 'Подписки и квоты (' + subscriptionsData.length + ')'));
+    var subHead = el('div', 'mon-page-head');
+    var subTitle = el('div', 'mon-page-title');
+    subTitle.appendChild(el('h2', null, 'Подписки и квоты'));
+    subTitle.appendChild(el('span', 'mon-page-count', String(subscriptionsData.length)));
+    subHead.appendChild(subTitle);
+    c.appendChild(subHead);
     if (!subscriptionsData.length) {
       c.appendChild(el('p', 'hint', 'Данных по HTTP-подпискам пока нет - они появятся после ближайшего цикла опроса воркера.'));
       return c;
@@ -1556,8 +1621,7 @@ export function renderMonitoring() {
       openNodesBtn.type = 'button';
       openNodesBtn.addEventListener('click', function () {
         viewState.provider = sub.name;
-        viewState.tab = 'nodes';
-        syncView(true);
+        goToTab('nodes');
       });
       head.appendChild(openNodesBtn);
       box.appendChild(head);
@@ -1622,6 +1686,14 @@ export function renderMonitoring() {
   function mountIncidentsTab() {
     var wrap = el('div', 'mon-inc-wrap');
     var c = card();
+    var incHead = el('div', 'mon-page-head');
+    var incTitle = el('div', 'mon-page-title');
+    incTitle.appendChild(el('h2', null, 'Инциденты'));
+    var incCountEl = el('span', 'mon-page-count', '');
+    incTitle.appendChild(incCountEl);
+    incHead.appendChild(incTitle);
+    c.appendChild(incHead);
+
     var controls = el('div', 'mon-controls');
     var search = el('input', 'mon-search');
     search.type = 'search';
@@ -1673,6 +1745,10 @@ export function renderMonitoring() {
     }
 
     function updateIncList() {
+      var activeCnt = incidentsData.filter(function (it) {
+        return it.resolved_at_s === null || it.resolved_at_s === undefined;
+      }).length;
+      incCountEl.textContent = incidentsData.length + ' всего' + (activeCnt ? (' · ' + activeCnt + ' активных') : '');
       var filtered = filterIncidents(incidentsData, viewState);
       if (!filtered.length) {
         replaceChildren(listSlot, el('p', 'hint', incidentsData.length ? 'По выбранным фильтрам инцидентов нет.' : 'Подтверждённых инцидентов пока нет.'));
@@ -3247,6 +3323,12 @@ export function renderMonitoring() {
     var remaining = lastRead + POLL_MS - Date.now();
     if (!document.hidden && remaining <= 0) { updateHeader(); loadAll(); }
     else { schedulePoll(remaining); }
+  };
+  activeMonitoringSwitch = function (tab) {
+    if (!alive()) { return; }
+    parseUrlIntent();
+    if (tab) { viewState.tab = tab; }
+    syncView(true);
   };
   document.addEventListener('visibilitychange', visibilityListener);
   syncView(true);

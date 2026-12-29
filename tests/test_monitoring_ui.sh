@@ -8,9 +8,10 @@ JS=$ROOT/web/stats_app_monitoring.js
 [ -f "$JS" ] || fail "нет web/stats_app_monitoring.js"
 
 grep -q 'href="/monitoring" data-link data-section="monitoring">Мониторинг</a>' "$ROOT/web/stats_index.html" || fail "нет раздела Мониторинг в меню"
-grep -q "'/diag': '/monitoring'" "$ROOT/web/stats_app.js" || fail "старый адрес /diag должен перенаправляться на /monitoring"
-grep -q "'/monitoring/diag': '/monitoring'" "$ROOT/web/stats_app.js" || fail "старый адрес /monitoring/diag должен перенаправляться на /monitoring"
-grep -q "path === '/monitoring'" "$ROOT/web/stats_app.js" || fail "нет ветки /monitoring в render()"
+grep -q "'/diag': '/monitoring/tools'" "$ROOT/web/stats_app.js" || fail "старый адрес /diag должен перенаправляться на /monitoring/tools"
+grep -q "'/monitoring/diag': '/monitoring/tools'" "$ROOT/web/stats_app.js" || fail "старый адрес /monitoring/diag должен перенаправляться на /monitoring/tools"
+grep -q "path === '/monitoring' || path.indexOf('/monitoring/') === 0" "$ROOT/web/stats_app.js" || fail "нет ветки /monitoring* в render()"
+grep -q "switchMonitoringView(path)" "$ROOT/web/stats_app.js" || fail "render() не вызывает switchMonitoringView()"
 grep -q "stopMonitoringPolling()" "$ROOT/web/stats_app.js" || fail "render() не останавливает опрос мониторинга"
 grep -q '/api/v1/monitoring/host-check/start' "$JS" || fail "нет запуска проверки хоста /api/v1/monitoring/host-check/start"
 grep -q '/api/v1/monitoring/host-check/meta' "$JS" || fail "нет загрузки областей /api/v1/monitoring/host-check/meta"
@@ -42,8 +43,10 @@ grep -q "mon-settings-strip" "$JS" || fail "в Обзоре мониторинг
 grep -q '/settings/monitoring' "$JS" || fail "в Обзоре нет ссылки на /settings/monitoring"
 grep -q '/settings/notifications' "$JS" || fail "в Обзоре нет ссылки на /settings/notifications"
 grep -q '/api/v1/monitoring/status' "$ROOT/web/stats_app_stats.js" || fail "в Статистике нет полосы состояния мониторинга"
-grep -q '/monitoring?node=' "$ROOT/web/stats_app_stats.js" || fail "в Статистике нет перехода к ноде в мониторинге"
-grep -q "xk-mode node-tabs" "$JS" || fail "вкладки Мониторинга должны использовать стиль .xk-mode.node-tabs"
+grep -q '/monitoring/nodes?node=' "$ROOT/web/stats_app_stats.js" || fail "в Статистике нет перехода к ноде в мониторинге"
+! grep -q "xk-mode node-tabs mon-tabs" "$JS" || fail "внутренние вкладки .mon-tabs должны быть перенесены в #subNav"
+grep -q "mon-quiet-alert" "$JS" || fail "нет тихой полосы состояния для нештатного воркера на подразделах"
+grep -q "mon-quiet-alert{" "$ROOT/web/stats_style.css" || fail "в stats_style.css нет стилей .mon-quiet-alert"
 grep -q "mon-svc-icon" "$JS" || fail "в списке сервисов должны отображаться иконки .mon-svc-icon"
 grep -q "DIRECT (не проверяется)" "$JS" || fail "для DIRECT-групп должен быть явный статус"
 ! grep -q "el('button', 'primary'" "$JS" || fail "вместо primary использовать submit"
@@ -83,6 +86,15 @@ function eq(a, b, what) {
   const A = JSON.stringify(a), B = JSON.stringify(b);
   if (A !== B) { console.error('FAIL: ' + what + '\n  ожидалось ' + B + '\n  получено  ' + A); failed = 1; }
 }
+
+eq(M.monitoringTabFromPath('/monitoring'), 'overview', 'route overview');
+eq(M.monitoringTabFromPath('/monitoring/'), 'overview', 'route overview trailing slash');
+eq(M.monitoringTabFromPath('/monitoring/nodes'), 'nodes', 'route nodes');
+eq(M.monitoringTabFromPath('/monitoring/services'), 'services', 'route services');
+eq(M.monitoringTabFromPath('/monitoring/subscriptions'), 'subscriptions', 'route subscriptions');
+eq(M.monitoringTabFromPath('/monitoring/incidents'), 'incidents', 'route incidents');
+eq(M.monitoringTabFromPath('/monitoring/tools'), 'tools', 'route tools');
+eq(M.monitoringTabFromPath('/stats'), null, 'route non-monitoring');
 
 const sub = { active_count: 1, alive_count: 0, nodes: [{ last_ok: null }] };
 eq(M.subscriptionStatus(sub).cls, 'mon-pill-muted', 'нет результатов проверки');

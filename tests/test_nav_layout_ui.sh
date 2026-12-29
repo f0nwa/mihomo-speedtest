@@ -56,10 +56,10 @@ const fn = new Function(code + '\nreturn { NAV_LAYOUT, PATH_ALIASES, canonicalPa
 const { NAV_LAYOUT, PATH_ALIASES, canonicalPath, findNavPage } = fn();
 
 assert.strictEqual(NAV_LAYOUT.length, 6, 'должно быть 6 разделов');
-assert.strictEqual(PATH_ALIASES['/diag'], '/monitoring');
-assert.strictEqual(PATH_ALIASES['/monitoring/diag'], '/monitoring');
-assert.strictEqual(canonicalPath('/diag'), '/monitoring');
-assert.strictEqual(canonicalPath('/monitoring/diag/'), '/monitoring');
+assert.strictEqual(PATH_ALIASES['/diag'], '/monitoring/tools');
+assert.strictEqual(PATH_ALIASES['/monitoring/diag'], '/monitoring/tools');
+assert.strictEqual(canonicalPath('/diag'), '/monitoring/tools');
+assert.strictEqual(canonicalPath('/monitoring/diag/'), '/monitoring/tools');
 assert.strictEqual(canonicalPath('/'), '/');
 
 assert.strictEqual(findNavPage('/').section.id, 'stats');
@@ -68,8 +68,14 @@ assert.strictEqual(findNavPage('/stats/nodes').section.id, 'stats');
 assert.strictEqual(findNavPage('/stats/availability').section.id, 'stats');
 assert.strictEqual(NAV_LAYOUT.find((s) => s.id === 'stats').pages.length, 3, 'в Статистике должно быть 3 страницы');
 assert.strictEqual(findNavPage('/diag').section.id, 'monitoring');
-assert.strictEqual(findNavPage('/diag').page.path, '/monitoring');
-assert.strictEqual(NAV_LAYOUT.find((s) => s.id === 'monitoring').pages.length, 1, 'в Мониторинге подвкладка Диагностика убрана');
+assert.strictEqual(findNavPage('/diag').page.path, '/monitoring/tools');
+assert.strictEqual(findNavPage('/monitoring').section.id, 'monitoring');
+assert.strictEqual(findNavPage('/monitoring/nodes').section.id, 'monitoring');
+assert.strictEqual(findNavPage('/monitoring/services').section.id, 'monitoring');
+assert.strictEqual(findNavPage('/monitoring/subscriptions').section.id, 'monitoring');
+assert.strictEqual(findNavPage('/monitoring/incidents').section.id, 'monitoring');
+assert.strictEqual(findNavPage('/monitoring/tools').section.id, 'monitoring');
+assert.strictEqual(NAV_LAYOUT.find((s) => s.id === 'monitoring').pages.length, 6, 'в Мониторинге должно быть 6 подразделов');
 assert.strictEqual(findNavPage('/files').section.id, 'config');
 assert.strictEqual(findNavPage('/log').section.id, 'log');
 assert.strictEqual(findNavPage('/log/monitoring').section.id, 'log');
