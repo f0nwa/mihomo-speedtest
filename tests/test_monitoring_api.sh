@@ -315,6 +315,66 @@ class MonitoringApiHttpTests(unittest.TestCase):
         self.assertEqual(st, 400)
         self.assertEqual(self.mihomo_hits, 0)
 
+    def test_radar_auto_bypass_api_and_csrf(self):
+        # POST /radar/auto-bypass без CSRF -> 403
+        st, _ = self._req("POST", "/api/v1/monitoring/radar/auto-bypass", csrf=False, body={"action": "clear"})
+        self.assertEqual(st, 403)
+
+        # GET /radar возвращает блок auto_bypass без обращений к Mihomo
+        st, r0 = self._req("GET", "/api/v1/monitoring/radar")
+        self.assertEqual(st, 200)
+        ab0 = r0["auto_bypass"]
+        self.assertFalse(ab0["enabled"])
+        self.assertEqual(ab0["ttl_h"], 24)
+        self.assertEqual(ab0["active_count"], 0)
+        self.assertEqual(ab0["max_entries"], 50)
+        self.assertEqual(self.mihomo_hits, 0)
+
+        # Сохранение auto_bypass_enabled + auto_bypass_ttl_h=72 и валидация плохих значений
+        st, _ = self._req("POST", "/api/v1/monitoring/radar/config", csrf=True, body={"auto_bypass_ttl_h": 12})
+        self.assertEqual(st, 400)
+        st, _ = self._req("POST", "/api/v1/monitoring/radar/config", csrf=True, body={"auto_bypass_enabled": "yes"})
+        self.assertEqual(st, 400)
+        st, cfg = self._req("POST", "/api/v1/monitoring/radar/config", csrf=True, body={
+            "enabled": True, "auto_bypass_enabled": True, "auto_bypass_ttl_h": 72
+        })
+        self.assertEqual(st, 200)
+        self.assertTrue(cfg["radar"]["auto_bypass"]["enabled"])
+        self.assertEqual(cfg["radar"]["auto_bypass"]["ttl_h"], 72)
+
+        # Кладём 2 активных правила в radar_auto_bypass.json и проверяем GET /radar и /summary
+        now_s = int(time.time())
+        ab_state_path = os.path.join(self.mon_data, "radar_auto_bypass.json")
+        with open(ab_state_path, "w", encoding="utf-8") as fh:
+            json.dump({
+                "version": 1,
+                "entries": [
+                    {"base_domain": "cursor.com", "sample_host": "api2.cursor.com", "added_ts": now_s - 60, "expires_ts": now_s + 3600, "delay_ms": 68, "group": "Заблок. сервисы"},
+                    {"base_domain": "vpnstatus.site", "sample_host": "vpnstatus.site", "added_ts": now_s - 120, "expires_ts": now_s + 7200, "delay_ms": 74, "group": "Заблок. сервисы"},
+                ],
+            }, fh)
+
+        st, r1 = self._req("GET", "/api/v1/monitoring/radar")
+        self.assertEqual(st, 200)
+        self.assertEqual(r1["auto_bypass"]["active_count"], 2)
+        self.assertGreater(r1["auto_bypass"]["entries"][0]["remaining_s"], 0)
+        st, summ = self._req("GET", "/api/v1/monitoring/summary")
+        self.assertEqual(st, 200)
+        self.assertEqual(summ["radar_auto_bypass_count"], 2)
+        self.assertEqual(self.mihomo_hits, 0)
+
+        # Удаление одного домена через POST /radar/auto-bypass (action=remove)
+        st, rm = self._req("POST", "/api/v1/monitoring/radar/auto-bypass", csrf=True, body={"action": "remove", "domain": "cursor.com"})
+        self.assertEqual(st, 200)
+        self.assertEqual(rm["radar"]["auto_bypass"]["active_count"], 1)
+
+        # Очистка всех правил (action=clear) и валидация плохого action
+        st, cl = self._req("POST", "/api/v1/monitoring/radar/auto-bypass", csrf=True, body={"action": "clear"})
+        self.assertEqual(st, 200)
+        self.assertEqual(cl["radar"]["auto_bypass"]["active_count"], 0)
+        st, _ = self._req("POST", "/api/v1/monitoring/radar/auto-bypass", csrf=True, body={"action": "unknown"})
+        self.assertEqual(st, 400)
+
 
 suite = unittest.defaultTestLoader.loadTestsFromTestCase(MonitoringApiHttpTests)
 result = unittest.TextTestRunner(verbosity=2).run(suite)
