@@ -8,6 +8,35 @@ var POLL_MS = 15000;
 var pollTimer = null;
 var hcPollTimer = null;
 var visibilityListener = null;
+var activeMonitoringSwitch = null;
+
+export var MONITORING_TAB_PATHS = {
+  overview: '/monitoring',
+  nodes: '/monitoring/nodes',
+  services: '/monitoring/services',
+  subscriptions: '/monitoring/subscriptions',
+  incidents: '/monitoring/incidents',
+  tools: '/monitoring/tools'
+};
+
+export function monitoringTabFromPath(path) {
+  var p = String(path || '');
+  if (p.length > 1 && p.charAt(p.length - 1) === '/') { p = p.slice(0, -1); }
+  if (p === '/monitoring') { return 'overview'; }
+  if (p === '/monitoring/nodes') { return 'nodes'; }
+  if (p === '/monitoring/services') { return 'services'; }
+  if (p === '/monitoring/subscriptions') { return 'subscriptions'; }
+  if (p === '/monitoring/incidents') { return 'incidents'; }
+  if (p === '/monitoring/tools') { return 'tools'; }
+  return null;
+}
+
+export function switchMonitoringView(path) {
+  var tab = monitoringTabFromPath(path);
+  if (!tab || !activeMonitoringSwitch) { return false; }
+  activeMonitoringSwitch(tab);
+  return true;
+}
 
 var initialState = {
   tab: 'overview',
@@ -30,6 +59,7 @@ export function resetMonitoringFilters() {
 }
 
 export function stopMonitoringPolling() {
+  activeMonitoringSwitch = null;
   if (visibilityListener) {
     document.removeEventListener('visibilitychange', visibilityListener);
     visibilityListener = null;
@@ -280,19 +310,37 @@ export function filterIncidents(items, opts) {
 
 function parseUrlIntent() {
   try {
-    var params = new URLSearchParams(location.search || '');
+    var pathTab = typeof location !== 'undefined' ? monitoringTabFromPath(location.pathname) : null;
+    viewState.tab = pathTab || 'overview';
+    var params = new URLSearchParams((typeof location !== 'undefined' && location.search) || '');
     var tab = params.get('tab');
     var node = params.get('node');
-    if (tab && (tab === 'overview' || tab === 'nodes' || tab === 'services' || tab === 'subscriptions' || tab === 'incidents' || tab === 'tools')) {
+    var normalized = null;
+    if (tab && Object.prototype.hasOwnProperty.call(MONITORING_TAB_PATHS, tab)) {
       viewState.tab = tab;
+      params.delete('tab');
+      normalized = MONITORING_TAB_PATHS[tab];
     }
     if (node) {
       viewState.tab = 'nodes';
       viewState.query = node;
       viewState.urlDrivenQuery = true;
+      if (typeof location !== 'undefined' && location.pathname !== '/monitoring/nodes') {
+        normalized = '/monitoring/nodes';
+      }
     } else if (viewState.urlDrivenQuery) {
       viewState.query = '';
       viewState.urlDrivenQuery = false;
+    }
+    if (normalized && typeof history !== 'undefined' && typeof location !== 'undefined') {
+      var qs = params.toString();
+      var nextUrl = normalized + (qs ? ('?' + qs) : '');
+      if (location.pathname + location.search !== nextUrl) {
+        history.replaceState(null, '', nextUrl);
+        if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+          window.dispatchEvent(new CustomEvent('mst:nav-sync', { detail: normalized }));
+        }
+      }
     }
   } catch (e) { /* ignore */ }
 }
@@ -388,8 +436,37 @@ export function renderMonitoring() {
     });
   }
 
+  function goToTab(tab) {
+    var target = MONITORING_TAB_PATHS[tab] || '/monitoring';
+    viewState.tab = tab;
+    if (typeof location !== 'undefined' && typeof history !== 'undefined' && location.pathname !== target) {
+      history.pushState(null, '', target);
+      if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+        window.dispatchEvent(new CustomEvent('mst:nav-sync', { detail: target }));
+      }
+    }
+    syncView(true);
+  }
+
   function renderHeader(st) {
     var info = describeState(st);
+    if (viewState.tab !== 'overview') {
+      if (info.code === 'ok') { return null; }
+      var alertCls = 'mon-quiet-alert';
+      if (info.code === 'stopped') { alertCls += ' is-muted'; }
+      else if (info.code === 'error') { alertCls += ' is-err'; }
+      var bar = el('div', alertCls);
+      var qLeft = el('div', 'mon-quiet-left');
+      qLeft.appendChild(el('span', 'mon-pill ' + info.cls, info.label));
+      qLeft.appendChild(el('span', null, info.detail));
+      bar.appendChild(qLeft);
+      var ovLink = el('a', null, 'Управление в Обзоре →');
+      ovLink.href = '/monitoring';
+      ovLink.setAttribute('data-link', '');
+      bar.appendChild(ovLink);
+      return bar;
+    }
+
     var head = card();
     head.classList.add('mon-head-card');
     var top = el('div', 'mon-head-row');
@@ -443,41 +520,12 @@ export function renderMonitoring() {
       flushMin + ' мин · работает независимо от расписания Speedtest.'
     ));
     head.appendChild(schedBar);
-
-    var tabs = el('div', 'xk-mode node-tabs mon-tabs');
-    tabs.setAttribute('role', 'tablist');
-    [
-      ['overview', 'Обзор'],
-      ['nodes', 'Ноды (' + nodesData.length + ')'],
-      ['services', 'Сервисы (' + (overviewOnly ? cachedCounts.services : servicesData.length) + ')'],
-      ['subscriptions', 'Подписки (' + (overviewOnly ? cachedCounts.subscriptions : subscriptionsData.length) + ')'],
-      ['incidents', 'Инциденты (' + (overviewOnly ? cachedCounts.incidents : incidentsData.length) + ')'],
-      ['tools', 'Инструменты']
-    ].forEach(function (item) {
-      var b = el('button', viewState.tab === item[0] ? 'active' : '', item[1]);
-      b.type = 'button';
-      b.setAttribute('role', 'tab');
-      b.setAttribute('aria-selected', viewState.tab === item[0] ? 'true' : 'false');
-      b.addEventListener('click', function () {
-        if (viewState.tab === item[0]) { return; }
-        viewState.tab = item[0];
-        syncView(true);
-      });
-      tabs.appendChild(b);
-    });
-    head.appendChild(tabs);
     return head;
   }
 
   function updateHeader() {
     if (!loaded) { return; }
-    var oldTabs = headSlot.querySelector('.mon-tabs');
-    var prevScrollLeft = oldTabs ? oldTabs.scrollLeft : 0;
     replaceChildren(headSlot, renderHeader(statusData));
-    if (prevScrollLeft > 0) {
-      var newTabs = headSlot.querySelector('.mon-tabs');
-      if (newTabs) { newTabs.scrollLeft = prevScrollLeft; }
-    }
   }
 
   function runFindAlternatives(groupName) {
@@ -526,8 +574,7 @@ export function renderMonitoring() {
       var openBtn = el('button', 'small primary-soft', 'Разобрать находки');
       openBtn.type = 'button';
       openBtn.addEventListener('click', function () {
-        viewState.tab = 'tools';
-        syncView(true);
+        goToTab('tools');
       });
       banner.appendChild(openBtn);
       box.appendChild(banner);
@@ -605,9 +652,8 @@ export function renderMonitoring() {
         var btn = el('button', 'small', 'График');
         btn.type = 'button';
         btn.addEventListener('click', function () {
-          viewState.tab = 'nodes';
           viewState.selectedNodeId = n.series_id;
-          syncView(true);
+          goToTab('nodes');
         });
         row.appendChild(btn);
         ul.appendChild(row);
@@ -681,6 +727,14 @@ export function renderMonitoring() {
     wrap.appendChild(chartSlot);
 
     var c = card();
+    var nodesHead = el('div', 'mon-page-head');
+    var nodesTitle = el('div', 'mon-page-title');
+    nodesTitle.appendChild(el('h2', null, 'Ноды'));
+    var nodesCountEl = el('span', 'mon-page-count', '');
+    nodesTitle.appendChild(nodesCountEl);
+    nodesHead.appendChild(nodesTitle);
+    c.appendChild(nodesHead);
+
     var controls = el('div', 'mon-controls');
     var search = el('input', 'mon-search');
     search.type = 'search';
@@ -810,6 +864,9 @@ export function renderMonitoring() {
     }
 
     function updateNodesTable() {
+      var okCount = 0;
+      nodesData.forEach(function (n) { if (nodeStatusGroup(n) === 'ok') { okCount++; } });
+      nodesCountEl.textContent = nodesData.length + ' всего · ' + okCount + ' живых';
       var filtered = sortMonitoringNodes(
         filterMonitoringNodes(nodesData, viewState),
         viewState.sortKey,
@@ -1133,7 +1190,10 @@ export function renderMonitoring() {
     visibleGroups.sort(function (a, b) { return String(a.group).localeCompare(String(b.group)); });
 
     var topRow = el('div', 'mon-head-row');
-    topRow.appendChild(el('h3', null, 'Сервисы по адресам (' + visibleGroups.length + ')'));
+    var svcTitle = el('div', 'mon-page-title');
+    svcTitle.appendChild(el('h2', null, 'Сервисы по адресам'));
+    svcTitle.appendChild(el('span', 'mon-page-count', String(visibleGroups.length)));
+    topRow.appendChild(svcTitle);
     var suggBtn = el('button', 'theme-btn mon-sugg-btn');
     suggBtn.type = 'button';
     if (!suggestionsOpen && suggestionsCount > 0) {
@@ -1536,7 +1596,12 @@ export function renderMonitoring() {
 
   function renderSubscriptions() {
     var c = card();
-    c.appendChild(el('h3', null, 'Подписки и квоты (' + subscriptionsData.length + ')'));
+    var subHead = el('div', 'mon-page-head');
+    var subTitle = el('div', 'mon-page-title');
+    subTitle.appendChild(el('h2', null, 'Подписки и квоты'));
+    subTitle.appendChild(el('span', 'mon-page-count', String(subscriptionsData.length)));
+    subHead.appendChild(subTitle);
+    c.appendChild(subHead);
     if (!subscriptionsData.length) {
       c.appendChild(el('p', 'hint', 'Данных по HTTP-подпискам пока нет - они появятся после ближайшего цикла опроса воркера.'));
       return c;
@@ -1556,8 +1621,7 @@ export function renderMonitoring() {
       openNodesBtn.type = 'button';
       openNodesBtn.addEventListener('click', function () {
         viewState.provider = sub.name;
-        viewState.tab = 'nodes';
-        syncView(true);
+        goToTab('nodes');
       });
       head.appendChild(openNodesBtn);
       box.appendChild(head);
@@ -1622,6 +1686,14 @@ export function renderMonitoring() {
   function mountIncidentsTab() {
     var wrap = el('div', 'mon-inc-wrap');
     var c = card();
+    var incHead = el('div', 'mon-page-head');
+    var incTitle = el('div', 'mon-page-title');
+    incTitle.appendChild(el('h2', null, 'Инциденты'));
+    var incCountEl = el('span', 'mon-page-count', '');
+    incTitle.appendChild(incCountEl);
+    incHead.appendChild(incTitle);
+    c.appendChild(incHead);
+
     var controls = el('div', 'mon-controls');
     var search = el('input', 'mon-search');
     search.type = 'search';
@@ -1673,6 +1745,10 @@ export function renderMonitoring() {
     }
 
     function updateIncList() {
+      var activeCnt = incidentsData.filter(function (it) {
+        return it.resolved_at_s === null || it.resolved_at_s === undefined;
+      }).length;
+      incCountEl.textContent = incidentsData.length + ' всего' + (activeCnt ? (' · ' + activeCnt + ' активных') : '');
       var filtered = filterIncidents(incidentsData, viewState);
       if (!filtered.length) {
         replaceChildren(listSlot, el('p', 'hint', incidentsData.length ? 'По выбранным фильтрам инцидентов нет.' : 'Подтверждённых инцидентов пока нет.'));
@@ -2314,6 +2390,134 @@ export function renderMonitoring() {
         rCard.appendChild(dBar);
       }
 
+      // Блок Этапа Б: временный автообход на лету (mst_auto_bypass)
+      if (st.enabled) {
+        var ab = st.auto_bypass || { enabled: false, ttl_h: 24, provider_ready: false, active_count: 0, max_entries: 50, entries: [] };
+        var abEntries = Array.isArray(ab.entries) ? ab.entries : [];
+
+        function fmtRem(sec) {
+          var s = Math.max(0, Math.floor(Number(sec || 0)));
+          if (s < 60) { return 'осталось < 1 мин'; }
+          var m = Math.floor(s / 60);
+          if (m < 60) { return 'осталось ' + m + ' мин'; }
+          return 'осталось ' + Math.floor(m / 60) + ' ч ' + (m % 60) + ' мин';
+        }
+
+        if (!ab.provider_ready) {
+          var abWarn = el('div', 'ab-panel is-warn');
+          var wHead = el('div', 'ab-head');
+          var wLeft = el('div');
+          var wTitle = el('div', 'ab-title');
+          wTitle.appendChild(el('strong', null, 'Временный автообход ожидает обновления конфига'));
+          wTitle.appendChild(el('span', 'mon-pill mon-pill-warn', 'Нет правила mst_auto_bypass'));
+          wLeft.appendChild(wTitle);
+          wLeft.appendChild(el('p', 'hint', 'В текущем config.yaml ещё нет провайдера правил mst_auto_bypass (схема 17). Примените новую схему в «Система -> Обновления» или пересоберите конфиг в Конструкторе, чтобы включить горячий автообход.'));
+          wHead.appendChild(wLeft);
+          var wActs = el('div', 'ab-actions');
+          var updLink = el('a', 'small primary-soft', 'Открыть Обновления');
+          updLink.href = '/updates';
+          updLink.setAttribute('data-link', '');
+          wActs.appendChild(updLink);
+          wHead.appendChild(wActs);
+          abWarn.appendChild(wHead);
+          rCard.appendChild(abWarn);
+        } else if (!ab.enabled) {
+          var abOff = el('div', 'ab-panel is-off');
+          var oHead = el('div', 'ab-head');
+          var oLeft = el('div');
+          var oTitle = el('div', 'ab-title');
+          oTitle.appendChild(el('strong', null, 'Временный автообход на лету выключен'));
+          oTitle.appendChild(el('span', 'mon-pill mon-pill-muted', 'Только рекомендации (Этап А)'));
+          oLeft.appendChild(oTitle);
+          oLeft.appendChild(el('p', 'hint', 'Радар показывает находки ниже, но сам не добавляет домены в mst_auto_bypass. Включите автообход, чтобы новые заблокированные сайты открывались сами на ' + (ab.ttl_h || 24) + ' ч.'));
+          oHead.appendChild(oLeft);
+          var oActs = el('div', 'ab-actions');
+          var enAbBtn = el('button', 'small primary-soft', 'Включить на ' + (ab.ttl_h || 24) + ' ч');
+          enAbBtn.type = 'button';
+          enAbBtn.disabled = busyRadar;
+          enAbBtn.addEventListener('click', function () {
+            postConfig({ auto_bypass_enabled: true });
+          });
+          oActs.appendChild(enAbBtn);
+          oHead.appendChild(oActs);
+          abOff.appendChild(oHead);
+          rCard.appendChild(abOff);
+        } else {
+          var abOn = el('div', 'ab-panel');
+          var aHead = el('div', 'ab-head');
+          var aLeft = el('div');
+          var aTitle = el('div', 'ab-title');
+          aTitle.appendChild(el('strong', null, 'Временный автообход на лету (mst_auto_bypass)'));
+          aTitle.appendChild(el('span', 'mon-pill mon-pill-ok', 'Активен · TTL ' + (ab.ttl_h || 24) + ' ч · ' + abEntries.length + ' / ' + (ab.max_entries || 50)));
+          aLeft.appendChild(aTitle);
+          aLeft.appendChild(el('p', 'hint', 'Новые домены из MATCH -> DIRECT с вердиктом «общий обход» сразу добавляются в mst-auto-bypass.txt и обновляются в Mihomo без рестарта.'));
+          aHead.appendChild(aLeft);
+          if (abEntries.length) {
+            var aActs = el('div', 'ab-actions');
+            var clrAbBtn = el('button', 'small danger', 'Очистить автообход');
+            clrAbBtn.type = 'button';
+            clrAbBtn.disabled = busyRadar;
+            clrAbBtn.addEventListener('click', function () {
+              postAutoBypass({ action: 'clear' });
+            });
+            aActs.appendChild(clrAbBtn);
+            aHead.appendChild(aActs);
+          }
+          abOn.appendChild(aHead);
+
+          if (!abEntries.length) {
+            abOn.appendChild(el('p', 'hint', 'Активных временных правил сейчас нет. Новые подтверждённые сайты появятся здесь автоматически.'));
+          } else {
+            var abList = el('div', 'ab-list');
+            abEntries.forEach(function (entry) {
+              var edom = entry.base_domain || '';
+              var esample = entry.sample_host || edom;
+              var egroup = entry.group || 'Заблок. сервисы';
+              var row = el('div', 'ab-row');
+              var rLeft = el('div', 'ab-row-left');
+              var dLine = el('div', 'ab-dom-line');
+              dLine.appendChild(el('span', 'ab-dom', '+.' + edom));
+              dLine.appendChild(el('span', 'mon-pill mon-pill-ok', egroup + (entry.delay_ms ? (' · ' + entry.delay_ms + ' мс') : '')));
+              dLine.appendChild(el('span', 'mon-pill mon-pill-muted', fmtRem(entry.remaining_s)));
+              rLeft.appendChild(dLine);
+              var mLine = el('div', 'ab-meta');
+              mLine.appendChild(document.createTextNode('Обновлено в Mihomo без рестарта · проверен хост '));
+              mLine.appendChild(el('code', null, esample));
+              rLeft.appendChild(mLine);
+              row.appendChild(rLeft);
+
+              var rActs = el('div', 'ab-row-acts');
+              var pinBtn = el('button', 'small primary-soft', 'Закрепить в Конструкторе');
+              pinBtn.type = 'button';
+              pinBtn.addEventListener('click', function () {
+                upsertDraftEntry({
+                  kind: 'user_rule',
+                  base_domain: edom,
+                  sample_host: esample,
+                  group: egroup,
+                  label: 'DOMAIN-SUFFIX,' + edom + ',' + egroup
+                });
+                localNotice = 'Домен ' + edom + ' передан в черновик Конструктора для постоянного закрепления.';
+                renderCard();
+              });
+              rActs.appendChild(pinBtn);
+
+              var rmBtn = el('button', 'small ghost', 'Убрать');
+              rmBtn.type = 'button';
+              rmBtn.disabled = busyRadar;
+              rmBtn.addEventListener('click', function () {
+                postAutoBypass({ action: 'remove', domain: edom });
+              });
+              rActs.appendChild(rmBtn);
+              row.appendChild(rActs);
+              abList.appendChild(row);
+            });
+            abOn.appendChild(abList);
+          }
+          rCard.appendChild(abOn);
+        }
+      }
+
       if (!st.enabled) {
         var offBox = el('div', 'radar-empty');
         offBox.appendChild(el('strong', null, 'Фоновый радар новых адресов выключен'));
@@ -2595,12 +2799,38 @@ export function renderMonitoring() {
       }).then(function (resp) {
         busyRadar = false;
         if (!alive()) { return; }
-        localNotice = payload.enabled ? 'Радар включён и начнёт отслеживать новые сбои в памяти.' : 'Радар выключен.';
+        if (Object.prototype.hasOwnProperty.call(payload, 'auto_bypass_enabled') && !Object.prototype.hasOwnProperty.call(payload, 'enabled')) {
+          localNotice = payload.auto_bypass_enabled ? 'Временный автообход включён.' : 'Временный автообход выключен и очищен.';
+        } else {
+          localNotice = payload.enabled ? 'Радар включён и начнёт отслеживать новые сбои в памяти.' : 'Радар выключен.';
+        }
         if (resp && resp.radar) { applyRadarPayload(resp.radar); }
         else { loadRadar(); }
       })['catch'](function (err) {
         busyRadar = false;
         if (alive()) { showNotice('Не удалось обновить настройки радара: ' + (err && err.message ? err.message : err)); renderCard(); }
+      });
+    }
+
+    function postAutoBypass(payload) {
+      if (busyRadar) { return; }
+      busyRadar = true;
+      renderCard();
+      fetchJson('/api/v1/monitoring/radar/auto-bypass', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      }).then(function (resp) {
+        busyRadar = false;
+        if (!alive()) { return; }
+        if (payload.action === 'clear') { localNotice = 'Все временные правила автообхода очищены в Mihomo.'; }
+        else if (payload.action === 'remove') { localNotice = 'Домен ' + payload.domain + ' убран из автообхода и обновлён в Mihomo.'; }
+        else { localNotice = 'Автообход обновлён.'; }
+        if (resp && resp.radar) { applyRadarPayload(resp.radar); }
+        else { loadRadar(); }
+      })['catch'](function (err) {
+        busyRadar = false;
+        if (alive()) { showNotice('Ошибка автообхода: ' + (err && err.message ? err.message : err)); renderCard(); }
       });
     }
 
@@ -3093,6 +3323,12 @@ export function renderMonitoring() {
     var remaining = lastRead + POLL_MS - Date.now();
     if (!document.hidden && remaining <= 0) { updateHeader(); loadAll(); }
     else { schedulePoll(remaining); }
+  };
+  activeMonitoringSwitch = function (tab) {
+    if (!alive()) { return; }
+    parseUrlIntent();
+    if (tab) { viewState.tab = tab; }
+    syncView(true);
   };
   document.addEventListener('visibilitychange', visibilityListener);
   syncView(true);

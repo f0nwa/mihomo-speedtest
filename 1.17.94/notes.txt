@@ -1,1 +1,0 @@
-Этап Б (Порция 3): HTTP API временного автообхода (/api/v1/monitoring/radar/auto-bypass, настройки TTL и radar_auto_bypass_count в summary)
