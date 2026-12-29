@@ -1756,7 +1756,14 @@ export function renderMonitoring() {
         });
       });
       addDrawer.appendChild(addBar);
-      addDrawer.appendChild(el('p', 'hint', 'Проверяются проксируемые группы (группы на DIRECT пропускаются). Изменения подхватываются воркером в течение минуты.'));
+      addDrawer.appendChild(el(
+        'p',
+        'hint',
+        ((settingsData && settingsData.check_direct)
+          ? 'Проверяются проксируемые и DIRECT-группы (REJECT пропускается). '
+          : 'Проверяются проксируемые группы (проверка DIRECT включается в «Система -> Мониторинг»). ')
+        + 'Изменения подхватываются воркером в течение минуты.'
+      ));
       c.appendChild(addDrawer);
     }
 
@@ -1859,9 +1866,10 @@ export function renderMonitoring() {
       var rChain = (cfg && cfg.route_chain && cfg.route_chain.length)
         ? cfg.route_chain
         : ((grp.route_chain && grp.route_chain.length) ? grp.route_chain : []);
+      var isDirect = rKind === 'direct' || rLeaf === 'DIRECT';
+      var isReject = rKind === 'reject' || rLeaf === 'REJECT' || rLeaf === 'REJECT-DROP';
+      details.setAttribute('data-svc-rkind', isDirect ? 'direct' : (isReject ? 'reject' : (rKind || 'proxy')));
       if (rLeaf || rKind === 'direct' || rKind === 'reject') {
-        var isDirect = rKind === 'direct' || rLeaf === 'DIRECT';
-        var isReject = rKind === 'reject' || rLeaf === 'REJECT' || rLeaf === 'REJECT-DROP';
         var chipCls = 'mon-route-chip' + (isDirect ? ' direct' : (isReject ? ' reject' : ''));
         var chip = el('span', chipCls);
         var fullChain = rChain.length ? rChain.join(' -> ') : (rLeaf || (isDirect ? 'DIRECT' : 'REJECT'));
@@ -2073,10 +2081,11 @@ export function renderMonitoring() {
       for (var i = 0; i < rows.length; i++) {
         var row = rows[i];
         var st = row.getAttribute('data-svc-st') || '';
+        var rk = row.getAttribute('data-svc-rkind') || '';
         var hay = row.getAttribute('data-svc-hay') || '';
         var okF = f === 'all'
           || (f === 'fail' && (st === 'fail' || st === 'partial' || st === 'partial_unknown'))
-          || (f === 'direct' && (st === 'direct' || st === 'reject'));
+          || (f === 'direct' && (rk === 'direct' || rk === 'reject' || st === 'direct' || st === 'reject'));
         var okQ = !q || hay.indexOf(q) >= 0;
         var vis = okF && okQ;
         row.hidden = !vis;

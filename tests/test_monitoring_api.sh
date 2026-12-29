@@ -407,6 +407,24 @@ class MonitoringApiHttpTests(unittest.TestCase):
         self.assertEqual(st, 409)
         self.assertEqual(body.get("reason"), "group_not_found")
 
+    def test_check_direct_setting_endpoint(self):
+        st, cfg = self._req("GET", "/api/v1/monitoring/settings")
+        self.assertEqual(st, 200)
+        self.assertFalse(cfg.get("check_direct"))
+
+        st, upd = self._req("POST", "/api/v1/monitoring/settings", csrf=True, body={"check_direct": True})
+        self.assertEqual(st, 200)
+        self.assertTrue(upd.get("ok"))
+        self.assertTrue(upd.get("check_direct"))
+
+        st, cfg2 = self._req("GET", "/api/v1/monitoring/settings")
+        self.assertEqual(st, 200)
+        self.assertTrue(cfg2.get("check_direct"))
+
+        st, upd2 = self._req("POST", "/api/v1/monitoring/settings", csrf=True, body={"check_direct": False})
+        self.assertEqual(st, 200)
+        self.assertFalse(upd2.get("check_direct"))
+
 
 suite = unittest.defaultTestLoader.loadTestsFromTestCase(MonitoringApiHttpTests)
 result = unittest.TextTestRunner(verbosity=2).run(suite)

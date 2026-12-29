@@ -239,6 +239,44 @@ class ServiceHistoryTests(unittest.TestCase):
             loaded = load_service_routes(tmp)
             self.assertEqual(loaded["DeepSeek"]["chain"], ["⚡ Быстрый пул", "[sub1] DE-01"])
 
+    def test_probe_direct_delay_http_codes(self):
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        import threading
+        from monitoring.services import probe_direct_delay
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_HEAD(self):
+                code = 200 if self.path == "/ok" else (405 if self.path == "/mna" else 403)
+                self.send_response(code)
+                self.end_headers()
+            def log_message(self, *args):
+                pass
+
+        srv = HTTPServer(("127.0.0.1", 0), Handler)
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            base = f"http://127.0.0.1:{srv.server_address[1]}"
+            ok1, ms1 = probe_direct_delay(f"{base}/ok", timeout_ms=2000)
+            self.assertTrue(ok1)
+            self.assertIsInstance(ms1, int)
+            self.assertGreaterEqual(ms1, 1)
+
+            ok2, ms2 = probe_direct_delay(f"{base}/mna", timeout_ms=2000)
+            self.assertTrue(ok2)
+            self.assertIsInstance(ms2, int)
+
+            ok3, ms3 = probe_direct_delay(f"{base}/deny", timeout_ms=2000)
+            self.assertFalse(ok3)
+            self.assertIsNone(ms3)
+
+            ok4, ms4 = probe_direct_delay("not-a-url", timeout_ms=2000)
+            self.assertIsNone(ok4)
+            self.assertIsNone(ms4)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
 
 suite = unittest.defaultTestLoader.loadTestsFromTestCase(ServiceHistoryTests)
 result = unittest.TextTestRunner(verbosity=2).run(suite)

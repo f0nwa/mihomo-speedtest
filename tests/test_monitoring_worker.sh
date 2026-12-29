@@ -553,6 +553,81 @@ w.main()
                 src = fh.read()
             self.assertIn("MALLOC_ARENA_MAX", src, rel)
 
+    def test_check_direct_services_toggle_and_hot_reload(self):
+        d = os.path.join(TEST_ROOT, "direct_svc")
+        os.makedirs(d, exist_ok=True)
+        env_path = os.path.join(d, "monitoring.env")
+        with open(env_path, "w", encoding="utf-8") as fh:
+            fh.write("MONITORING_PROFILE=balanced\nMONITORING_CHECK_DIRECT=0\n")
+        tsv_path = os.path.join(d, "services.tsv")
+        with open(tsv_path, "w", encoding="utf-8") as fh:
+            fh.write(
+                "svc\tdiscord\tDiscord\tsocial\n"
+                "check\tdiscord\thttps://discord.com\n"
+            )
+
+        direct_calls = []
+        proxy_calls = []
+
+        def fake_direct(url, timeout_ms):
+            direct_calls.append(url)
+            return True, 42
+
+        def fake_proxy(grp, url, timeout_ms):
+            proxy_calls.append((grp, url))
+            return True, 55
+
+        t_now = [1766793600.0]
+        t_mono = [1000.0]
+        cfg = self._cfg(
+            "direct_svc_run",
+            services_tsv_path=tsv_path,
+            service_check_interval_s=300.0,
+            check_direct=False,
+            env_path=env_path,
+        )
+        worker = MonitoringWorker(
+            self.client,
+            cfg,
+            now_fn=lambda: t_now[0],
+            mono_fn=lambda: t_mono[0],
+            service_probe_fn=fake_proxy,
+            direct_probe_fn=fake_direct,
+            radar_enable_log_stream=False,
+        )
+        # По умолчанию DIRECT пропускается
+        worker.run_once()
+        self.assertEqual(direct_calls, [])
+        self.assertEqual(proxy_calls, [])
+
+        # Включаем MONITORING_CHECK_DIRECT=1 на лету
+        with open(env_path, "w", encoding="utf-8") as fh:
+            fh.write("MONITORING_PROFILE=balanced\nMONITORING_CHECK_DIRECT=1\n")
+        os.utime(env_path, (t_now[0] + 5, t_now[0] + 5))
+        t_now[0] += 10
+        t_mono[0] += 10
+        worker.run_once()
+        self.assertEqual(direct_calls, ["https://discord.com"])
+        self.assertEqual(proxy_calls, [])
+        with open(os.path.join(cfg.data_dir, "services_state.json"), "r", encoding="utf-8") as fh:
+            snap = json.load(fh)
+        by_group = {g["group"]: g for g in snap}
+        self.assertIn("Discord", by_group)
+        self.assertEqual(by_group["Discord"]["status"], "ok")
+        self.assertEqual(by_group["Discord"]["targets"][0]["delay_ms"], 42)
+        self.assertIn("DIRECT", by_group["Discord"]["targets"][0]["routes"])
+
+        # Выключаем обратно -> DIRECT-группа удаляется из services_state.json
+        with open(env_path, "w", encoding="utf-8") as fh:
+            fh.write("MONITORING_PROFILE=balanced\nMONITORING_CHECK_DIRECT=0\n")
+        os.utime(env_path, (t_now[0] + 15, t_now[0] + 15))
+        t_now[0] += 20
+        t_mono[0] += 20
+        worker.run_once()
+        with open(os.path.join(cfg.data_dir, "services_state.json"), "r", encoding="utf-8") as fh:
+            snap_off = json.load(fh)
+        self.assertEqual(snap_off, [])
+
 
 suite = unittest.defaultTestLoader.loadTestsFromTestCase(MonitoringWorkerTests)
 result = unittest.TextTestRunner(verbosity=2).run(suite)
