@@ -65,6 +65,14 @@ DEFAULT_STALL_AGE_S = 5.0
 RADAR_PREFS_FILENAME = "radar_prefs.json"
 RADAR_FINDINGS_FILENAME = "radar_findings.json"
 RADAR_RECHECK_FILENAME = "radar_recheck.json"
+RADAR_AUTO_BYPASS_FILENAME = "radar_auto_bypass.json"
+
+AUTO_BYPASS_PROVIDER = "mst_auto_bypass"
+AUTO_BYPASS_RULES_REL = os.path.join("rule-providers", "mst-auto-bypass.txt")
+VALID_AUTO_BYPASS_TTL_H = (6, 24, 72)
+DEFAULT_AUTO_BYPASS_TTL_H = 24
+MAX_AUTO_BYPASS_ENTRIES = 50
+AUTO_BYPASS_SYNC_INTERVAL_S = 60.0
 
 MAX_IGNORED_DOMAINS = 200
 MAX_FINDINGS = 50
@@ -1139,6 +1147,8 @@ def default_radar_prefs() -> Dict[str, Any]:
         "min_failures": DEFAULT_MIN_FAILURES,
         "window_s": int(DEFAULT_WINDOW_S),
         "ignored": [],
+        "auto_bypass_enabled": False,
+        "auto_bypass_ttl_h": DEFAULT_AUTO_BYPASS_TTL_H,
     }
 
 
@@ -1157,6 +1167,13 @@ def normalize_radar_prefs(raw: Any) -> Dict[str, Any]:
     except (TypeError, ValueError):
         ws = int(DEFAULT_WINDOW_S)
     base["window_s"] = max(30, min(1800, ws))
+
+    base["auto_bypass_enabled"] = bool(raw.get("auto_bypass_enabled", False))
+    try:
+        ttl_h = int(raw.get("auto_bypass_ttl_h", DEFAULT_AUTO_BYPASS_TTL_H))
+    except (TypeError, ValueError):
+        ttl_h = DEFAULT_AUTO_BYPASS_TTL_H
+    base["auto_bypass_ttl_h"] = ttl_h if ttl_h in VALID_AUTO_BYPASS_TTL_H else DEFAULT_AUTO_BYPASS_TTL_H
 
     raw_ign = raw.get("ignored")
     clean_ign: List[str] = []
@@ -1521,6 +1538,324 @@ def verify_radar_trigger(
     )
 
 
+def check_rule_provider_exists(
+    ctrl_cfg: ControllerConfig,
+    provider_name: str = AUTO_BYPASS_PROVIDER,
+    *,
+    timeout_s: float = 3.0,
+) -> bool:
+    """Проверяет через локальный `GET /providers/rules`, объявлен ли провайдер в Mihomo."""
+    conn = _open_local_controller_conn(ctrl_cfg, timeout_s=max(0.5, float(timeout_s)))
+    if conn is None:
+        return False
+    try:
+        headers = {"Accept": "application/json", "Connection": "close"}
+        if ctrl_cfg.secret:
+            headers["Authorization"] = f"Bearer {ctrl_cfg.secret}"
+        conn.request("GET", "/providers/rules", headers=headers)
+        resp = conn.getresponse()
+        if resp.status != 200:
+            return False
+        raw = resp.read(512 * 1024 + 1)
+        if len(raw) > 512 * 1024:
+            return False
+        parsed = json.loads(raw.decode("utf-8"))
+        provs = parsed.get("providers") if isinstance(parsed, dict) else None
+        return isinstance(provs, dict) and provider_name in provs
+    except (OSError, http.client.HTTPException, ValueError):
+        return False
+    finally:
+        try:
+            conn.close()
+        except OSError:
+            pass
+
+
+def reload_rule_provider(
+    ctrl_cfg: ControllerConfig,
+    provider_name: str = AUTO_BYPASS_PROVIDER,
+    *,
+    timeout_s: float = 4.0,
+) -> bool:
+    """Вызывает локальный `PUT /providers/rules/{name}` для мгновенного обновления без рестарта."""
+    if not provider_name or "/" in provider_name or "\\" in provider_name:
+        return False
+    conn = _open_local_controller_conn(ctrl_cfg, timeout_s=max(0.5, float(timeout_s)))
+    if conn is None:
+        return False
+    try:
+        headers = {"Accept": "application/json", "Connection": "close", "Content-Length": "0"}
+        if ctrl_cfg.secret:
+            headers["Authorization"] = f"Bearer {ctrl_cfg.secret}"
+        conn.request("PUT", f"/providers/rules/{provider_name}", body=b"", headers=headers)
+        resp = conn.getresponse()
+        resp.read(4096)
+        return resp.status in (200, 204)
+    except (OSError, http.client.HTTPException):
+        return False
+    finally:
+        try:
+            conn.close()
+        except OSError:
+            pass
+
+
+def load_auto_bypass_state(data_dir: Optional[str]) -> Dict[str, Any]:
+    empty: Dict[str, Any] = {"version": 1, "entries": []}
+    if not data_dir:
+        return empty
+    path = os.path.join(data_dir, RADAR_AUTO_BYPASS_FILENAME)
+    if not os.path.isfile(path):
+        return empty
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            raw = json.load(fh)
+    except (OSError, ValueError):
+        return empty
+    if not isinstance(raw, dict) or not isinstance(raw.get("entries"), list):
+        return empty
+    entries: List[Dict[str, Any]] = []
+    seen: Set[str] = set()
+    for item in raw["entries"]:
+        if not isinstance(item, dict):
+            continue
+        dom = extract_base_domain(str(item.get("base_domain") or ""))
+        if not dom or dom in seen:
+            continue
+        seen.add(dom)
+        entries.append({
+            "base_domain": dom,
+            "sample_host": str(item.get("sample_host") or dom),
+            "added_ts": int(item.get("added_ts") or 0),
+            "expires_ts": int(item.get("expires_ts") or 0),
+            "delay_ms": item.get("delay_ms") if isinstance(item.get("delay_ms"), int) else None,
+            "group": str(item.get("group") or "Заблок. сервисы"),
+        })
+        if len(entries) >= MAX_AUTO_BYPASS_ENTRIES:
+            break
+    return {"version": 1, "entries": entries}
+
+
+def save_auto_bypass_state(data_dir: str, entries: Sequence[Dict[str, Any]]) -> None:
+    path = os.path.join(data_dir, RADAR_AUTO_BYPASS_FILENAME)
+    _atomic_write_json_file(path, {"version": 1, "entries": list(entries)}, fsync=True)
+
+
+def write_auto_bypass_rules_file(rules_path: str, domains: Sequence[str]) -> None:
+    """Атомарно записывает файл `mst-auto-bypass.txt` для Mihomo (behavior: domain, format: text)."""
+    parent = os.path.dirname(os.path.abspath(rules_path))
+    os.makedirs(parent, exist_ok=True)
+    clean: List[str] = []
+    seen: Set[str] = set()
+    for d in domains:
+        norm = extract_base_domain(d)
+        if norm and norm not in seen:
+            seen.add(norm)
+            clean.append(norm)
+    clean.sort()
+    lines = ["# managed by mihomo-speedtest radar"] + [f"+.{d}" for d in clean]
+    content = ("\n".join(lines) + "\n").encode("utf-8")
+
+    fd, tmp_path = tempfile.mkstemp(prefix=".mst-ab-", suffix=".tmp", dir=parent)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(content)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp_path, 0o644)
+        os.replace(tmp_path, rules_path)
+    finally:
+        if os.path.exists(tmp_path):
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+
+
+class AutoBypassManager:
+    """Управляет временными правилами `mst_auto_bypass` (TTL, лимит 50, reload в Mihomo)."""
+
+    def __init__(
+        self,
+        ctrl_cfg: ControllerConfig,
+        *,
+        data_dir: str,
+        rules_path: str,
+        configured: Optional[ConfiguredDomainIndex] = None,
+        now_fn: Callable[[], float] = time.time,
+        check_provider_fn: Optional[Callable[[], bool]] = None,
+        reload_provider_fn: Optional[Callable[[], bool]] = None,
+        log_fn: Optional[Callable[[str, str], None]] = None,
+    ) -> None:
+        self.ctrl_cfg = ctrl_cfg
+        self.data_dir = data_dir
+        self.rules_path = rules_path
+        self.configured = configured
+        self._now = now_fn
+        self._check_provider = check_provider_fn or (lambda: check_rule_provider_exists(self.ctrl_cfg))
+        self._reload_provider = reload_provider_fn or (lambda: reload_rule_provider(self.ctrl_cfg))
+        self._log = log_fn or (lambda _lvl, _msg: None)
+        self._lock = threading.Lock()
+        self._provider_ready: bool = False
+        self._entries: Dict[str, Dict[str, Any]] = {}
+        self._reload_state_from_disk()
+
+    def _reload_state_from_disk(self) -> None:
+        st = load_auto_bypass_state(self.data_dir)
+        self._entries = {e["base_domain"]: e for e in st.get("entries", [])}
+
+    def _commit_unlocked(self, *, trigger_reload: bool = True) -> bool:
+        ordered = sorted(
+            self._entries.values(),
+            key=lambda e: int(e.get("added_ts") or 0),
+            reverse=True,
+        )[:MAX_AUTO_BYPASS_ENTRIES]
+        save_auto_bypass_state(self.data_dir, ordered)
+        write_auto_bypass_rules_file(self.rules_path, [e["base_domain"] for e in ordered])
+        if trigger_reload and self._provider_ready:
+            return bool(self._reload_provider())
+        return True
+
+    def refresh_provider_status(self) -> bool:
+        ready = bool(self._check_provider())
+        with self._lock:
+            self._provider_ready = ready
+        return ready
+
+    def sync(
+        self,
+        *,
+        enabled: bool,
+        ignored: Sequence[str] = (),
+        refresh_provider: bool = True,
+    ) -> bool:
+        """Очищает истёкшие/игнорируемые/закреплённые домены и синхронизирует файл с Mihomo."""
+        if refresh_provider:
+            self.refresh_provider_status()
+        now_s = int(self._now())
+        ign_set = {normalize_domain(x) for x in ignored if normalize_domain(x)}
+        changed = False
+        with self._lock:
+            self._reload_state_from_disk()
+            if not enabled:
+                if self._entries:
+                    self._entries.clear()
+                    changed = True
+            else:
+                for dom in list(self._entries.keys()):
+                    entry = self._entries[dom]
+                    exp = int(entry.get("expires_ts") or 0)
+                    if exp > 0 and exp <= now_s:
+                        del self._entries[dom]
+                        changed = True
+                        continue
+                    if _matches_domain_set(dom, ign_set):
+                        del self._entries[dom]
+                        changed = True
+                        continue
+                    if self.configured is not None and self.configured.is_covered(dom):
+                        del self._entries[dom]
+                        changed = True
+                        continue
+            if changed:
+                try:
+                    self._commit_unlocked(trigger_reload=True)
+                except OSError as exc:
+                    self._log("warn", f"Ошибка синхронизации mst-auto-bypass.txt: {exc}")
+        return changed
+
+    def add_domain(
+        self,
+        base_domain: str,
+        sample_host: str = "",
+        *,
+        ttl_h: int = DEFAULT_AUTO_BYPASS_TTL_H,
+        delay_ms: Optional[int] = None,
+        group: str = "Заблок. сервисы",
+        ignored: Sequence[str] = (),
+    ) -> Tuple[bool, str]:
+        """Добавляет домен во временный автообход и сразу обновляет провайдер в Mihomo."""
+        norm = extract_base_domain(base_domain)
+        if not norm:
+            return False, "invalid_domain"
+        ign_set = {normalize_domain(x) for x in ignored if normalize_domain(x)}
+        reason = is_excluded_domain(norm, ignored=ign_set, configured=self.configured)
+        if reason is not None:
+            return False, f"excluded:{reason}"
+
+        if not self.refresh_provider_status():
+            return False, "provider_missing"
+
+        eff_ttl = int(ttl_h) if int(ttl_h) in VALID_AUTO_BYPASS_TTL_H else DEFAULT_AUTO_BYPASS_TTL_H
+        now_s = int(self._now())
+        with self._lock:
+            self._reload_state_from_disk()
+            if norm not in self._entries and len(self._entries) >= MAX_AUTO_BYPASS_ENTRIES:
+                return False, "limit_reached"
+            self._entries[norm] = {
+                "base_domain": norm,
+                "sample_host": normalize_domain(sample_host) or norm,
+                "added_ts": now_s,
+                "expires_ts": now_s + eff_ttl * 3600,
+                "delay_ms": delay_ms if isinstance(delay_ms, int) else None,
+                "group": group or "Заблок. сервисы",
+            }
+            try:
+                reloaded = self._commit_unlocked(trigger_reload=True)
+            except OSError as exc:
+                self._log("error", f"Ошибка записи mst-auto-bypass.txt: {exc}")
+                return False, "write_error"
+        if not reloaded:
+            return False, "reload_failed"
+        return True, "added"
+
+    def remove_domain(self, base_domain: str) -> bool:
+        norm = extract_base_domain(base_domain)
+        if not norm:
+            return False
+        self.refresh_provider_status()
+        with self._lock:
+            self._reload_state_from_disk()
+            if norm not in self._entries:
+                return False
+            del self._entries[norm]
+            try:
+                self._commit_unlocked(trigger_reload=True)
+            except OSError as exc:
+                self._log("warn", f"Ошибка удаления {norm} из автообхода: {exc}")
+                return False
+        return True
+
+    def clear(self) -> int:
+        self.refresh_provider_status()
+        with self._lock:
+            self._reload_state_from_disk()
+            count = len(self._entries)
+            self._entries.clear()
+            try:
+                self._commit_unlocked(trigger_reload=True)
+            except OSError as exc:
+                self._log("warn", f"Ошибка очистки mst-auto-bypass.txt: {exc}")
+        return count
+
+    def snapshot(self, *, enabled: bool, ttl_h: int) -> Dict[str, Any]:
+        with self._lock:
+            self._reload_state_from_disk()
+            ordered = sorted(
+                self._entries.values(),
+                key=lambda e: int(e.get("added_ts") or 0),
+                reverse=True,
+            )
+            return {
+                "enabled": bool(enabled),
+                "ttl_h": int(ttl_h),
+                "provider_ready": bool(self._provider_ready),
+                "active_count": len(ordered),
+                "max_entries": MAX_AUTO_BYPASS_ENTRIES,
+                "entries": ordered,
+            }
+
+
 class RadarRuntime:
     """Рантайм радара внутри MonitoringWorker (поток /logs, опрос /connections, верификация)."""
 
@@ -1533,12 +1868,15 @@ class RadarRuntime:
         coordinator: JobCoordinator,
         config_yaml: Optional[str] = None,
         config_state_dir: Optional[str] = None,
+        mihomo_dir: Optional[str] = None,
         now_fn: Callable[[], float] = time.time,
         mono_fn: Callable[[], float] = time.monotonic,
         log_fn: Optional[Callable[[str, str], None]] = None,
         conns_fn: Optional[Callable[[], Optional[Dict[str, Any]]]] = None,
         direct_fn: Callable[[str], Dict[str, Any]] = probe_direct_radar,
         probe_fn: Optional[Callable[[str, Optional[str], str, Optional[str]], Tuple[Optional[bool], Optional[int]]]] = None,
+        check_provider_fn: Optional[Callable[[], bool]] = None,
+        reload_provider_fn: Optional[Callable[[], bool]] = None,
         enable_log_stream: bool = True,
         connections_poll_s: float = DEFAULT_CONNECTIONS_POLL_S,
         verify_interval_s: float = DEFAULT_VERIFY_INTERVAL_S,
@@ -1574,8 +1912,22 @@ class RadarRuntime:
         self._findings: Dict[str, Dict[str, Any]] = {}
         self._last_conns_mono: float = -1e9
         self._last_verify_mono: float = -1e9
+        self._last_ab_sync_mono: float = -1e9
         self._global_outage: bool = False
         self._suspended: bool = False
+
+        eff_mihomo_dir = mihomo_dir or (os.path.dirname(config_yaml) if config_yaml else "/opt/etc/mihomo")
+        ab_rules_path = os.path.join(eff_mihomo_dir, AUTO_BYPASS_RULES_REL)
+        self.auto_bypass = AutoBypassManager(
+            self.ctrl_cfg,
+            data_dir=data_dir,
+            rules_path=ab_rules_path,
+            configured=self._configured,
+            now_fn=now_fn,
+            check_provider_fn=check_provider_fn,
+            reload_provider_fn=reload_provider_fn,
+            log_fn=self._log,
+        )
 
         self._stream_stop = threading.Event()
         self._stream_thread: Optional[threading.Thread] = None
@@ -1769,6 +2121,10 @@ class RadarRuntime:
                 reverse=True,
             )[:MAX_FINDINGS]
             new_cnt = sum(1 for x in ordered if x.get("verdict") in ("group_ok", "node_ok"))
+            ab_snap = self.auto_bypass.snapshot(
+                enabled=bool(self._prefs.get("auto_bypass_enabled", False)),
+                ttl_h=int(self._prefs.get("auto_bypass_ttl_h", DEFAULT_AUTO_BYPASS_TTL_H)),
+            )
             snap = {
                 "version": 1,
                 "updated_ts": int(self._now()),
@@ -1776,6 +2132,7 @@ class RadarRuntime:
                 "stream_active": bool(self._stream_active),
                 "queue_size": len(self._verify_queue),
                 "new_count": new_cnt,
+                "auto_bypass": ab_snap,
                 "findings": ordered,
             }
         try:
@@ -1795,6 +2152,17 @@ class RadarRuntime:
         prefs_changed = self._reload_prefs()
         self._global_outage = bool(global_outage)
         enabled = bool(self._prefs.get("enabled", False))
+        ab_enabled = enabled and bool(self._prefs.get("auto_bypass_enabled", False))
+        mono_s = self._mono()
+        wall_s = self._now()
+
+        if prefs_changed or (mono_s - self._last_ab_sync_mono) >= AUTO_BYPASS_SYNC_INTERVAL_S:
+            self._last_ab_sync_mono = mono_s
+            self.auto_bypass.sync(
+                enabled=ab_enabled,
+                ignored=self._prefs.get("ignored") or (),
+                refresh_provider=True,
+            )
 
         if not enabled or self._suspended:
             self._stop_log_stream()
@@ -1803,9 +2171,6 @@ class RadarRuntime:
             return None
 
         self._start_log_stream()
-
-        mono_s = self._mono()
-        wall_s = self._now()
 
         # Опрос /connections не чаще раз в connections_poll_s
         if not global_outage and (mono_s - self._last_conns_mono) >= self._connections_poll_s:
@@ -1876,6 +2241,31 @@ class RadarRuntime:
                     # Доступен напрямую или отменён - ставим паузу, если не отменено
                     if not _is_cancelled():
                         self.detector.mark_cooldown(trigger.base_domain, now_mono=self._mono())
+
+            # Этап Б: для нового домена из MATCH -> DIRECT с вердиктом group_ok
+            # при включённом автообходе сразу добавляем в mst_auto_bypass и обновляем Mihomo.
+            if (
+                finding is not None
+                and ab_enabled
+                and finding.verdict == "group_ok"
+                and not finding.source_group
+            ):
+                ttl_h = int(self._prefs.get("auto_bypass_ttl_h", DEFAULT_AUTO_BYPASS_TTL_H))
+                added, ab_reason = self.auto_bypass.add_domain(
+                    finding.base_domain,
+                    finding.sample_host,
+                    ttl_h=ttl_h,
+                    delay_ms=finding.delay_ms,
+                    group=finding.recommended_group or "Заблок. сервисы",
+                    ignored=self._prefs.get("ignored") or (),
+                )
+                if added:
+                    self._log(
+                        "info",
+                        f"Радар автообход: +.{finding.base_domain} добавлен в {AUTO_BYPASS_PROVIDER} на {ttl_h} ч",
+                    )
+                elif ab_reason != "provider_missing":
+                    self._log("warn", f"Радар автообход: {finding.base_domain} пропущен ({ab_reason})")
             self._save_snapshot()
         finally:
             self.coordinator.release(acq.lease.job_id)
@@ -1885,10 +2275,17 @@ class RadarRuntime:
     def status_summary(self) -> Dict[str, Any]:
         with self._lock:
             new_cnt = sum(1 for x in self._findings.values() if x.get("verdict") in ("group_ok", "node_ok"))
+            ab_snap = self.auto_bypass.snapshot(
+                enabled=bool(self._prefs.get("auto_bypass_enabled", False)),
+                ttl_h=int(self._prefs.get("auto_bypass_ttl_h", DEFAULT_AUTO_BYPASS_TTL_H)),
+            )
             return {
                 "enabled": bool(self._prefs.get("enabled", False)),
                 "stream_active": bool(self._stream_active),
                 "queue_size": len(self._verify_queue),
                 "findings_count": len(self._findings),
                 "new_count": new_cnt,
+                "auto_bypass_enabled": ab_snap["enabled"],
+                "auto_bypass_provider_ready": ab_snap["provider_ready"],
+                "auto_bypass_active_count": ab_snap["active_count"],
             }

@@ -1,1 +1,0 @@
-Этап Б (Порция 1): шаблон config.yaml дополнен rule-provider mst_auto_bypass и правилом перед MATCH,DIRECT (схема 17), добавлено автосоздание пустого файла до mihomo -t
