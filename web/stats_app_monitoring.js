@@ -2923,14 +2923,13 @@ export function renderMonitoring() {
 
       var hActions = el('div', 'radar-head-actions');
       if (st.enabled && findings.length) {
-        var clearBtn = el('button', 'small ghost', 'Очистить разобранные');
-        clearBtn.type = 'button';
-        clearBtn.disabled = busyRadar;
-        clearBtn.addEventListener('click', function () {
-          var draftedDomains = draftQ.map(function (x) { return x.base_domain; });
-          postDismiss({ action: 'clear', domains: draftedDomains });
+        var clearAllBtn = el('button', 'small ghost', 'Очистить всё');
+        clearAllBtn.type = 'button';
+        clearAllBtn.disabled = busyRadar;
+        clearAllBtn.addEventListener('click', function () {
+          postDismiss({ action: 'clear_all' });
         });
-        hActions.appendChild(clearBtn);
+        hActions.appendChild(clearAllBtn);
       }
       var cfgLink = el('a', 'small', 'Настройки');
       cfgLink.href = '/settings/monitoring';
@@ -3299,6 +3298,15 @@ export function renderMonitoring() {
           });
           actSec.appendChild(toHc);
 
+          var dismBtn = el('button', 'small ghost', 'Убрать');
+          dismBtn.type = 'button';
+          dismBtn.disabled = busyRadar;
+          dismBtn.title = 'Убрать запись из списка без добавления в игнор';
+          dismBtn.addEventListener('click', function () {
+            postDismiss({ action: 'dismiss', domain: base });
+          });
+          actSec.appendChild(dismBtn);
+
           var ignBtn = el('button', 'small ghost', 'Игнорировать');
           ignBtn.type = 'button';
           ignBtn.disabled = busyRadar;
@@ -3367,6 +3375,7 @@ export function renderMonitoring() {
       readings.radarSnap = data;
       radarEnabled = !!data.enabled;
       radarNewCount = Number(data.new_count || 0);
+      syncRadarNavBadge();
       radarNewDomains = (data.findings || [])
         .filter(function (f) { return f && (f.verdict === 'group_ok' || f.verdict === 'node_ok'); })
         .map(function (f) { return f.base_domain; })

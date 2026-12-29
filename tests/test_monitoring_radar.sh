@@ -773,6 +773,18 @@ with tempfile.TemporaryDirectory() as tmp:
         st_ab2 = w2.run_once()
         assert st_ab2["radar"]["auto_bypass_active_count"] == 1
         assert "+.discord.com" not in open(rules_file, encoding="utf-8").read()
+
+        # 3) Внешнее удаление находки (через API dismiss/clear_all) синхронизируется в память воркера
+        # и не воскрешается при следующем _save_snapshot()
+        from monitoring.api import dismiss_radar_finding
+        sc_d, pl_d = dismiss_radar_finding({"action": "dismiss", "domain": "discord.com"}, data_dir=data_d, runtime_dir=run_d)
+        assert sc_d == 200 and pl_d["ok"]
+        w2.radar._save_snapshot()
+        assert "discord.com" not in [f["base_domain"] for f in load_radar_findings(run_d)["findings"]]
+        sc_ca, pl_ca = dismiss_radar_finding({"action": "clear_all"}, data_dir=data_d, runtime_dir=run_d)
+        assert sc_ca == 200 and pl_ca["radar"]["findings"] == []
+        w2.radar._save_snapshot()
+        assert load_radar_findings(run_d)["findings"] == []
         w2.radar.stop()
     finally:
         os.environ.pop("MIHOMO_DIR", None)

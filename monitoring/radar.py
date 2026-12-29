@@ -1935,11 +1935,32 @@ class RadarRuntime:
         self._stream_active: bool = False
 
         # Загружаем сохранённые в /tmp находки (если воркер перезапускался по памяти)
+        self._findings_sig: Optional[Tuple[int, int]] = _stat_sig(
+            os.path.join(self.tmp_dir, RADAR_FINDINGS_FILENAME)
+        )
         prev = load_radar_findings(self.tmp_dir)
         for item in prev.get("findings", []):
             if isinstance(item, dict) and isinstance(item.get("base_domain"), str) and item["base_domain"]:
                 self._findings[item["base_domain"]] = item
         self._reload_prefs(force=True)
+
+    def _sync_external_dismissals(self) -> None:
+        """Если API удалил находки из radar_findings.json, убираем их и из памяти воркера."""
+        path = os.path.join(self.tmp_dir, RADAR_FINDINGS_FILENAME)
+        sig = _stat_sig(path)
+        if sig is None or sig == self._findings_sig:
+            return
+        disk = load_radar_findings(self.tmp_dir)
+        disk_domains = {
+            str(it.get("base_domain") or "")
+            for it in (disk.get("findings") or [])
+            if isinstance(it, dict) and it.get("base_domain")
+        }
+        with self._lock:
+            for dom in list(self._findings.keys()):
+                if dom not in disk_domains:
+                    del self._findings[dom]
+            self._findings_sig = sig
 
     def _reload_prefs(self, *, force: bool = False) -> bool:
         path = os.path.join(self.data_dir, RADAR_PREFS_FILENAME)
@@ -2114,6 +2135,7 @@ class RadarRuntime:
                 self._enqueue_trigger_unlocked(trig, front=True)
 
     def _save_snapshot(self) -> None:
+        self._sync_external_dismissals()
         with self._lock:
             ordered = sorted(
                 self._findings.values(),
@@ -2136,7 +2158,9 @@ class RadarRuntime:
                 "findings": ordered,
             }
         try:
-            save_radar_findings(self.tmp_dir, snap)
+            saved_path = save_radar_findings(self.tmp_dir, snap)
+            with self._lock:
+                self._findings_sig = _stat_sig(saved_path)
         except OSError:
             pass
 
@@ -2149,6 +2173,7 @@ class RadarRuntime:
         stop_event: Optional[threading.Event] = None,
     ) -> Optional[RadarFinding]:
         """Один шаг работы радара, вызываемый из цикла MonitoringWorker."""
+        self._sync_external_dismissals()
         prefs_changed = self._reload_prefs()
         self._global_outage = bool(global_outage)
         enabled = bool(self._prefs.get("enabled", False))
