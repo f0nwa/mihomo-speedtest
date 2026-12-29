@@ -55,6 +55,7 @@ fi
 grep -q "var stabilityQuery = '';" "$FILE" || fail "запрос поиска должен храниться вне DOM"
 grep -q "search.setAttribute('aria-label', 'Поиск ноды или провайдера')" "$FILE" || fail "у поля поиска нет aria-label"
 grep -q "\.stability-search" "$CSS" || fail "нет стилей поиска"
+! grep -q "xk-mode node-tabs" "$FILE" || fail "внутренние кнопки Сводка/Ноды/Доступность дублируют #subNav и должны быть убраны"
 if command -v node >/dev/null 2>&1; then
   node "$ROOT/tests/test_node_statistics.cjs"
 fi

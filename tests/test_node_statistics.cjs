@@ -39,7 +39,7 @@ const noData = c.summarizeNodes([{name: 'b', status: 'down', last_speed_bytes: n
 assert.equal(noData.avgSpeed, null); assert.equal(noData.avgPing, null);
 console.log('test_node_statistics: OK (filters, pair identity, missing samples, zero speeds, deduplication)');
 
-// Клавиатура, связи вкладок с панелями и восстановление после замера.
+// Переключение панелей и восстановление активного вида после замера.
 let focused, active;
 c.el = function (tag, className, textContent) {
   return {
@@ -53,35 +53,23 @@ c.el = function (tag, className, textContent) {
 };
 function mount() {
   const views = ['summary', 'nodes', 'uptime'].map(key => ({key, panel: c.el()}));
-  const tabs = c.buildNodeTabs(views, view => { active = view; });
-  assert.equal(tabs.attrs.role, 'tablist');
-  assert.equal(tabs.children.length, 3);
+  c.bindNodeViews(views, view => { active = view; });
   return views;
 }
 function check(views, key) {
   assert.equal(active.key, key);
-  for (const {tab, panel, key: name} of views) {
-    assert.equal(tab.attrs['aria-controls'], panel.id);
-    assert.equal(panel.attrs['aria-labelledby'], tab.id);
-    assert.equal(tab.attrs['aria-selected'], String(name === key));
-    assert.equal(tab.tabIndex, name === key ? 0 : -1);
+  for (const {panel, key: name} of views) {
+    assert.equal(panel.id, 'node-panel-' + name);
     assert.equal(panel.hidden, name !== key);
   }
 }
 let views = mount();
 check(views, 'summary');
-views[1].tab.events.click();
+c.selectStatsTab('nodes');
 check(views, 'nodes');
-for (const [key, target] of [['End', 'uptime'], ['ArrowRight', 'summary'], ['ArrowLeft', 'uptime'], ['Home', 'summary']]) {
-  let handled = false;
-  active.tab.events.keydown({key, preventDefault() { handled = true; }});
-  assert.ok(handled);
-  check(views, target);
-  assert.equal(focused, active.tab);
-}
-views[2].tab.events.click();
+c.selectStatsTab('uptime');
 check(mount(), 'uptime');
-console.log('test_node_statistics: OK (вкладки, клавиатура и повторное открытие)');
+console.log('test_node_statistics: OK (панели и восстановление вида)');
 
 // Общая выборка, счётчики выключенных групп и восстановление формы.
 c.document = {createElementNS: (_, tag) => c.el(tag)};

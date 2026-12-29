@@ -874,10 +874,10 @@ button.small.diag-toggle,.diag-toggle{display:none}
 /* Provider label in the node column, including the live speed table. */
 .node-provider{display:block;margin-top:3px;color:var(--muted);font-size:11px;font-weight:400;line-height:1.3}
 
-/* Общие фильтры и вкладки статистики нод. */
+/* Общие фильтры и панели статистики нод. */
 label.node-select{display:inline-flex;min-width:0;max-width:100%;align-items:center;gap:8px;margin:0;font-size:12px;color:var(--muted)}
 .node-select select{min-width:0;max-width:22rem;padding-block:5px}
-.node-stats{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:16px}
+.node-stats{display:grid;grid-template-columns:minmax(0,1fr);align-items:center;gap:16px}
 .node-stats h2{margin:0}
 .node-stats>.hint,.node-stats>.stability-filter,.node-panel{grid-column:1/-1;min-width:0}
 .node-panel{border-top:1px solid var(--border);padding-top:16px}
@@ -886,8 +886,6 @@ label.node-select{display:inline-flex;min-width:0;max-width:100%;align-items:cen
 .node-summary-table td:first-child{font-weight:600}
 @media(max-width:660px){
   .node-stats{grid-template-columns:minmax(0,1fr);gap:12px}
-  .node-tabs{width:100%}
-  .node-tabs button{padding-inline:6px}
   .uptime-axis span:nth-child(2){display:none}
   .node-chart-readout{min-height:2.9em}
   .node-heading{justify-content:space-between}

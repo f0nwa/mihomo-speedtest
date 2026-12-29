@@ -876,12 +876,6 @@ export function switchStatsView(path) {
   return true;
 }
 
-var NODE_VIEW_PATHS = {
-  summary: '/stats',
-  nodes: '/stats/nodes',
-  uptime: '/stats/availability'
-};
-
 function nodeViewFromPath(path) {
   if (path === '/stats/nodes') { return 'nodes'; }
   if (path === '/stats/availability') { return 'uptime'; }
@@ -889,64 +883,23 @@ function nodeViewFromPath(path) {
   return null;
 }
 
-function syncNodeViewUrl(viewKey) {
-  var target = NODE_VIEW_PATHS[viewKey];
-  if (!target || typeof location === 'undefined' || typeof history === 'undefined') { return; }
-  if (location.pathname !== target && (location.pathname === '/' || location.pathname.indexOf('/stats') === 0)) {
-    history.replaceState(null, '', target + location.search);
-    if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
-      window.dispatchEvent(new CustomEvent('mst:nav-sync', { detail: target }));
-    }
-  }
-}
-
-function buildNodeTabs(views, onSelect) {
-  var tabs = el('div', 'xk-mode node-tabs');
-  tabs.setAttribute('role', 'tablist');
-  tabs.setAttribute('aria-label', 'Статистика нод');
-
-  function select(view, fromUser) {
+function bindNodeViews(views, onSelect) {
+  function select(view) {
+    if (!view) { view = views[0]; }
     nodeView = view.key;
     views.forEach(function (item) {
-      var active = item === view;
-      item.tab.setAttribute('aria-selected', String(active));
-      item.tab.tabIndex = active ? 0 : -1;
-      item.panel.hidden = !active;
+      item.panel.hidden = item !== view;
     });
-    if (fromUser) { syncNodeViewUrl(view.key); }
     onSelect(view);
   }
 
-  views.forEach(function (view, index) {
-    var tab = el('button', null, view.label);
-    tab.type = 'button';
-    tab.id = 'node-tab-' + view.key;
-    tab.setAttribute('role', 'tab');
+  views.forEach(function (view) {
     view.panel.id = 'node-panel-' + view.key;
-    view.panel.setAttribute('role', 'tabpanel');
-    view.panel.tabIndex = 0;
-    view.panel.setAttribute('aria-labelledby', tab.id);
-    tab.setAttribute('aria-controls', view.panel.id);
-    tab.addEventListener('click', function () { select(view, true); });
-    tab.addEventListener('keydown', function (e) {
-      var next;
-      if (e.key === 'ArrowRight') { next = (index + 1) % views.length; }
-      else if (e.key === 'ArrowLeft') { next = (index + views.length - 1) % views.length; }
-      else if (e.key === 'Home') { next = 0; }
-      else if (e.key === 'End') { next = views.length - 1; }
-      else { return; }
-      e.preventDefault();
-      select(views[next], true);
-      views[next].tab.focus();
-    });
-    view.tab = tab;
-    tabs.appendChild(tab);
   });
   selectStatsTab = function (key) {
-    select(views.find(function (view) { return view.key === key; }), false);
+    select(views.find(function (view) { return view.key === key; }));
   };
   selectStatsTab(nodeView);
-  return tabs;
 }
 
 function renderNodeStats(container, data) {
@@ -994,11 +947,10 @@ function renderNodeStats(container, data) {
     view.panel.appendChild(view.content);
     view.panel.appendChild(view.empty);
   });
-  var tabs = buildNodeTabs(views, function (view) {
+  bindNodeViews(views, function (view) {
     active = view;
     if (filtered) { refresh(); }
   });
-  container.appendChild(tabs);
   views.forEach(function (view) { container.appendChild(view.panel); });
   var filters = buildStabilityFilter(rows, function (selection) {
     filtered = selection;
@@ -1007,7 +959,7 @@ function renderNodeStats(container, data) {
   var heading = el('div', 'node-heading');
   heading.appendChild(container.querySelector('h2'));
   heading.appendChild(filters.counter);
-  container.insertBefore(heading, tabs);
+  container.insertBefore(heading, views[0].panel);
   container.insertBefore(filters.element, views[0].panel);
 }
 
