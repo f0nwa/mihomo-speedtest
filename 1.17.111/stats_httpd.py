@@ -700,6 +700,7 @@ STATIC_FILES = {
     "style.css": "stats_style.css",
     "app.js": "stats_app.js",
     "app-core.js": "stats_app_core.js",
+    "app-activity.js": "stats_app_activity.js",
     "app-stats.js": "stats_app_stats.js",
     "app-settings.js": "stats_app_settings.js",
     "app-updates.js": "stats_app_updates.js",

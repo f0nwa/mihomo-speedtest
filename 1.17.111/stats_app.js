@@ -8,6 +8,7 @@
 // configDirty()/leaveConfig() (app-config.js) и экспортируемые функции.
 
 import { app, card, clearApp, el, fetchJson, logoutBtn, mainNav, nextView, resetReadings, session, setLoading, setUnauthorizedHandler, showError, showFormMessage } from './app-core.js';
+import { renderActivity, stopActivity } from './app-activity.js';
 import { renderStats, resetStatsFilters, stopProgressPolling, switchStatsView } from './app-stats.js';
 import { renderSettings, renderSettingsAccess, renderSettingsMonitoring, renderSettingsNotifications } from './app-settings.js';
 import { refreshUpdatesBadge, resetUpdatesBadge, renderUpdates, stopUpdateJobPolling, updatesBadgeVisible } from './app-updates.js';
@@ -24,25 +25,28 @@ import { renderMonitoring, resetMonitoringFilters, stopMonitoringPolling, switch
 // раздела ведёт на его первую страницу. Настройки и служебное собраны
 // в последнем разделе «Система» (docs/plans/13-разделы-панели.md).
 export var NAV_LAYOUT = [
-  { id: 'stats', title: 'Статистика', pages: [
-    { path: '/stats', label: 'Сводка', title: 'Статистика', also: ['/'] },
-    { path: '/stats/nodes', label: 'Ноды', title: 'Статистика: Ноды' },
-    { path: '/stats/availability', label: 'Доступность', title: 'Статистика: Доступность' }
+  { id: 'activity', title: 'Активность', pages: [
+    { path: '/', label: 'Активность' }
   ] },
-  { id: 'monitoring', title: 'Мониторинг', pages: [
-    { path: '/monitoring', label: 'Обзор', title: 'Мониторинг' },
-    { path: '/monitoring/services', label: 'Сервисы', title: 'Мониторинг: Сервисы' },
-    { path: '/monitoring/nodes', label: 'Ноды', title: 'Мониторинг: Ноды' },
-    { path: '/monitoring/radar', label: 'Радар', title: 'Мониторинг: Радар' },
-    { path: '/monitoring/incidents', label: 'Инциденты', title: 'Мониторинг: Инциденты' },
-    { path: '/monitoring/tools', label: 'Инструменты', title: 'Мониторинг: Инструменты' }
+  { id: 'services', title: 'Сервисы', pages: [
+    { path: '/services', label: 'Группы', title: 'Сервисы' },
+    { path: '/services/radar', label: 'Радар', title: 'Сервисы: Радар' },
+    { path: '/services/incidents', label: 'Инциденты', title: 'Сервисы: Инциденты' },
+    { path: '/services/tools', label: 'Инструменты', title: 'Сервисы: Инструменты' }
+  ] },
+  { id: 'nodes', title: 'Ноды', pages: [
+    { path: '/nodes', label: 'Замеры скорости', title: 'Ноды: Замеры скорости' },
+    { path: '/nodes/summary', label: 'По провайдерам', title: 'Ноды: По провайдерам' },
+    { path: '/nodes/history', label: 'История прогонов', title: 'Ноды: История прогонов' },
+    { path: '/nodes/online', label: 'Онлайн и подписки', title: 'Ноды: Онлайн и подписки' }
   ] },
   { id: 'config', title: 'Конфиг', pages: [
-    { path: '/config', label: 'Конфиг' },
-    { path: '/files', label: 'Файлы' }
+    { path: '/config', label: 'Конструктор', title: 'Конфиг: Конструктор' },
+    { path: '/config/yaml', label: 'YAML', title: 'Конфиг: YAML' }
   ] },
   { id: 'xkeen', title: 'XKeen', pages: [
-    { path: '/xkeen', label: 'XKeen' }
+    { path: '/xkeen', label: 'Команды', title: 'XKeen: Команды' },
+    { path: '/xkeen/ports', label: 'Порты и исключения', title: 'XKeen: Порты и исключения' }
   ] },
   { id: 'log', title: 'Журнал', pages: [
     { path: '/log', label: 'Замеры', title: 'Журнал замеров' },
@@ -52,6 +56,7 @@ export var NAV_LAYOUT = [
     { path: '/settings', label: 'Быстрый пул' },
     { path: '/settings/monitoring', label: 'Мониторинг' },
     { path: '/settings/notifications', label: 'Уведомления' },
+    { path: '/files', label: 'Файлы' },
     { path: '/updates', label: 'Обновления', badge: 'updates' },
     { path: '/settings/access', label: 'Доступ' }
   ] }
@@ -59,9 +64,18 @@ export var NAV_LAYOUT = [
 
 // Старые адреса (закладки, ссылки из уведомлений) открывают новые страницы.
 export var PATH_ALIASES = {
-  '/diag': '/monitoring/tools',
-  '/monitoring/diag': '/monitoring/tools',
-  '/monitoring/subscriptions': '/monitoring/nodes'
+  '/stats': '/nodes/summary',
+  '/stats/nodes': '/nodes',
+  '/stats/availability': '/nodes/history',
+  '/monitoring': '/services',
+  '/monitoring/services': '/services',
+  '/monitoring/nodes': '/nodes/online',
+  '/monitoring/subscriptions': '/nodes/online',
+  '/monitoring/radar': '/services/radar',
+  '/monitoring/incidents': '/services/incidents',
+  '/monitoring/tools': '/services/tools',
+  '/monitoring/diag': '/services/tools',
+  '/diag': '/services/tools'
 };
 
 export function canonicalPath(path) {
@@ -70,8 +84,7 @@ export function canonicalPath(path) {
   return PATH_ALIASES[p] || p;
 }
 
-// Раздел и страница для адреса. Неизвестный адрес показывает статистику,
-// как и раньше (render() уходит в renderStats()).
+// Раздел и страница для адреса. Неизвестный адрес открывает стартовую страницу.
 export function findNavPage(path) {
   var p = canonicalPath(path);
   for (var i = 0; i < NAV_LAYOUT.length; i++) {
@@ -215,6 +228,7 @@ window.addEventListener('mst:nav-sync', function (e) {
 });
 
 function stopAllViews() {
+  stopActivity();
   leaveConfig();
   stopProgressPolling();
   stopUpdateJobPolling();
@@ -237,12 +251,12 @@ function render(path) {
   else if (path === '/settings/access') { renderSettingsAccess(); }
   else if (path === '/log') { renderLog(); }
   else if (path === '/log/monitoring') { renderMonitoringLog(); }
-  else if (path === '/config') { renderConfig(); }
-  else if (path === '/xkeen') { renderXkeen(); }
+  else if (path === '/config' || path === '/config/yaml') { renderConfig(path === '/config/yaml' ? 'yaml' : 'constructor'); }
+  else if (path === '/xkeen' || path === '/xkeen/ports') { renderXkeen(path === '/xkeen/ports' ? 'net' : 'cmd'); }
   else if (path === '/files') { renderFiles(); }
-  else if (path === '/monitoring/diag') { renderDiag(); }
-  else if (path === '/monitoring' || path.indexOf('/monitoring/') === 0) { renderMonitoring(); }
-  else { renderStats(); }
+  else if (path === '/services' || path.indexOf('/services/') === 0 || path === '/nodes/online') { renderMonitoring(); }
+  else if (path === '/nodes' || path.indexOf('/nodes/') === 0) { renderStats(); }
+  else { renderActivity(); }
   if (path !== '/updates') { refreshUpdatesBadge(); }
 }
 
@@ -400,9 +414,8 @@ function renderAuthForm(mode) {
     }).then(function (data) {
       session.auth = data;
       setAuthenticatedUi(true);
-      history.replaceState(null, '', '/stats');
-      render('/stats');
-      updateActiveNav('/stats');
+      history.replaceState(null, '', '/');
+      showPath('/');
     })['catch'](function (error) {
       var message = error.message === 'invalid_credentials' ? 'Неверный логин или пароль.' :
         error.message === 'invalid_setup' ? 'Неверный или устаревший одноразовый код.' :
@@ -439,8 +452,8 @@ function loadAuth() {
       setAuthenticatedUi(true);
       var path = location.pathname;
       if (path === '/login' || path === '/setup') {
-        history.replaceState(null, '', '/stats');
-        path = '/stats';
+        history.replaceState(null, '', '/');
+        path = '/';
       }
       showPath(path);
     } else if (data.mode === 'setup') {

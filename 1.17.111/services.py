@@ -16,7 +16,10 @@ import json
 import os
 import socket
 import tempfile
+import time
+import urllib.error
 import urllib.parse
+import urllib.request
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from monitoring.mihomo_client import ControllerConfig, LOOPBACK_HOSTS
@@ -1072,3 +1075,39 @@ def probe_proxy_delay(
                 conn.close()
             except OSError:
                 pass
+
+
+def probe_direct_delay(
+    url: str,
+    *,
+    timeout_ms: int = 4000,
+) -> Tuple[Optional[bool], Optional[int]]:
+    """Прямая HTTP HEAD-проверка с роутера (DIRECT) для сервисных групп.
+
+    200-399 и 405 считаются успешным ответом хоста; 401/403/451/5xx, таймаут
+    и сетевые ошибки возвращают (False, None). Невалидный URL возвращает (None, None).
+    """
+    raw_url = str(url or "").strip()
+    if not raw_url or not raw_url.lower().startswith(("http://", "https://")):
+        return None, None
+    timeout_s = max(0.5, min(15.0, float(timeout_ms) / 1000.0))
+    started = time.monotonic()
+    req = urllib.request.Request(
+        raw_url,
+        method="HEAD",
+        headers={"User-Agent": "mihomo-speedtest-service-check/1"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+            ms = max(1, int(round((time.monotonic() - started) * 1000)))
+            code = getattr(resp, "status", None) or resp.getcode()
+            if isinstance(code, int) and 200 <= code < 400:
+                return True, ms
+            return False, None
+    except urllib.error.HTTPError as exc:
+        ms = max(1, int(round((time.monotonic() - started) * 1000)))
+        if int(exc.code) == 405:
+            return True, ms
+        return False, None
+    except Exception:
+        return False, None
