@@ -366,6 +366,8 @@ run_config_test() {
     check_space "$TMPROOT" "$((geo_bytes + 8388608))"
     cp "$geo_source" "$WORK/mihomo-test/$geo_name" || die 'Не удалось скопировать базу GEO в RAM'
   done
+  mkdir -p "$WORK/mihomo-test/rule-providers" || die 'Не удалось создать RAM-каталог rule-providers'
+  printf '# managed by mihomo-speedtest radar\n' > "$WORK/mihomo-test/rule-providers/mst-auto-bypass.txt" || die 'Не удалось подготовить mst-auto-bypass.txt в RAM'
   config_before_test=$(sha256_of "$WORK/candidate.yaml")
   (
     unset SAFE_PATHS SKIP_SAFE_PATH_CHECK CLASH_CONFIG_STRING CLASH_CONFIG_FILE CLASH_HOME_DIR CLASH_AGE_SECRET_KEY CLASH_POST_UP CLASH_POST_DOWN

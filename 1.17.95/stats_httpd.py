@@ -1779,6 +1779,25 @@ def make_handler(docroot, state_dir=None, runtime_dir=None, app_dir=None):
                 self._send_json(sc, pl)
                 return
 
+            if sub == "radar/auto-bypass":
+                if self.command != "POST":
+                    self._send_json_with_headers(
+                        405, {"error": "method_not_allowed"}, (("Allow", "POST"),)
+                    )
+                    return
+                body = self._read_json()
+                if body is None:
+                    return
+                sc, pl = monitoring_api.manage_radar_auto_bypass(
+                    body,
+                    data_dir=paths["data_dir"],
+                    runtime_dir=paths["runtime_dir"],
+                    services_tsv=paths.get("services_tsv"),
+                    config_yaml=paths.get("config_yaml"),
+                )
+                self._send_json(sc, pl)
+                return
+
             if sub == "report":
                 if self.command not in ("GET", "HEAD"):
                     self._send_json_with_headers(

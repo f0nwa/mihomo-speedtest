@@ -2314,6 +2314,134 @@ export function renderMonitoring() {
         rCard.appendChild(dBar);
       }
 
+      // Блок Этапа Б: временный автообход на лету (mst_auto_bypass)
+      if (st.enabled) {
+        var ab = st.auto_bypass || { enabled: false, ttl_h: 24, provider_ready: false, active_count: 0, max_entries: 50, entries: [] };
+        var abEntries = Array.isArray(ab.entries) ? ab.entries : [];
+
+        function fmtRem(sec) {
+          var s = Math.max(0, Math.floor(Number(sec || 0)));
+          if (s < 60) { return 'осталось < 1 мин'; }
+          var m = Math.floor(s / 60);
+          if (m < 60) { return 'осталось ' + m + ' мин'; }
+          return 'осталось ' + Math.floor(m / 60) + ' ч ' + (m % 60) + ' мин';
+        }
+
+        if (!ab.provider_ready) {
+          var abWarn = el('div', 'ab-panel is-warn');
+          var wHead = el('div', 'ab-head');
+          var wLeft = el('div');
+          var wTitle = el('div', 'ab-title');
+          wTitle.appendChild(el('strong', null, 'Временный автообход ожидает обновления конфига'));
+          wTitle.appendChild(el('span', 'mon-pill mon-pill-warn', 'Нет правила mst_auto_bypass'));
+          wLeft.appendChild(wTitle);
+          wLeft.appendChild(el('p', 'hint', 'В текущем config.yaml ещё нет провайдера правил mst_auto_bypass (схема 17). Примените новую схему в «Система -> Обновления» или пересоберите конфиг в Конструкторе, чтобы включить горячий автообход.'));
+          wHead.appendChild(wLeft);
+          var wActs = el('div', 'ab-actions');
+          var updLink = el('a', 'small primary-soft', 'Открыть Обновления');
+          updLink.href = '/updates';
+          updLink.setAttribute('data-link', '');
+          wActs.appendChild(updLink);
+          wHead.appendChild(wActs);
+          abWarn.appendChild(wHead);
+          rCard.appendChild(abWarn);
+        } else if (!ab.enabled) {
+          var abOff = el('div', 'ab-panel is-off');
+          var oHead = el('div', 'ab-head');
+          var oLeft = el('div');
+          var oTitle = el('div', 'ab-title');
+          oTitle.appendChild(el('strong', null, 'Временный автообход на лету выключен'));
+          oTitle.appendChild(el('span', 'mon-pill mon-pill-muted', 'Только рекомендации (Этап А)'));
+          oLeft.appendChild(oTitle);
+          oLeft.appendChild(el('p', 'hint', 'Радар показывает находки ниже, но сам не добавляет домены в mst_auto_bypass. Включите автообход, чтобы новые заблокированные сайты открывались сами на ' + (ab.ttl_h || 24) + ' ч.'));
+          oHead.appendChild(oLeft);
+          var oActs = el('div', 'ab-actions');
+          var enAbBtn = el('button', 'small primary-soft', 'Включить на ' + (ab.ttl_h || 24) + ' ч');
+          enAbBtn.type = 'button';
+          enAbBtn.disabled = busyRadar;
+          enAbBtn.addEventListener('click', function () {
+            postConfig({ auto_bypass_enabled: true });
+          });
+          oActs.appendChild(enAbBtn);
+          oHead.appendChild(oActs);
+          abOff.appendChild(oHead);
+          rCard.appendChild(abOff);
+        } else {
+          var abOn = el('div', 'ab-panel');
+          var aHead = el('div', 'ab-head');
+          var aLeft = el('div');
+          var aTitle = el('div', 'ab-title');
+          aTitle.appendChild(el('strong', null, 'Временный автообход на лету (mst_auto_bypass)'));
+          aTitle.appendChild(el('span', 'mon-pill mon-pill-ok', 'Активен · TTL ' + (ab.ttl_h || 24) + ' ч · ' + abEntries.length + ' / ' + (ab.max_entries || 50)));
+          aLeft.appendChild(aTitle);
+          aLeft.appendChild(el('p', 'hint', 'Новые домены из MATCH -> DIRECT с вердиктом «общий обход» сразу добавляются в mst-auto-bypass.txt и обновляются в Mihomo без рестарта.'));
+          aHead.appendChild(aLeft);
+          if (abEntries.length) {
+            var aActs = el('div', 'ab-actions');
+            var clrAbBtn = el('button', 'small danger', 'Очистить автообход');
+            clrAbBtn.type = 'button';
+            clrAbBtn.disabled = busyRadar;
+            clrAbBtn.addEventListener('click', function () {
+              postAutoBypass({ action: 'clear' });
+            });
+            aActs.appendChild(clrAbBtn);
+            aHead.appendChild(aActs);
+          }
+          abOn.appendChild(aHead);
+
+          if (!abEntries.length) {
+            abOn.appendChild(el('p', 'hint', 'Активных временных правил сейчас нет. Новые подтверждённые сайты появятся здесь автоматически.'));
+          } else {
+            var abList = el('div', 'ab-list');
+            abEntries.forEach(function (entry) {
+              var edom = entry.base_domain || '';
+              var esample = entry.sample_host || edom;
+              var egroup = entry.group || 'Заблок. сервисы';
+              var row = el('div', 'ab-row');
+              var rLeft = el('div', 'ab-row-left');
+              var dLine = el('div', 'ab-dom-line');
+              dLine.appendChild(el('span', 'ab-dom', '+.' + edom));
+              dLine.appendChild(el('span', 'mon-pill mon-pill-ok', egroup + (entry.delay_ms ? (' · ' + entry.delay_ms + ' мс') : '')));
+              dLine.appendChild(el('span', 'mon-pill mon-pill-muted', fmtRem(entry.remaining_s)));
+              rLeft.appendChild(dLine);
+              var mLine = el('div', 'ab-meta');
+              mLine.appendChild(document.createTextNode('Обновлено в Mihomo без рестарта · проверен хост '));
+              mLine.appendChild(el('code', null, esample));
+              rLeft.appendChild(mLine);
+              row.appendChild(rLeft);
+
+              var rActs = el('div', 'ab-row-acts');
+              var pinBtn = el('button', 'small primary-soft', 'Закрепить в Конструкторе');
+              pinBtn.type = 'button';
+              pinBtn.addEventListener('click', function () {
+                upsertDraftEntry({
+                  kind: 'user_rule',
+                  base_domain: edom,
+                  sample_host: esample,
+                  group: egroup,
+                  label: 'DOMAIN-SUFFIX,' + edom + ',' + egroup
+                });
+                localNotice = 'Домен ' + edom + ' передан в черновик Конструктора для постоянного закрепления.';
+                renderCard();
+              });
+              rActs.appendChild(pinBtn);
+
+              var rmBtn = el('button', 'small ghost', 'Убрать');
+              rmBtn.type = 'button';
+              rmBtn.disabled = busyRadar;
+              rmBtn.addEventListener('click', function () {
+                postAutoBypass({ action: 'remove', domain: edom });
+              });
+              rActs.appendChild(rmBtn);
+              row.appendChild(rActs);
+              abList.appendChild(row);
+            });
+            abOn.appendChild(abList);
+          }
+          rCard.appendChild(abOn);
+        }
+      }
+
       if (!st.enabled) {
         var offBox = el('div', 'radar-empty');
         offBox.appendChild(el('strong', null, 'Фоновый радар новых адресов выключен'));
@@ -2595,12 +2723,38 @@ export function renderMonitoring() {
       }).then(function (resp) {
         busyRadar = false;
         if (!alive()) { return; }
-        localNotice = payload.enabled ? 'Радар включён и начнёт отслеживать новые сбои в памяти.' : 'Радар выключен.';
+        if (Object.prototype.hasOwnProperty.call(payload, 'auto_bypass_enabled') && !Object.prototype.hasOwnProperty.call(payload, 'enabled')) {
+          localNotice = payload.auto_bypass_enabled ? 'Временный автообход включён.' : 'Временный автообход выключен и очищен.';
+        } else {
+          localNotice = payload.enabled ? 'Радар включён и начнёт отслеживать новые сбои в памяти.' : 'Радар выключен.';
+        }
         if (resp && resp.radar) { applyRadarPayload(resp.radar); }
         else { loadRadar(); }
       })['catch'](function (err) {
         busyRadar = false;
         if (alive()) { showNotice('Не удалось обновить настройки радара: ' + (err && err.message ? err.message : err)); renderCard(); }
+      });
+    }
+
+    function postAutoBypass(payload) {
+      if (busyRadar) { return; }
+      busyRadar = true;
+      renderCard();
+      fetchJson('/api/v1/monitoring/radar/auto-bypass', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      }).then(function (resp) {
+        busyRadar = false;
+        if (!alive()) { return; }
+        if (payload.action === 'clear') { localNotice = 'Все временные правила автообхода очищены в Mihomo.'; }
+        else if (payload.action === 'remove') { localNotice = 'Домен ' + payload.domain + ' убран из автообхода и обновлён в Mihomo.'; }
+        else { localNotice = 'Автообход обновлён.'; }
+        if (resp && resp.radar) { applyRadarPayload(resp.radar); }
+        else { loadRadar(); }
+      })['catch'](function (err) {
+        busyRadar = false;
+        if (alive()) { showNotice('Ошибка автообхода: ' + (err && err.message ? err.message : err)); renderCard(); }
       });
     }
 

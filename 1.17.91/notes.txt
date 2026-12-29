@@ -1,1 +1,0 @@
-Исправление радара: WebSocket для /logs?level=warning, фоновый опрос /connections раз в 15 с, реальный разнос времени старта и перехват DIRECT-групп (Discord, KinoPub)

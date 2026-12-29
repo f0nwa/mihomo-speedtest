@@ -374,6 +374,11 @@ tx_monitoring_start_if_enabled() {
 }
 tx_actions() {
   if grep -q '^restart-mihomo$' "$1/actions.txt"; then
+    tx_rp_dir=$(target_file "$MIHOMO_DIR")/rule-providers
+    if [ ! -f "$tx_rp_dir/mst-auto-bypass.txt" ]; then
+      mkdir -p "$tx_rp_dir" 2>/dev/null || true
+      printf '# managed by mihomo-speedtest radar\n' > "$tx_rp_dir/mst-auto-bypass.txt" 2>/dev/null || true
+    fi
     tx_xkeen=${UPDATE_XKEEN_BIN:-$(target_file /opt/sbin/xkeen)}
     safe_path "$tx_xkeen"
     tx_bounded_command "${UPDATE_ACTION_TIMEOUT:-15}" "$tx_xkeen" -restart && tx_mihomo_health || return 1
