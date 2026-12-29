@@ -95,7 +95,13 @@ assert.strictEqual(findNavPage('/monitoring/subscriptions').page.path, '/nodes/o
 assert.strictEqual(findNavPage('/monitoring/radar').page.path, '/services/radar');
 assert.strictEqual(findNavPage('/monitoring/incidents').page.path, '/services/incidents');
 assert.strictEqual(findNavPage('/monitoring/tools').page.path, '/services/tools');
-assert.strictEqual(findNavPage('/files').section.id, 'config');
+assert.strictEqual(findNavPage('/config').section.id, 'config');
+assert.strictEqual(findNavPage('/config/yaml').section.id, 'config');
+assert.strictEqual(NAV_LAYOUT.find((s) => s.id === 'config').pages.length, 2, 'в Конфиге должно быть 2 страницы (Конструктор, YAML)');
+assert.strictEqual(findNavPage('/xkeen').section.id, 'xkeen');
+assert.strictEqual(findNavPage('/xkeen/ports').section.id, 'xkeen');
+assert.strictEqual(NAV_LAYOUT.find((s) => s.id === 'xkeen').pages.length, 2, 'в XKeen должно быть 2 страницы (Команды, Порты и исключения)');
+assert.strictEqual(findNavPage('/files').section.id, 'system');
 assert.strictEqual(findNavPage('/log').section.id, 'log');
 assert.strictEqual(findNavPage('/log/monitoring').section.id, 'log');
 assert.strictEqual(NAV_LAYOUT.find((s) => s.id === 'log').pages.length, 2, 'в Журнале должно быть 2 страницы');
@@ -104,7 +110,7 @@ assert.strictEqual(findNavPage('/settings').section.id, 'system');
 assert.strictEqual(findNavPage('/settings/monitoring').section.id, 'system');
 assert.strictEqual(findNavPage('/settings/notifications').section.id, 'system');
 assert.strictEqual(findNavPage('/settings/access').section.id, 'system');
-assert.strictEqual(NAV_LAYOUT.find((s) => s.id === 'system').pages.length, 5, 'в Системе должно быть 5 страниц');
+assert.strictEqual(NAV_LAYOUT.find((s) => s.id === 'system').pages.length, 6, 'в Системе должно быть 6 страниц');
 assert.strictEqual(findNavPage('/unknown').section.id, 'activity');
 EOF
 fi

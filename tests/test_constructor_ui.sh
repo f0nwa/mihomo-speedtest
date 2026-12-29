@@ -123,8 +123,11 @@ grep -q "btn(row1, 'Миграция к шаблону'" "$CFG" || fail "YAML: �
 grep -q "btn(row1, 'Заменить шаблоном…'" "$CFG" || fail "YAML: «Заменить шаблоном…» должна быть кнопкой панели"
 grep -q "menuItem('Миграция к шаблону'" "$CFG" && fail "«Миграция к шаблону» осталась в меню «Ещё»"
 grep -q "menuItem('Заменить шаблоном" "$CFG" && fail "«Заменить шаблоном…» осталась в меню «Ещё»"
-grep -q "button('Миграция к шаблону'" "$UI" || fail "конструктор: нет кнопки «Миграция к шаблону»"
-grep -q "button('Заменить шаблоном…'" "$UI" || fail "конструктор: нет кнопки «Заменить шаблоном…»"
+grep -q "button('Шаблон ▾', 'submit secondary')" "$UI" || fail "конструктор: нет кнопки меню «Шаблон ▾»"
+grep -q "'cx-menu-item', 'Миграция к шаблону'" "$UI" || fail "конструктор: в меню Шаблон нет «Миграция к шаблону»"
+grep -q "'cx-menu-item danger', 'Заменить шаблоном…'" "$UI" || fail "конструктор: в меню Шаблон нет «Заменить шаблоном…»"
+grep -q 'diffBtn.hidden = !list.length' "$UI" || fail "конструктор: кнопка «Показать изменения» должна скрываться при отсутствии правок"
+grep -q 'resetBtn.hidden = !list.length' "$UI" || fail "конструктор: кнопка «Отменить» должна скрываться при отсутствии правок"
 grep -q "templateAction: templateActionFromConstructor" "$CFG" || fail "панель конструктора не получает templateAction"
 [ "$(grep -c 'templateAction: opts.templateAction' "$UI")" = "$(grep -c 'renderConstructor(modeBar, {' "$UI")" ] || fail "перерисовка конструктора теряет templateAction"
 
