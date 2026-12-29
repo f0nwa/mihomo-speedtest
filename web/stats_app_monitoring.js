@@ -3267,51 +3267,8 @@ export function renderMonitoring() {
   function mountToolsTab() {
     var wrap = el('div', 'mon-tools-wrap');
 
-    var navCard = card();
-    navCard.classList.add('mon-tools-nav-card');
-    var navHead = el('div', 'mon-page-head');
-    navHead.appendChild(el('h2', null, 'Инструменты'));
-    navCard.appendChild(navHead);
-
-    var segTabs = el('div', 'mon-seg-tabs');
-    segTabs.setAttribute('role', 'tablist');
-    var tabDefs = [
-      ['host', 'Проверка хоста'],
-      ['net', 'Сетевые утилиты'],
-      ['custom', 'Свои проверки'],
-      ['report', 'Экспорт отчёта']
-    ];
-    var tabBtns = {};
-    var panels = {};
-
-    function setToolTab(key) {
-      viewState.toolTab = key;
-      tabDefs.forEach(function (t) {
-        var isOn = t[0] === key;
-        if (tabBtns[t[0]]) {
-          tabBtns[t[0]].className = 'mon-seg-tab' + (isOn ? ' on' : '');
-          tabBtns[t[0]].setAttribute('aria-selected', isOn ? 'true' : 'false');
-        }
-        if (panels[t[0]]) {
-          panels[t[0]].hidden = !isOn;
-        }
-      });
-    }
-
-    tabDefs.forEach(function (t) {
-      var b = el('button', 'mon-seg-tab', t[1]);
-      b.type = 'button';
-      b.setAttribute('role', 'tab');
-      b.addEventListener('click', function () { setToolTab(t[0]); });
-      tabBtns[t[0]] = b;
-      segTabs.appendChild(b);
-    });
-    navCard.appendChild(segTabs);
-    wrap.appendChild(navCard);
-
     // 1. Проверка хоста и подбор лучшей ноды через Mihomo
     var hcCard = mountHostCheckCard();
-    panels.host = hcCard;
     wrap.appendChild(hcCard);
 
     if (viewState.pendingHostCheck) {
@@ -3323,6 +3280,8 @@ export function renderMonitoring() {
         hcInp.classList.remove('input-err');
       }
     }
+
+    var toolsGrid = el('div', 'mon-tools-grid');
 
     // 2. Сетевые утилиты (с роутера)
     var tCard = card();
@@ -3382,8 +3341,7 @@ export function renderMonitoring() {
         if (alive()) { tOut.textContent = 'Ошибка: ' + (err && err.message ? err.message : err); }
       });
     });
-    panels.net = tCard;
-    wrap.appendChild(tCard);
+    toolsGrid.appendChild(tCard);
 
     // 3. Свои проверки (HTTP, Ping, TCP, Keyword, DNS, TLS)
     var mCard = card();
@@ -3491,8 +3449,8 @@ export function renderMonitoring() {
         if (alive()) { mMsg.textContent = 'Ошибка импорта: ' + (err && err.message ? err.message : err); }
       });
     });
-    panels.custom = mCard;
-    wrap.appendChild(mCard);
+    toolsGrid.appendChild(mCard);
+    wrap.appendChild(toolsGrid);
 
     // 4. Экспорт диагностического отчёта без секретов
     var rCard = card();
@@ -3526,10 +3484,7 @@ export function renderMonitoring() {
     rActions.appendChild(expBtn);
     rActions.appendChild(expMsg);
     rCard.appendChild(rActions);
-    panels.report = rCard;
     wrap.appendChild(rCard);
-
-    setToolTab(panels[viewState.toolTab] ? viewState.toolTab : 'host');
 
     return { card: wrap, refresh: function () {} };
   }
