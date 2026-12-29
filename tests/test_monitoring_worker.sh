@@ -526,6 +526,33 @@ w.main()
         t.join(timeout=3.0)
         self.assertFalse(t.is_alive())
 
+    def test_low_ram_defaults_and_malloc_trim(self):
+        from monitoring.worker import (
+            default_profile_for_host,
+            detect_total_mem_kib,
+            trim_malloc_heap,
+        )
+
+        cfg = WorkerConfig(data_dir=TEST_ROOT, tmp_dir=TEST_ROOT)
+        self.assertEqual(cfg.max_seen_keys, 10000)
+        self.assertEqual(cfg.max_buffer_points, 10000)
+
+        self.assertEqual(default_profile_for_host(512 * 1024), "eco")
+        self.assertEqual(default_profile_for_host(490000), "eco")
+        self.assertEqual(default_profile_for_host(1015072), "balanced")
+
+        fake_mem = os.path.join(TEST_ROOT, "fake_meminfo")
+        with open(fake_mem, "w", encoding="utf-8") as fh:
+            fh.write("MemTotal:         507536 kB\nMemFree:          100000 kB\n")
+        self.assertEqual(detect_total_mem_kib(fake_mem), 507536)
+        self.assertEqual(default_profile_for_host(detect_total_mem_kib(fake_mem)), "eco")
+        self.assertIsInstance(trim_malloc_heap(), bool)
+
+        for rel in ("monitoring/monitoring_init.sh", "web/stats_service.sh"):
+            with open(os.path.join(ROOT, rel), "r", encoding="utf-8") as fh:
+                src = fh.read()
+            self.assertIn("MALLOC_ARENA_MAX", src, rel)
+
 
 suite = unittest.defaultTestLoader.loadTestsFromTestCase(MonitoringWorkerTests)
 result = unittest.TextTestRunner(verbosity=2).run(suite)

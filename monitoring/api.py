@@ -612,9 +612,11 @@ def read_monitoring_settings(*, env_path: str) -> Dict[str, Any]:
     """Читает профиль нагрузки и стратегию быстрого пула из monitoring.env."""
     from monitoring.pool_strategies import STRATEGIES, load_selected_strategy
     from monitoring.scheduler import ProfileSpec
+    from monitoring.worker import default_profile_for_host
 
-    raw_prof = _read_env_value(env_path, "MONITORING_PROFILE", "balanced").lower()
-    profile = raw_prof if raw_prof in VALID_PROFILES else "balanced"
+    fallback_prof = default_profile_for_host()
+    raw_prof = _read_env_value(env_path, "MONITORING_PROFILE", fallback_prof).lower()
+    profile = raw_prof if raw_prof in VALID_PROFILES else fallback_prof
     profiles_meta = []
     for pid, title in (("eco", "Эко"), ("balanced", "Сбалансированный"), ("intensive", "Интенсивный")):
         spec = ProfileSpec.preset(pid)

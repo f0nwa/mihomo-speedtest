@@ -10,6 +10,7 @@
 """
 
 from collections import deque
+import ctypes
 from dataclasses import dataclass
 import fcntl
 import gc
@@ -64,10 +65,60 @@ from monitoring.switcher import SafeSelectorSwitcher, make_mihomo_selector_trans
 
 
 NS_PER_SEC = 1_000_000_000
+LOW_RAM_THRESHOLD_KIB = 576 * 1024
+_LIBC_MALLOC_TRIM: Optional[object] = None
+_LIBC_MALLOC_TRIM_INIT: bool = False
 
 
 class AlreadyRunningError(RuntimeError):
     """Другой экземпляр воркера уже держит блокировку."""
+
+
+def detect_total_mem_kib(meminfo_path: str = "/proc/meminfo") -> Optional[int]:
+    """Читает MemTotal из /proc/meminfo в КиБ (None вне Linux или при ошибке)."""
+    try:
+        with open(meminfo_path, "r", encoding="utf-8") as fh:
+            for line in fh:
+                if line.startswith("MemTotal:"):
+                    parts = line.split()
+                    if len(parts) >= 2 and parts[1].isdigit():
+                        return int(parts[1])
+    except OSError:
+        pass
+    return None
+
+
+def default_profile_for_host(total_mem_kib: Optional[int] = None) -> str:
+    """На роутерах с <=512 МиБ RAM по умолчанию выбирает профиль eco."""
+    mem = detect_total_mem_kib() if total_mem_kib is None else total_mem_kib
+    if mem is not None and mem <= LOW_RAM_THRESHOLD_KIB:
+        return "eco"
+    return "balanced"
+
+
+def trim_malloc_heap() -> bool:
+    """Возвращает ОС освобождённые арены glibc (Linux); на остальных платформах no-op."""
+    global _LIBC_MALLOC_TRIM, _LIBC_MALLOC_TRIM_INIT
+    if not sys.platform.startswith("linux"):
+        return False
+    if not _LIBC_MALLOC_TRIM_INIT:
+        _LIBC_MALLOC_TRIM_INIT = True
+        try:
+            libc = ctypes.CDLL("libc.so.6")
+            fn = getattr(libc, "malloc_trim", None)
+            if fn is not None:
+                fn.argtypes = [ctypes.c_size_t]
+                fn.restype = ctypes.c_int
+                _LIBC_MALLOC_TRIM = fn
+        except OSError:
+            _LIBC_MALLOC_TRIM = None
+    fn = _LIBC_MALLOC_TRIM
+    if fn is None:
+        return False
+    try:
+        return bool(fn(0))
+    except Exception:
+        return False
 
 
 def read_current_rss_kib() -> int:
@@ -162,8 +213,8 @@ class WorkerConfig:
     retention_interval_s: float = 3600.0
     freshness_s: float = 450.0
     max_rss_kib: int = 48 * 1024
-    max_seen_keys: int = 50000
-    max_buffer_points: int = 50000
+    max_seen_keys: int = 10000
+    max_buffer_points: int = 10000
     max_queue_size: int = 16
     min_free_bytes: int = 1024 * 1024
     log_maxlen: int = 200
@@ -412,6 +463,7 @@ class MonitoringWorker:
             self.collector.prune_seen(min(1000, self.config.max_seen_keys))
             result = self.raw_store.flush()
             gc.collect()
+            trim_malloc_heap()
             if not result.ok:
                 self._log("error", f"Буфер не сохранён, перезапуск отложен: {result.error}")
             self._log(
@@ -454,7 +506,7 @@ class MonitoringWorker:
         if mt == self._env_mtime:
             return
         self._env_mtime = mt
-        prof = "balanced"
+        prof = default_profile_for_host()
         try:
             with open(ep, "r", encoding="utf-8", errors="replace") as fh:
                 for line in fh:
@@ -656,6 +708,8 @@ class MonitoringWorker:
         if (mono_s - self._last_flush_mono) >= self.config.flush_interval_s:
             self.raw_store.flush()
             self._save_registry()
+            gc.collect()
+            trim_malloc_heap()
             self._last_flush_mono = mono_s
 
         # Периодическая агрегация и очистка
@@ -667,6 +721,8 @@ class MonitoringWorker:
                 now_s=int(now_s),
                 policy=self.policy,
             )
+            gc.collect()
+            trim_malloc_heap()
             self._last_retention_mono = mono_s
 
         self._write_heartbeat()
@@ -1142,7 +1198,8 @@ def main() -> int:
         except OSError:
             pass
     from monitoring.scheduler import ProfileSpec
-    prof_spec = ProfileSpec.preset(raw_prof if raw_prof in ("eco", "balanced", "intensive") else "balanced")
+    fallback_prof = default_profile_for_host()
+    prof_spec = ProfileSpec.preset(raw_prof if raw_prof in ("eco", "balanced", "intensive") else fallback_prof)
     poll_s = float(os.environ.get("MONITORING_POLL_INTERVAL", str(int(prof_spec.http_poll_s))))
     flush_s = float(os.environ.get("MONITORING_FLUSH_INTERVAL", "1800"))
     service_s = float(os.environ.get("MONITORING_SERVICE_INTERVAL", str(int(prof_spec.service_s))))
