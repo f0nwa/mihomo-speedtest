@@ -1596,6 +1596,20 @@ def make_handler(docroot, state_dir=None, runtime_dir=None, app_dir=None):
             paths = monitoring_api.default_paths()
             sub = rel[len("api/v1/monitoring/"):]
 
+            if sub == "group-options":
+                if self.command not in ("GET", "HEAD"):
+                    self._send_json_with_headers(
+                        405, {"error": "method_not_allowed"}, (("Allow", "GET, HEAD"),)
+                    )
+                    return
+                qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+                gname = (qs.get("group") or [""])[0]
+                sc, pl = monitoring_api.read_group_options(
+                    gname, data_dir=paths["data_dir"]
+                )
+                self._send_json(sc, pl)
+                return
+
             if sub in ("switch", "revert"):
                 if self.command != "POST":
                     self._send_json_with_headers(
@@ -1606,9 +1620,13 @@ def make_handler(docroot, state_dir=None, runtime_dir=None, app_dir=None):
                 if body is None:
                     return
                 if sub == "switch":
-                    sc, pl = monitoring_api.execute_manual_switch(body, data_dir=paths["data_dir"])
+                    sc, pl = monitoring_api.execute_manual_switch(
+                        body, data_dir=paths["data_dir"], runtime_dir=paths["runtime_dir"]
+                    )
                 else:
-                    sc, pl = monitoring_api.execute_manual_revert(body, data_dir=paths["data_dir"])
+                    sc, pl = monitoring_api.execute_manual_revert(
+                        body, data_dir=paths["data_dir"], runtime_dir=paths["runtime_dir"]
+                    )
                 self._send_json(sc, pl)
                 return
 
