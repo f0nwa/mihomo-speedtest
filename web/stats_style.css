@@ -1285,10 +1285,48 @@ button.small.ghost:hover{color:var(--text);border-color:var(--control-hover);bac
 .ab-dom{font-family:var(--font-mono);font-weight:700;font-size:14px;color:var(--text);word-break:break-all}
 .ab-meta{font-size:12px;color:var(--muted)}
 .ab-row-acts{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.subnav-badge{display:inline-flex;align-items:center;justify-content:center;min-width:18px;height:18px;padding:0 5px;border-radius:999px;background:var(--accent-bg);border:1px solid var(--accent-line);color:var(--accent);font-size:11px;font-weight:700;font-variant-numeric:tabular-nums}
+.mon-status-bar{display:flex;align-items:center;justify-content:space-between;gap:10px 14px;flex-wrap:wrap;padding:12px 16px;margin-bottom:14px;border:1px solid var(--card-border);border-radius:8px;background:var(--card)}
+.mon-status-bar-left{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0}
+.mon-status-meta{font-size:13px;color:var(--muted);line-height:1.45}
+.mon-status-meta a{color:var(--accent);text-decoration:none}
+.mon-status-meta a:hover{text-decoration:underline}
+.mon-kpi-btn{text-align:left;color:var(--text);cursor:pointer;font:inherit;transition:border-color .15s,background .15s}
+.mon-kpi-btn:hover{border-color:var(--control-hover);background:var(--hover)}
+.mon-kpi-btn.kpi-accent{border-color:var(--accent-line)}
+.mon-att-list{display:flex;flex-direction:column;gap:8px;margin-top:10px}
+.mon-att-row{display:flex;align-items:center;justify-content:space-between;gap:10px 14px;flex-wrap:wrap;padding:11px 14px;border:1px solid var(--line);border-radius:8px;background:var(--bg)}
+.mon-att-row.is-accent{border-color:var(--accent-line);background:linear-gradient(90deg,rgba(88,212,209,.08),rgba(28,46,47,.3))}
+.mon-att-row.is-warn{border-color:var(--bad-line)}
+.mon-att-row.radar-overview-banner{margin-bottom:0}
+.mon-att-main{display:flex;align-items:flex-start;gap:10px;min-width:0;flex:1 1 240px}
+.mon-att-main .mon-dot{margin-top:6px}
+.mon-att-title{font-weight:600;font-size:13.5px;line-height:1.35}
+.mon-att-sub{font-size:12.5px;color:var(--muted);margin-top:2px;line-height:1.4}
+.mon-dot{width:8px;height:8px;border-radius:999px;flex:0 0 auto;display:inline-block}
+.mon-dot-ok{background:var(--accent)}
+.mon-dot-warn{background:#fbbf24}
+.mon-dot-err{background:#f87171}
+.mon-drawer-panel{margin:12px 0;padding:12px 14px;border:1px solid var(--accent-line);border-radius:8px;background:var(--bg)}
+.mon-drawer-panel .mon-svc-add-bar{margin-top:0}
+.mon-sub-strip{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr));gap:10px;margin:10px 0 14px}
+.mon-sub-chip{text-align:left;padding:11px 13px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--text);cursor:pointer;display:flex;flex-direction:column;gap:6px;transition:border-color .15s,background .15s}
+.mon-sub-chip:hover{border-color:var(--control-hover);background:var(--hover)}
+.mon-sub-chip.on{border-color:var(--accent);background:var(--accent-bg)}
+.mon-sub-chip-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.mon-sub-chip-meta{font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
+.mon-tools-nav-card{padding-bottom:14px}
+.mon-seg-tabs{display:inline-flex;gap:4px;padding:6px;border:1px solid var(--line);border-radius:8px;background:var(--control);flex-wrap:wrap;margin-top:4px}
+.mon-seg-tab{min-height:32px;padding:5px 12px;border:0;border-radius:6px;background:transparent;color:var(--muted);font-size:13px;font-weight:500;cursor:pointer;white-space:nowrap}
+.mon-seg-tab:hover{color:var(--text)}
+.mon-seg-tab.on{background:var(--accent-bg);color:var(--accent);font-weight:600}
 @media (max-width:900px){
   .hc-row-main{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
 @media (max-width:660px){
+  .mon-seg-tabs{display:flex;width:100%}
+  .mon-seg-tab{flex:1 1 auto;text-align:center;min-height:40px}
+  .mon-status-bar{padding:12px}
   .mon-actions button,.mon-periods button,.mon-status-btns button,.hc-filters button,.radar-act-main button,.radar-act-sec button,.ab-row-acts button{min-height:44px}
   .mon-search,.mon-select{flex:1 1 100%}
   .mon-setting-item select{flex:0 0 auto}

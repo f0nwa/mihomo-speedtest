@@ -58,8 +58,10 @@ const { NAV_LAYOUT, PATH_ALIASES, canonicalPath, findNavPage } = fn();
 assert.strictEqual(NAV_LAYOUT.length, 6, 'должно быть 6 разделов');
 assert.strictEqual(PATH_ALIASES['/diag'], '/monitoring/tools');
 assert.strictEqual(PATH_ALIASES['/monitoring/diag'], '/monitoring/tools');
+assert.strictEqual(PATH_ALIASES['/monitoring/subscriptions'], '/monitoring/nodes');
 assert.strictEqual(canonicalPath('/diag'), '/monitoring/tools');
 assert.strictEqual(canonicalPath('/monitoring/diag/'), '/monitoring/tools');
+assert.strictEqual(canonicalPath('/monitoring/subscriptions'), '/monitoring/nodes');
 assert.strictEqual(canonicalPath('/'), '/');
 
 assert.strictEqual(findNavPage('/').section.id, 'stats');
@@ -70,9 +72,10 @@ assert.strictEqual(NAV_LAYOUT.find((s) => s.id === 'stats').pages.length, 3, 'в
 assert.strictEqual(findNavPage('/diag').section.id, 'monitoring');
 assert.strictEqual(findNavPage('/diag').page.path, '/monitoring/tools');
 assert.strictEqual(findNavPage('/monitoring').section.id, 'monitoring');
-assert.strictEqual(findNavPage('/monitoring/nodes').section.id, 'monitoring');
 assert.strictEqual(findNavPage('/monitoring/services').section.id, 'monitoring');
-assert.strictEqual(findNavPage('/monitoring/subscriptions').section.id, 'monitoring');
+assert.strictEqual(findNavPage('/monitoring/nodes').section.id, 'monitoring');
+assert.strictEqual(findNavPage('/monitoring/subscriptions').page.path, '/monitoring/nodes');
+assert.strictEqual(findNavPage('/monitoring/radar').section.id, 'monitoring');
 assert.strictEqual(findNavPage('/monitoring/incidents').section.id, 'monitoring');
 assert.strictEqual(findNavPage('/monitoring/tools').section.id, 'monitoring');
 assert.strictEqual(NAV_LAYOUT.find((s) => s.id === 'monitoring').pages.length, 6, 'в Мониторинге должно быть 6 подразделов');

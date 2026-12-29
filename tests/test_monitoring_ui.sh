@@ -71,6 +71,10 @@ grep -q 'sys-radar-ttl' "$ROOT/web/stats_app_settings.js" || fail "в stats_app_
 grep -q 'ab-panel{' "$ROOT/web/stats_style.css" || fail "в stats_style.css нет стилей .ab-panel"
 grep -q 'data-radar-domain' "$JS" || fail "в карточках радара нет якоря data-radar-domain для удержания прокрутки"
 grep -q 'openPickerDomain !== null' "$JS" || fail "фоновый опрос радара должен пропускать перерисовку при открытом выборе сервиса"
+grep -q 'mon-status-bar' "$JS" || fail "в Обзоре мониторинга должна быть компактная строка статуса .mon-status-bar"
+grep -q 'mon-sub-strip' "$JS" || fail "в Нодах должна быть встроенная полоса подписок .mon-sub-strip"
+grep -q 'mon-drawer-panel' "$JS" || fail "форма добавления адреса в Сервисах должна раскрываться в .mon-drawer-panel"
+grep -q 'mon-seg-tabs' "$JS" || fail "в Инструментах должен быть переключатель .mon-seg-tabs"
 
 command -v node >/dev/null 2>&1 || { echo "SKIP test_monitoring_ui (node): нет node"; echo "OK test_monitoring_ui"; exit 0; }
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
@@ -91,9 +95,10 @@ function eq(a, b, what) {
 
 eq(M.monitoringTabFromPath('/monitoring'), 'overview', 'route overview');
 eq(M.monitoringTabFromPath('/monitoring/'), 'overview', 'route overview trailing slash');
-eq(M.monitoringTabFromPath('/monitoring/nodes'), 'nodes', 'route nodes');
 eq(M.monitoringTabFromPath('/monitoring/services'), 'services', 'route services');
-eq(M.monitoringTabFromPath('/monitoring/subscriptions'), 'subscriptions', 'route subscriptions');
+eq(M.monitoringTabFromPath('/monitoring/nodes'), 'nodes', 'route nodes');
+eq(M.monitoringTabFromPath('/monitoring/subscriptions'), 'nodes', 'route subscriptions alias to nodes');
+eq(M.monitoringTabFromPath('/monitoring/radar'), 'radar', 'route radar');
 eq(M.monitoringTabFromPath('/monitoring/incidents'), 'incidents', 'route incidents');
 eq(M.monitoringTabFromPath('/monitoring/tools'), 'tools', 'route tools');
 eq(M.monitoringTabFromPath('/stats'), null, 'route non-monitoring');

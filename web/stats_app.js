@@ -31,9 +31,9 @@ export var NAV_LAYOUT = [
   ] },
   { id: 'monitoring', title: 'Мониторинг', pages: [
     { path: '/monitoring', label: 'Обзор', title: 'Мониторинг' },
-    { path: '/monitoring/nodes', label: 'Ноды', title: 'Мониторинг: Ноды' },
     { path: '/monitoring/services', label: 'Сервисы', title: 'Мониторинг: Сервисы' },
-    { path: '/monitoring/subscriptions', label: 'Подписки', title: 'Мониторинг: Подписки' },
+    { path: '/monitoring/nodes', label: 'Ноды', title: 'Мониторинг: Ноды' },
+    { path: '/monitoring/radar', label: 'Радар', title: 'Мониторинг: Радар' },
     { path: '/monitoring/incidents', label: 'Инциденты', title: 'Мониторинг: Инциденты' },
     { path: '/monitoring/tools', label: 'Инструменты', title: 'Мониторинг: Инструменты' }
   ] },
@@ -60,7 +60,8 @@ export var NAV_LAYOUT = [
 // Старые адреса (закладки, ссылки из уведомлений) открывают новые страницы.
 export var PATH_ALIASES = {
   '/diag': '/monitoring/tools',
-  '/monitoring/diag': '/monitoring/tools'
+  '/monitoring/diag': '/monitoring/tools',
+  '/monitoring/subscriptions': '/monitoring/nodes'
 };
 
 export function canonicalPath(path) {
