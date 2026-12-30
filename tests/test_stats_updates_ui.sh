@@ -37,7 +37,10 @@ grep -q "update-console" "$CSS" || fail "п.3: в CSS нет стиля мини
 # 4. полный список файлов больше не выводится - вместо него текст релиза.
 ! grep -q "buildFilesTable" "$FILE" || fail "п.4: buildFilesTable больше не должен использоваться"
 grep -q "lc.notes" "$FILE" || fail "п.4: раздел не показывает notes (текст релиза)"
-grep -q "card(available ? 'Что нового' : 'Что нового в установленной версии')" "$FILE" || fail "п.4: нет карточки 'Что нового'"
+grep -q "available ? 'Что нового' : 'Что нового в установленной версии'" "$FILE" || fail "п.4: нет блока 'Что нового'"
+grep -q "settings-layout upd-settings-layout" "$FILE" || fail "раздел обновлений должен использовать двухколоночную сетку settings-layout"
+grep -q "upd-chan-grid" "$FILE" || fail "выбор канала обновлений должен использовать карточки upd-chan-grid"
+grep -q "settings-mobile-guide" "$FILE" || fail "нет мобильной памятки settings-mobile-guide"
 
 # 5. бейдж - синий, мигает (CSS), доступность обновления учитывает 'missing'.
 count=$(grep -c "f.state === 'missing'" "$FILE")
