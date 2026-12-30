@@ -558,6 +558,19 @@ lock_plans() {
     rm -rf "$REAP_LOCK" || die 'Не удалось завершить очистку блокировки'
     REAP_LOCK=
   fi
+  # После публикации PID новый подбор уже не стартует. Даём текущей ноде
+  # завершить основной и контрольный запросы (до 5,5 с каждый).
+  hc_file=${MONITORING_RUNTIME_DIR:-$TMPROOT/mihomo-speedtest-monitoring}/host_check.json
+  hc_wait=0
+  while [ -f "$hc_file" ] && [ ! -L "$hc_file" ]; do
+    hc_pid=$(sed -n 's/.*"pid":\([0-9][0-9]*\).*/\1/p' "$hc_file" 2>/dev/null) || break
+    [ -n "$hc_pid" ] && kill -0 "$hc_pid" 2>/dev/null || break
+    if [ "$hc_wait" -ge 12 ]; then
+      die 'Проверка хоста не завершилась, повторите позже'
+    fi
+    sleep 1
+    hc_wait=$((hc_wait + 1))
+  done
 }
 transaction_result() {
   case $cmd in apply) result_status=applied ;; rollback-last) result_status=rolled-back ;; recover) result_status=recovered ;; esac
