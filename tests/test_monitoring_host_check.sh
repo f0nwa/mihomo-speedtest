@@ -109,6 +109,35 @@ cands_node, _, cerr = select_candidates(
 )
 assert cerr is None and len(cands_node) == 1 and cands_node[0].provider == "sub_eu"
 
+# Служебная запись не занимает лимит даже при высшем рейтинге или выборе в группе.
+builtins_map = {
+    "COMPATIBLE": {"type": "Compatible", "alive": True},
+    "alias": {"type": "Compatible", "alive": True},
+    "Compatible-DE": {"type": "Vless", "alive": True},
+    "Test": {"type": "Selector", "now": "COMPATIBLE", "all": ["COMPATIBLE", "alias", "Compatible-DE"]},
+    FAST_POOL_NAME: {"type": "URLTest", "now": "COMPATIBLE", "all": ["COMPATIBLE", "Compatible-DE"]},
+}
+builtins_providers = {"providers": {"sub": {"vehicleType": "HTTP", "proxies": [
+    {"name": "compatible", "alive": True},
+    {"name": "internal", "type": "Compatible", "alive": True},
+    {"name": "Real", "type": "Vless", "alive": True},
+]}}}
+selection = dict(proxies_map=builtins_map, providers_payload=builtins_providers,
+                 limit=1, rating_by_name={"COMPATIBLE": 100, "alias": 99, "compatible": 98, "internal": 97})
+for scope, target, expected, total in (
+    ("all_alive", "", "Compatible-DE", 2), ("group", "Test", "Compatible-DE", 1),
+    ("fast", "", "Compatible-DE", 1), ("provider", "sub", "Real", 1),
+):
+    picks, info, err = select_candidates(scope=scope, target=target, **selection)
+    assert not err and [c.name for c in picks] == [expected], (scope, picks, err)
+    assert info["all_candidates_count"] == total, (scope, info)
+for name in ("COMPATIBLE", "alias", "compatible", "internal"):
+    picks, info, err = select_candidates(scope="node", target=name, **selection)
+    assert err and not picks and info["all_candidates_count"] == 0, name
+options = collect_host_check_meta(builtins_map, builtins_providers)
+assert [n["name"] for n in options["nodes"]] == ["Compatible-DE", "Real"]
+assert options["providers"] == [{"name": "sub", "count": 1}]
+
 # 4. Пробы и ранжирование (ok / blocked / dead / unknown + is_best)
 def fake_probe(name, provider, url):
     if "generate_204" in url:
