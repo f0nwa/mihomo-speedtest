@@ -74,6 +74,8 @@ grep -q 'sys-radar-ttl' "$ROOT/web/stats_app_settings.js" || fail "в stats_app_
 grep -q 'mon-settings-layout' "$ROOT/web/stats_app_settings.js" || fail "в stats_app_settings.js нет двухколоночной раскладки Мониторинга"
 grep -q 'radar-panels' "$ROOT/web/stats_app_settings.js" || fail "в stats_app_settings.js нет панелей радара radar-panels"
 grep -q 'radar-panels' "$ROOT/web/stats_style.css" || fail "в stats_style.css нет стиля radar-panels"
+grep -q 'notif-settings-layout' "$ROOT/web/stats_app_settings.js" || fail "в stats_app_settings.js нет двухколоночной раскладки Уведомлений"
+grep -q 'notif-channels' "$ROOT/web/stats_style.css" || fail "в stats_style.css нет стиля notif-channels"
 grep -q 'ab-panel{' "$ROOT/web/stats_style.css" || fail "в stats_style.css нет стилей .ab-panel"
 grep -q 'data-radar-domain' "$JS" || fail "в карточках радара нет якоря data-radar-domain для удержания прокрутки"
 grep -q 'openPickerDomain !== null' "$JS" || fail "фоновый опрос радара должен пропускать перерисовку при открытом выборе сервиса"
