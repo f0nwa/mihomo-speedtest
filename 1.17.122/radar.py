@@ -57,6 +57,7 @@ MAX_SEEN_CONN_IDS = 512
 MAX_COOLDOWNS = 512
 MAX_HOST_COOLDOWNS = 512
 MAX_EVENTS_PER_CANDIDATE = 32
+MAX_SOURCE_IPS_PER_FINDING = 5
 CHUNK_SIZE = 16384
 
 DEFAULT_MIN_FAILURES = 3
@@ -183,7 +184,7 @@ _DNS_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 _LOG_DIAL_ERR_RE = re.compile(
     r"^\[(?P<net>TCP|UDP)\]\s+dial\s+(?P<outbound>\S+)\s+"
     r"\(match\s+(?P<rule>[^/)]+)(?:/(?P<payload>[^)]*))?\)\s+"
-    r"\S+\s+-->\s+(?P<dst>\S+)\s+error:\s*(?P<err>.+)$",
+    r"(?P<src>\S+)\s+-->\s+(?P<dst>\S+)\s+error:\s*(?P<err>.+)$",
     re.IGNORECASE,
 )
 
@@ -205,6 +206,7 @@ class RadarSignal:
     ts_mono: float
     conn_id: str = ""
     source_group: str = ""
+    source_ip: str = ""
 
 
 @dataclass(frozen=True)
@@ -219,6 +221,7 @@ class RadarTrigger:
     trigger_kind: str  # "dial_error" | "tls_freeze" | "mixed"
     last_detail: str
     source_group: str = ""
+    source_ips: Tuple[str, ...] = ()
 
 
 @dataclass
@@ -226,9 +229,9 @@ class _CandidateWindow:
     base_domain: str
     sample_host: str
     source_group: str = ""
-    events: Deque[Tuple[float, str, str, str]] = field(
+    events: Deque[Tuple[float, str, str, str, str]] = field(
         default_factory=lambda: deque(maxlen=MAX_EVENTS_PER_CANDIDATE)
-    )  # (ts_mono, kind, host, detail)
+    )  # (ts_mono, kind, host, detail, source_ip)
     last_seen_mono: float = 0.0
 
 
@@ -250,6 +253,26 @@ def _split_host_port(raw: str) -> Tuple[str, Optional[int]]:
         if port_s.isdigit():
             return host, int(port_s)
     return text, None
+
+
+def _normalize_source_ip(raw: Any) -> str:
+    """Извлекает и валидирует IP устройства-источника (без порта); пусто для невалидных."""
+    if not isinstance(raw, str):
+        return ""
+    text = raw.strip()
+    if not text:
+        return ""
+    host, _ = _split_host_port(text)
+    host = host.strip().split("%", 1)[0]
+    if not host:
+        return ""
+    try:
+        ip_obj = ipaddress.ip_address(host)
+    except ValueError:
+        return ""
+    if ip_obj.is_unspecified:
+        return ""
+    return str(ip_obj)
 
 
 def normalize_domain(raw: Any) -> Optional[str]:
@@ -509,6 +532,7 @@ def parse_mihomo_warning_log_line(
     detail = m.group("err").strip()[:160]
     ts = time.monotonic() if now_mono is None else float(now_mono)
     src_grp = "" if rule_name == "match" else (rule_payload or rule_name)
+    src_ip = _normalize_source_ip(m.group("src"))
     return RadarSignal(
         host=host,
         port=dst_port,
@@ -516,6 +540,7 @@ def parse_mihomo_warning_log_line(
         detail=detail or "dial DIRECT error",
         ts_mono=ts,
         source_group=src_grp,
+        source_ip=src_ip,
     )
 
 
@@ -619,6 +644,7 @@ def extract_stalled_connections(
         # (ограниченный 120 с, чтобы долго висящие сессии не выпадали из окна).
         rel_ts = mono - min(max(0.0, age_s), 120.0)
         conn_id = str(item.get("id") or "")
+        src_ip = _normalize_source_ip(meta.get("sourceIP"))
         staged.append((
             start_ts,
             RadarSignal(
@@ -629,6 +655,7 @@ def extract_stalled_connections(
                 ts_mono=rel_ts,
                 conn_id=conn_id,
                 source_group=source_group,
+                source_ip=src_ip,
             ),
         ))
     staged.sort(key=lambda pair: pair[0])
@@ -1144,7 +1171,7 @@ class RadarDetector:
         while cand.events and cand.events[0][0] < cutoff:
             cand.events.popleft()
 
-        cand.events.append((now, signal.kind, host, signal.detail))
+        cand.events.append((now, signal.kind, host, signal.detail, _normalize_source_ip(signal.source_ip)))
         cand.sample_host = host
         if signal.source_group:
             cand.source_group = signal.source_group
@@ -1160,6 +1187,15 @@ class RadarDetector:
 
         kinds = {ev[1] for ev in cand.events}
         trigger_kind = "mixed" if len(kinds) > 1 else next(iter(kinds))
+        src_ips: List[str] = []
+        seen_ips: Set[str] = set()
+        for ev in reversed(cand.events):
+            sip = ev[4]
+            if sip and sip not in seen_ips:
+                seen_ips.add(sip)
+                src_ips.append(sip)
+                if len(src_ips) >= MAX_SOURCE_IPS_PER_FINDING:
+                    break
         trigger = RadarTrigger(
             base_domain=base,
             sample_host=cand.sample_host,
@@ -1169,6 +1205,7 @@ class RadarDetector:
             trigger_kind=trigger_kind,
             last_detail=cand.events[-1][3],
             source_group=cand.source_group,
+            source_ips=tuple(src_ips),
         )
         self._triggers_count += 1
         self.mark_cooldown(base, self.cooldown_s, now_mono=now)
@@ -1382,7 +1419,7 @@ def _query_udp_dns_single(
     host: str,
     qtype: int,
     *,
-    timeout_s: float = 2.0,
+    timeout_s: float = 6.0,
     port: int = 53,
 ) -> str:
     txid = random.randint(1, 65534)
@@ -1442,7 +1479,7 @@ def query_local_dns_status(
     host: str,
     *,
     servers: Optional[Sequence[str]] = None,
-    timeout_s: float = 2.0,
+    timeout_s: float = 6.0,
 ) -> str:
     """Проверяет статус хоста через локальный системный DNS (UDP RFC 1035)."""
     norm = normalize_domain(host)
@@ -1625,6 +1662,7 @@ class RadarFinding:
     checked_nodes: int = 0
     probe_note: str = ""
     source_group: str = ""
+    source_ips: Tuple[str, ...] = ()
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -1647,6 +1685,7 @@ class RadarFinding:
             "checked_nodes": self.checked_nodes,
             "probe_note": self.probe_note,
             "source_group": self.source_group,
+            "source_ips": list(self.source_ips),
         }
 
 
@@ -1719,6 +1758,7 @@ def verify_radar_trigger(
                 checked_nodes=0,
                 probe_note="Хост не существует в DNS (перебор нод пропущен)",
                 source_group=trigger.source_group,
+                source_ips=trigger.source_ips,
             )
         if dns_status == "local_nxdomain_blocked":
             direct_detail = f"{direct_detail} (локальный NXDOMAIN, независимый DNS вернул IP)"
@@ -1770,6 +1810,7 @@ def verify_radar_trigger(
                 checked_nodes=checked,
                 probe_note="Ступень 1: подтверждено за 1 запрос к общему обходу",
                 source_group=trigger.source_group,
+                source_ips=trigger.source_ips,
             )
 
     if cancel_fn and cancel_fn():
@@ -1840,6 +1881,7 @@ def verify_radar_trigger(
             checked_nodes=total_checked,
             probe_note=f"Ступень 2: общий обход не подошёл, найдена рабочая нода за {stage2_checked} проб",
             source_group=trigger.source_group,
+            source_ips=trigger.source_ips,
         )
 
     return RadarFinding(
@@ -1857,6 +1899,7 @@ def verify_radar_trigger(
         checked_nodes=total_checked,
         probe_note=f"Не ответил ни напрямую, ни через {stage2_checked} живых нод - вероятно, сервер недоступен сам по себе",
         source_group=trigger.source_group,
+        source_ips=trigger.source_ips,
     )
 
 
@@ -2449,6 +2492,15 @@ class RadarRuntime:
                 if not base:
                     continue
                 prev = self._findings.get(base) or {}
+                prev_ips: List[str] = []
+                raw_ips = prev.get("source_ips")
+                if isinstance(raw_ips, list):
+                    for ip_item in raw_ips:
+                        nip = _normalize_source_ip(ip_item)
+                        if nip and nip not in prev_ips:
+                            prev_ips.append(nip)
+                            if len(prev_ips) >= MAX_SOURCE_IPS_PER_FINDING:
+                                break
                 trig = RadarTrigger(
                     base_domain=base,
                     sample_host=sample,
@@ -2457,6 +2509,8 @@ class RadarRuntime:
                     last_seen_mono=mono_s,
                     trigger_kind=str(prev.get("trigger_kind") or "dial_error"),
                     last_detail=str(prev.get("trigger_detail") or "Ручная перепроверка"),
+                    source_group=str(prev.get("source_group") or ""),
+                    source_ips=tuple(prev_ips),
                 )
                 self._enqueue_trigger_unlocked(trig, front=True)
 

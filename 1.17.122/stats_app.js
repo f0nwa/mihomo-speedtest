@@ -98,6 +98,20 @@ export function findNavPage(path) {
   return { section: NAV_LAYOUT[0], page: NAV_LAYOUT[0].pages[0] };
 }
 
+export function buildZashboardUrl(info, hostname) {
+  if (!info || typeof info !== 'object') { return null; }
+  var port = Number(info.port);
+  if (!port || Math.floor(port) !== port || port < 1 || port > 65535) { return null; }
+  var path = (typeof info.path === 'string' && info.path.charAt(0) === '/') ? info.path : '/ui/';
+  var host = String(hostname || '').trim();
+  if (host.toLowerCase() === 'speedtest.home.arpa' && typeof info.local_host === 'string' && info.local_host) {
+    host = info.local_host.trim();
+  }
+  if (!host) { return null; }
+  if (host.indexOf(':') >= 0 && host.charAt(0) !== '[') { host = '[' + host + ']'; }
+  return 'http://' + host + ':' + port + path;
+}
+
 var subNav = document.getElementById('subNav');
 var subNavWrap = document.getElementById('subNavWrap');
 var brandLogo = document.getElementById('brandLogo');
@@ -283,6 +297,27 @@ function fmtUptime(sec) {
 
 function fmtPercent(v) { return (v === null || v === undefined) ? '-' : (v + '%'); }
 
+function updateZashboardLink(info) {
+  var link = document.getElementById('zashTopBtn');
+  if (!link) { return; }
+  if (!session.auth) {
+    link.hidden = true;
+    link.setAttribute('href', '#');
+    link.removeAttribute('title');
+    return;
+  }
+  var url = buildZashboardUrl(info, location.hostname);
+  if (url) {
+    link.setAttribute('href', url);
+    link.setAttribute('title', 'Открыть Zashboard (' + url + ')');
+    link.hidden = false;
+  } else {
+    link.hidden = true;
+    link.setAttribute('href', '#');
+    link.removeAttribute('title');
+  }
+}
+
 var footerBusy = false;
 var footerTime = 0;
 function refreshSystemFooter() {
@@ -293,6 +328,7 @@ function refreshSystemFooter() {
   fetchJson('/api/system').then(function (data) {
     footerTime = Date.now();
     if (!session.auth) { return; }
+    updateZashboardLink(data.zashboard);
     var fw = data.release_version ? ('FIRMWARE v' + data.release_version) : 'FIRMWARE -';
     els.left.textContent = fw + ' \u00b7 UPTIME ' + fmtUptime(data.uptime_seconds);
     var mihomo = data.mihomo_active === true ? 'активен'
@@ -339,6 +375,7 @@ function setAuthenticatedUi(authenticated) {
     resetMonitoringFilters();
     resetUpdatesBadge();
     setSubNavHidden(true);
+    updateZashboardLink(null);
   }
   logoutBtn.hidden = !authenticated;
   if (authenticated) { startSystemFooterPolling(); } else { stopSystemFooterPolling(); }

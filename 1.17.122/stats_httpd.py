@@ -406,7 +406,83 @@ def _process_running(proc, name):
     return False
 
 
-def system_status(proc=None, manifest=None, cpu_delay=None, sleep=time.sleep):
+def _strip_yaml_scalar(raw):
+    val = raw.strip()
+    if not val:
+        return ""
+    if val[0] in ("'", '"') and len(val) >= 2:
+        quote = val[0]
+        end = val.find(quote, 1)
+        if end != -1:
+            return val[1:end].strip()
+    hash_pos = val.find(" #")
+    if hash_pos != -1:
+        val = val[:hash_pos].strip()
+    elif val.startswith("#"):
+        return ""
+    return val.strip("'\"")
+
+
+def _parse_controller_port(raw):
+    val = _strip_yaml_scalar(raw)
+    if not val:
+        return None
+    if val.startswith("["):
+        end = val.find("]")
+        if end == -1 or end + 1 >= len(val) or val[end + 1] != ":":
+            return None
+        host = val[1:end].strip().lower()
+        port_str = val[end + 2:].strip()
+    else:
+        if ":" not in val:
+            return None
+        host, port_str = val.rsplit(":", 1)
+        host = host.strip().lower()
+        port_str = port_str.strip()
+    if host in ("127.0.0.1", "localhost", "::1"):
+        return None
+    if not port_str.isdigit():
+        return None
+    port = int(port_str)
+    if port < 1 or port > 65535:
+        return None
+    return port
+
+
+def _zashboard_info(config_path=None, data_dir=None):
+    config_path = config_path or os.environ.get("CONFIG") or os.path.join(
+        os.environ.get("MIHOMO_DIR", "/opt/etc/mihomo"), "config.yaml"
+    )
+    text = _read_text(config_path)
+    if not text:
+        return None
+    controller_port = None
+    external_ui = ""
+    for line in text.splitlines():
+        if not line or line[0] in (" ", "\t", "#"):
+            continue
+        if line.startswith("external-controller:"):
+            controller_port = _parse_controller_port(line.split(":", 1)[1])
+        elif line.startswith("external-ui:"):
+            external_ui = _strip_yaml_scalar(line.split(":", 1)[1])
+    if not controller_port or not external_ui:
+        return None
+    local_host = None
+    state_path = os.environ.get("LOCAL_DNS_MIHOMO_STATE_FILE") or os.path.join(
+        data_dir or os.environ.get("DIR", "/opt/etc/mihomo-speedtest"),
+        ".local-dns-mihomo-state",
+    )
+    state_text = _read_text(state_path)
+    if state_text and re.fullmatch(r"192\.168\.\d{1,3}\.1", state_text.strip()):
+        local_host = "mi.home.arpa"
+    return {
+        "port": controller_port,
+        "path": "/ui/",
+        "local_host": local_host,
+    }
+
+
+def system_status(proc=None, manifest=None, cpu_delay=None, sleep=time.sleep, config_path=None, data_dir=None):
     proc = proc or os.environ.get("STATS_PROC_DIR", "/proc")
     if manifest is None:
         manifest = os.environ.get("INSTALLED_MANIFEST_PATH") or os.path.join(
@@ -425,6 +501,7 @@ def system_status(proc=None, manifest=None, cpu_delay=None, sleep=time.sleep):
         "cpu_percent": _cpu_percent(proc, cpu_delay, sleep),
         "mem_percent": _mem_percent(proc),
         "mihomo_active": _process_running(proc, "mihomo"),
+        "zashboard": _zashboard_info(config_path=config_path, data_dir=data_dir),
     }
 
 
