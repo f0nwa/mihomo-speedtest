@@ -897,91 +897,66 @@ export function renderSettingsMonitoring() {
 
       // 3. Радар новых недоступных адресов (Этап А + Этап Б)
       var abCfg = (radarCfg && radarCfg.auto_bypass) || { enabled: false, ttl_h: 24, provider_ready: false };
-      var radCard = card('Радар новых недоступных адресов');
-      var radSwitchLbl = el('label', 'cx-check-row radar-switch-lbl');
-      var radToggle = el('input');
-      radToggle.type = 'checkbox';
-      radToggle.checked = !!radarCfg.enabled;
-      radSwitchLbl.appendChild(radToggle);
-      radSwitchLbl.appendChild(el('span', null, 'Включить фоновый радар (Этап А, без автоправки config.yaml)'));
-      radCard.appendChild(radSwitchLbl);
-      radCard.appendChild(el(
-        'p',
-        'hint',
-        'Замечает новые сайты из MATCH -> DIRECT при серии ошибок или зависаний TLS, проверяет DIRECT и подбирает обход в памяти (0 записей на USB). Домены .ru/.рф/.su/.by/.kz и локальные адреса исключены.'
-      ));
-
-      var abSwitchLbl = el('label', 'cx-check-row radar-switch-lbl');
-      var abToggle = el('input');
-      abToggle.id = 'sys-radar-ab-toggle';
-      abToggle.type = 'checkbox';
-      abToggle.checked = !!abCfg.enabled;
-      abSwitchLbl.appendChild(abToggle);
-      abSwitchLbl.appendChild(el('span', null, 'Временно пускать подтверждённые находки в «Заблок. сервисы» на лету (Этап Б)'));
-      radCard.appendChild(abSwitchLbl);
-      radCard.appendChild(el(
-        'p',
-        'hint',
-        'Работает только для новых доменов из MATCH -> DIRECT с подтверждённым вердиктом «общий обход». Не трогает .ru/.рф, локальные зоны и группы, вручную направленные в DIRECT.'
-      ));
-
-      var radFields = el('div', 'radar-sys-fields');
-      var f1 = el('div', 'radar-sys-field');
-      var l1 = el('label', null, 'Порог срабатывания (ошибок подряд)');
-      l1.htmlFor = 'sys-radar-minfail';
-      var s1 = el('select');
-      s1.id = 'sys-radar-minfail';
-      [['2', '2 сбоя'], ['3', '3 сбоя (рекомендуется)'], ['5', '5 сбоев (строже)']].forEach(function (it) {
-        var o = el('option', null, it[1]);
-        o.value = it[0];
-        if (Number(radarCfg.min_failures || 3) === Number(it[0])) { o.selected = true; }
-        s1.appendChild(o);
-      });
-      f1.appendChild(l1);
-      f1.appendChild(s1);
-      radFields.appendChild(f1);
-
-      var f2 = el('div', 'radar-sys-field');
-      var l2 = el('label', null, 'Окно наблюдения');
-      l2.htmlFor = 'sys-radar-win';
-      var s2 = el('select');
-      s2.id = 'sys-radar-win';
-      [['120', '2 минуты'], ['180', '3 минуты (рекомендуется)'], ['300', '5 минут']].forEach(function (it) {
-        var o = el('option', null, it[1]);
-        o.value = it[0];
-        if (Number(radarCfg.window_s || 180) === Number(it[0])) { o.selected = true; }
-        s2.appendChild(o);
-      });
-      f2.appendChild(l2);
-      f2.appendChild(s2);
-      radFields.appendChild(f2);
-
-      var f3 = el('div', 'radar-sys-field');
-      var l3 = el('label', null, 'Срок жизни временного правила (TTL)');
-      l3.htmlFor = 'sys-radar-ttl';
-      var s3 = el('select');
-      s3.id = 'sys-radar-ttl';
-      [['6', '6 часов'], ['24', '24 часа (рекомендуется)'], ['72', '72 часа (3 дня)']].forEach(function (it) {
-        var o = el('option', null, it[1]);
-        o.value = it[0];
-        if (Number(abCfg.ttl_h || 24) === Number(it[0])) { o.selected = true; }
-        s3.appendChild(o);
-      });
-      f3.appendChild(l3);
-      f3.appendChild(s3);
-      radFields.appendChild(f3);
-
-      var f4 = el('div', 'radar-sys-field');
-      f4.appendChild(el('label', null, 'Статус правила в Mihomo'));
-      var stWrap = el('div', 'radar-sys-status');
-      stWrap.appendChild(el(
+      var radCard = card();
+      var radHead = el('div', 'radar-head');
+      radHead.appendChild(el('h2', null, 'Радар новых недоступных адресов'));
+      radHead.appendChild(el(
         'span',
         'mon-pill ' + (abCfg.provider_ready ? 'mon-pill-ok' : 'mon-pill-warn'),
         abCfg.provider_ready ? 'mst_auto_bypass подключён' : 'Нет правила в config.yaml (схема 17)'
       ));
-      f4.appendChild(stWrap);
-      radFields.appendChild(f4);
-      radCard.appendChild(radFields);
+      radCard.appendChild(radHead);
+      var groups = el('div', 'radar-sys-groups');
+      radCard.appendChild(groups);
+
+      function radarGroup(title, hint, enabled) {
+        var group = el('div', 'radar-sys-group');
+        var label = el('label', 'cx-check-row radar-switch-lbl');
+        var toggle = el('input');
+        toggle.type = 'checkbox';
+        toggle.checked = !!enabled;
+        label.appendChild(toggle);
+        var text = el('span', null, title);
+        text.appendChild(el('span', 'hint', hint));
+        label.appendChild(text);
+        group.appendChild(label);
+        var fields = el('div', 'radar-sys-fields');
+        group.appendChild(fields);
+        groups.appendChild(group);
+        return { toggle: toggle, fields: fields };
+      }
+
+      function radarSelect(group, id, label, choices, current) {
+        var field = el('div', 'radar-sys-field');
+        var caption = el('label', null, label);
+        caption.htmlFor = id;
+        var select = el('select');
+        select.id = id;
+        choices.forEach(function (it) {
+          var option = el('option', null, it[1]);
+          option.value = String(it[0]);
+          option.selected = Number(current) === it[0];
+          select.appendChild(option);
+        });
+        field.appendChild(caption);
+        field.appendChild(select);
+        group.fields.appendChild(field);
+        return select;
+      }
+
+      var radar = radarGroup('Включить фоновый радар',
+        'При сбоях или зависании TLS радар проверяет новые адреса из MATCH → DIRECT и ищет обход в памяти. Не меняет config.yaml и не пишет на USB. Пропускает локальные адреса и домены .ru, .рф, .su, .by и .kz.',
+        radarCfg.enabled);
+      var bypass = radarGroup('Временно направлять найденные домены в «Заблок. сервисы»',
+        'Только для новых доменов с вердиктом «Общий обход». Правила, которые вы вручную направили в DIRECT, сохранятся.',
+        abCfg.enabled);
+      bypass.toggle.id = 'sys-radar-ab-toggle';
+      var failures = radarSelect(radar, 'sys-radar-minfail', 'Ошибок подряд',
+        [[2, '2 сбоя'], [3, '3 сбоя (рекомендуется)'], [5, '5 сбоев (строже)']], radarCfg.min_failures || 3);
+      var windowSize = radarSelect(radar, 'sys-radar-win', 'Окно наблюдения',
+        [[120, '2 минуты'], [180, '3 минуты (рекомендуется)'], [300, '5 минут']], radarCfg.window_s || 180);
+      var ttl = radarSelect(bypass, 'sys-radar-ttl', 'Срок правила (TTL)',
+        [[6, '6 часов'], [24, '24 часа (рекомендуется)'], [72, '72 часа (3 дня)']], abCfg.ttl_h || 24);
 
       var radAct = el('div', 'mon-actions');
       var radSaveBtn = el('button', 'submit', 'Сохранить настройки радара');
@@ -997,11 +972,11 @@ export function renderSettingsMonitoring() {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            enabled: !!radToggle.checked,
-            min_failures: Number(s1.value || 3),
-            window_s: Number(s2.value || 180),
-            auto_bypass_enabled: !!abToggle.checked,
-            auto_bypass_ttl_h: Number(s3.value || 24)
+            enabled: radar.toggle.checked,
+            min_failures: Number(failures.value || 3),
+            window_s: Number(windowSize.value || 180),
+            auto_bypass_enabled: bypass.toggle.checked,
+            auto_bypass_ttl_h: Number(ttl.value || 24)
           })
         }).then(function (resp) {
           busyRadar = false;
