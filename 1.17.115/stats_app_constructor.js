@@ -5,7 +5,7 @@
 // перезапуск, автооткат; состояние пишется только после успеха.
 // См. docs/superpowers/specs/2026-10-05-config-constructor-design.md, п. 3-4.
 
-import { app, card, clearApp, el, fetchJson, nextView, readings, setLoading, showError, viewGuard } from './app-core.js';
+import { app, clearApp, el, fetchJson, nextView, readings, setLoading, showError, viewGuard } from './app-core.js';
 import { createModules, parseWords } from './app-constructor-modules-model.js';
 import { buildDevice, createLayout, createModuleCards, plural } from './app-constructor-modules.js';
 import { ROUTES, createModel, parseTemplateBase, parseCatalog, parseCatalogDate, searchCatalog, parseIconCatalog, searchIcons, stateBody } from './app-constructor-model.js';
@@ -238,8 +238,30 @@ export function renderConstructor(modeBar, opts) {
         (model.blockQuic(s.id) ? ' · QUIC заблокирован' : '');
     }
 
-    var head = card('Конструктор конфига');
-    head.appendChild(el('p', 'hint', 'Правки собираются в черновик, перед применением конфиг проверяется mihomo -t, прежняя версия уходит в бэкап.'));
+    var head = el('section', 'cx-head');
+    head.setAttribute('aria-label', 'Конструктор конфига');
+    var bar = el('div', 'cx-topbar');
+    var chList = el('ul', 'config-fixes');
+    var chOut = el('div');
+    var help = el('p', 'hint cx-help', 'Правки остаются в черновике. Перед применением Mihomo проверяет конфиг командой mihomo -t. Предыдущая версия сохраняется в резервной копии.');
+    help.id = 'cx-apply-help';
+    help.hidden = true;
+    var helpBtn = button('?', 'help-q');
+    helpBtn.setAttribute('aria-label', 'Как применяются изменения');
+    helpBtn.setAttribute('aria-controls', help.id);
+    helpBtn.setAttribute('aria-expanded', 'false');
+    function toggleHelp() {
+      help.hidden = !help.hidden;
+      helpBtn.setAttribute('aria-expanded', String(!help.hidden));
+    }
+    helpBtn.addEventListener('click', toggleHelp);
+    helpBtn.addEventListener('keydown', function (ev) {
+      if (ev.key === 'Escape' && !help.hidden) { toggleHelp(); }
+    });
+    head.appendChild(bar);
+    head.appendChild(chList);
+    head.appendChild(chOut);
+    head.appendChild(help);
     var msgBox = el('div');
     head.appendChild(msgBox);
     if (radarAddedCount > 0) {
@@ -278,15 +300,15 @@ export function renderConstructor(modeBar, opts) {
     }
     var chStatus = el('span', 'cx-status hint config-status');
     chStatus.setAttribute('role', 'status');
-    var chList = el('ul', 'config-fixes');
     var diffBtn = button('Показать изменения', 'submit secondary');
     var resetBtn = button('Отменить', 'submit secondary');
     var applyBtn = button('Проверить и применить', 'submit');
-    diffBtn.hidden = true;
-    resetBtn.hidden = true;
-    var bar = el('div', 'cx-topbar');
-    bar.appendChild(chStatus); bar.appendChild(el('span', 'xk-grow'));
-    bar.appendChild(diffBtn); bar.appendChild(resetBtn);
+    var stateRow = el('div', 'cx-state');
+    stateRow.appendChild(chStatus); stateRow.appendChild(helpBtn);
+    var edits = el('div', 'cx-edits');
+    edits.appendChild(diffBtn); edits.appendChild(resetBtn);
+    var actions = el('div', 'cx-actions');
+    bar.appendChild(stateRow); bar.appendChild(edits); bar.appendChild(actions);
     // Те же две операции шаблона, что на панели YAML-режима, убраны в дропдаун
     // под стандартной кнопкой «Шаблон ▾».
     if (opts.templateAction) {
@@ -334,14 +356,9 @@ export function renderConstructor(modeBar, opts) {
       menuPop.appendChild(replaceBtn);
       menuWrap.appendChild(tplBtn);
       menuWrap.appendChild(menuPop);
-      bar.appendChild(menuWrap);
+      actions.appendChild(menuWrap);
     }
-    bar.appendChild(applyBtn);
-    var chOut = el('div');
-    head.className += ' config-apply cx-head-card';
-    var actions = el('div', 'cx-actions-wrap');
-    actions.appendChild(bar); actions.appendChild(chList); actions.appendChild(chOut);
-    head.insertBefore(actions, head.firstChild.nextSibling);   // под заголовком: панель применения - сверху
+    actions.appendChild(applyBtn);
     app.appendChild(head);
 
     // слева список модулей, справа выбранный (по умолчанию «Подписки»;
@@ -352,7 +369,7 @@ export function renderConstructor(modeBar, opts) {
     // конструктора, а после него страница перечитывается.
     var devBlk = layout.add(0, 'Устройство');
     buildDevice(devBlk.body, {
-      summary: devBlk.summary,
+      summary: devBlk.summary, heading: devBlk.heading,
       canSave: function () {
         return v.dirty ? 'Сначала примените или отмените изменения конструктора: сохранение устройства тоже применяет конфиг.' : '';
       },
@@ -365,8 +382,7 @@ export function renderConstructor(modeBar, opts) {
       redraw: draw, changed: refreshChanges });
 
     var svcBlk = layout.add(3, 'Сервисы'), svcCard = svcBlk.body;
-    svcCard.appendChild(el('p', 'hint', 'Сервис - группа в Mihomo и правила, по которым в неё попадает трафик. ' +
-      'Куда направить группу (прокси, напрямую), выбирается как обычно в панели Mihomo.'));
+    svcCard.appendChild(el('p', 'hint', 'Группы сервисов в Mihomo и правила, по которым в них попадает трафик.'));
     var svcHost = el('div');
     svcCard.appendChild(svcHost);
 
@@ -401,8 +417,11 @@ export function renderConstructor(modeBar, opts) {
     }
     function clear(n) { while (n.firstChild) { n.removeChild(n.firstChild); } }
     function busy(on) { [diffBtn, applyBtn, resetBtn].forEach(function (b) { b.disabled = on; }); }
-    function edit(fn) {
-      try { fn(); msg(''); } catch (e) { msg(e.message, 'err'); return; }
+    function edit(fn, onError) {
+      try { fn(); msg(''); } catch (e) {
+        if (onError) { onError(e.message); } else { msg(e.message, 'err'); }
+        return;
+      }
       draw();
     }
 
@@ -423,11 +442,10 @@ export function renderConstructor(modeBar, opts) {
       if (data.imported) { list.unshift('Перенос из config.yaml (настройки ещё не сохранены в конструкторе)'); }
       clear(chList);
       list.forEach(function (t) { chList.appendChild(el('li', null, t)); });
-      chStatus.textContent = list.length ? ('Не применено изменений: ' + list.length) : 'Изменений нет.';
+      chStatus.textContent = list.length ? plural(list.length, 'изменение', 'изменения', 'изменений') : 'Изменений нет';
       chStatus.className = 'cx-status hint config-status' + (pending ? ' config-dirty' : '');
       applyBtn.disabled = !list.length || !!rulesErr.textContent || problems.length > 0;
-      diffBtn.hidden = !list.length;
-      resetBtn.hidden = !list.length;
+      edits.hidden = chList.hidden = !list.length;
       diffBtn.disabled = !list.length || !!rulesErr.textContent || svcErrs.length > 0;
       // пометки «изменён» и сводки свёрнутых блоков
       var ch = model.changes(initial);
