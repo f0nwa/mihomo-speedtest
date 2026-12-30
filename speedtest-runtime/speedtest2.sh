@@ -1151,6 +1151,21 @@ if ! acquire_lock; then
 fi
 install_traps
 
+# После публикации PID новый подбор уже не стартует. Даём текущей ноде
+# завершить основной и контрольный запросы (до 5,5 с каждый).
+hc_file=${MONITORING_RUNTIME_DIR:-$TMPROOT/mihomo-speedtest-monitoring}/host_check.json
+hc_wait=0
+while [ -f "$hc_file" ] && [ ! -L "$hc_file" ]; do
+  hc_pid=$(sed -n 's/.*"pid":\([0-9][0-9]*\).*/\1/p' "$hc_file" 2>/dev/null) || break
+  [ -n "$hc_pid" ] && kill -0 "$hc_pid" 2>/dev/null || break
+  if [ "$hc_wait" -ge 12 ]; then
+    say "WARN: Проверка хоста не завершилась, пропускаю замер"
+    return 0
+  fi
+  sleep 1
+  hc_wait=$((hc_wait + 1))
+done
+
 if ! mkdir -p "$WORK/nodes"; then
   say "WARN: Не удалось создать временный каталог $WORK"
   return 0

@@ -83,6 +83,35 @@ class JobCoordinatorTests(unittest.TestCase):
         self.assertTrue(c.is_cancelled(r_spd.lease.job_id))
         self.assertTrue(c.release(r_spd.lease.job_id))
 
+    def test_host_check_does_not_displace_monitoring(self):
+        c = self._coord("parallel")
+        background = c.acquire("monitoring_active").lease
+        host = c.acquire("host_check").lease
+        self.assertIsNotNone(host)
+        self.assertEqual({job["kind"] for job in c.current_status()["active_jobs"]},
+                         {"monitoring_active", "host_check"})
+        self.assertFalse(c.acquire("host_check").acquired)
+        self.assertFalse(c.acquire("manual_diag").acquired)
+        self.assertFalse(c.is_cancelled(background.job_id))
+        self.assertTrue(c.request_cancel(host.job_id))
+        self.assertTrue(c.is_cancelled(host.job_id))
+        self.assertTrue(c.release(host.job_id))
+        self.assertFalse(c.is_cancelled(background.job_id))
+        self.assertTrue(c.release(background.job_id))
+
+    def test_exclusive_jobs_block_and_preempt_both_checks(self):
+        for kind in ("speedtest", "update"):
+            c = self._coord(kind)
+            host = c.acquire("host_check").lease
+            bg = c.acquire("monitoring_active").lease
+            self.assertTrue(c.acquire(kind).preempt_requested)
+            for lease in (host, bg):
+                self.assertTrue(c.is_cancelled(lease.job_id))
+                self.assertTrue(c.release(lease.job_id))
+            exclusive = c.acquire(kind).lease
+            self.assertEqual(c.acquire("host_check").blocked_by, kind)
+            self.assertTrue(c.release(exclusive.job_id))
+
     def test_recovery_after_crash_stale_pid(self):
         # Имитируем процесс, который получил замок и умер (SIGKILL / мёртвый PID)
         c_dead = self._coord("crash", pid_alive_fn=lambda p: p == os.getpid())

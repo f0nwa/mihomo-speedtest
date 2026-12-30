@@ -634,7 +634,7 @@ class HostCheckManager:
             return 400, {"ok": False, "error": sel_err}
 
         coord = JobCoordinator(runtime_dir)
-        acq = coord.acquire("manual_diag")
+        acq = coord.acquire("host_check")
         if not acq.acquired or acq.lease is None:
             return 409, {
                 "ok": False,
@@ -727,8 +727,8 @@ class HostCheckManager:
             except Exception as exc:
                 err_msg = str(exc)[:200]
             finally:
-                coord.release(lease.job_id)
                 with self._lock:
+                    coord.release(lease.job_id)
                     self._state["running"] = False
                     self._state["current_candidate"] = ""
                     self._state["finished_ts"] = int(time.time())
@@ -747,7 +747,17 @@ class HostCheckManager:
         th = threading.Thread(target=_worker, name=f"host-check-{job_id}", daemon=True)
         with self._lock:
             self._thread = th
-        th.start()
+        try:
+            th.start()
+        except RuntimeError:
+            with self._lock:
+                coord.release(lease.job_id)
+                self._thread = None
+                self._cancel_event = None
+                self._state["running"] = False
+                self._state["finished_ts"] = int(time.time())
+                self._state["error"] = "Не удалось запустить поток проверки хоста."
+                return 503, {"ok": False, "error": self._state["error"]}
         return 200, {"ok": True, "started": True, "state": self.get_status()}
 
 

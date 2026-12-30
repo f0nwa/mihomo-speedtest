@@ -4,8 +4,13 @@ set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 command -v python3 >/dev/null 2>&1 || { echo "SKIP test_monitoring_host_check: нет python3"; exit 0; }
 
+cd "$ROOT"
 PYTHONPATH="$ROOT" python3 - <<'PY'
+import os
+import subprocess
 import tempfile
+from pathlib import Path
+from unittest.mock import patch
 import threading
 import time
 
@@ -194,6 +199,76 @@ with tempfile.TemporaryDirectory() as rt:
         time.sleep(0.05)
     st_end = mgr.get_status()
     assert st_end["running"] is False and st_end["cancelled"] is True
+
+# Фон и подбор совместимы при любом порядке запуска, два подбора запрещены.
+with tempfile.TemporaryDirectory() as rt:
+    os.environ["TMPROOT"] = rt
+    coord = JobCoordinator(rt)
+    args = dict(raw_host="example.org", scope="all_alive", target="", limit=2,
+                compare_direct=False, runtime_dir=rt, proxies_map=proxies_map,
+                providers_payload=providers_payload, probe_fn=lambda *a: (True, 12), sync=True)
+    bg = coord.acquire("monitoring_active").lease
+    code, result = HostCheckManager().start(**args)
+    assert code == 200 and result["state"]["checked"] == 2, result
+    assert not coord.is_cancelled(bg.job_id) and coord.release(bg.job_id)
+
+    def during_check(*unused):
+        bg = coord.acquire("monitoring_active").lease
+        assert bg and not coord.is_cancelled(bg.job_id)
+        assert HostCheckManager().start(**args)[0] == 409
+        assert coord.release(bg.job_id)
+        return True, 12
+
+    code, result = HostCheckManager().start(**dict(args, probe_fn=during_check))
+    assert code == 200 and result["state"]["checked"] == 2, result
+    assert not result["state"]["error"]
+
+    # При нехватке ресурсов для нового потока нельзя оставить занятый роутер.
+    mgr = HostCheckManager()
+    with patch.object(threading.Thread, "start", side_effect=RuntimeError("no thread")):
+        assert mgr.start(**dict(args, sync=False))[0] == 503
+    assert not mgr.get_status()["running"]
+    assert mgr.start(**args)[0] == 200
+
+    # Штатные lock-каталоги на роутере, в том числе появление во время проверки.
+    for name in ("mst.lock", "mst-update-plans/.lock"):
+        pid = Path(rt, name, "pid")
+        pid.parent.mkdir(parents=True)
+        pid.write_text(str(os.getpid()))
+        assert HostCheckManager().start(**args)[0] == 409, name
+        pid.unlink()
+
+        def start_external_job(*unused):
+            pid.write_text(str(os.getpid()))
+            return True, 12
+
+        code, result = HostCheckManager().start(**dict(args, probe_fn=start_external_job))
+        assert result["state"]["cancelled"] and result["state"]["checked"] == 1, result
+        pid.unlink()
+
+# Замер и обновлятор должны дать уже отправленному запросу завершиться.
+with tempfile.TemporaryDirectory() as root:
+    rt = Path(root, "mihomo-speedtest-monitoring")
+    os.environ["TMPROOT"] = root
+    coord = JobCoordinator(str(rt))
+    env = dict(os.environ, MONITORING_RUNTIME_DIR=str(rt), UPDATE_STATE_DIR=root+"/state",
+               DIR=root, BLOCK="test", MIHOMO_DIR=root, UPDATE_ENV_FILE=root+"/no-env")
+    speed = ["sh", "-c", 'MST_LIB_ONLY=1 . ./speedtest-runtime/speedtest2.sh; prepare_nodes() { return 1; }; main']
+    update = ["sh", "updater/update.sh", "--recover"]
+    for command in (speed, update):
+        lease = coord.acquire("host_check").lease
+        with subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+            try:
+                deadline = time.monotonic() + 4
+                while not coord.is_cancelled(lease.job_id) and proc.poll() is None and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                assert coord.is_cancelled(lease.job_id), (command, proc.poll())
+                time.sleep(0.1)
+                assert proc.poll() is None, (command, "не дождались завершения проверки")
+            finally:
+                coord.release(lease.job_id)
+            out, err = proc.communicate(timeout=4)
+            assert proc.returncode == 0, (command, out, err)
 
 print("OK test_monitoring_host_check")
 PY
