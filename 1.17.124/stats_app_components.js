@@ -119,6 +119,7 @@ export function buildComponentsCard(onChanged) {
 
   function showProgress(name) {
     clear();
+    body.appendChild(el('h2', null, 'Компоненты'));
     var status = el('p', 'hint', 'Обновление ' + (COMPONENT_TITLES[name] || name) + ': выполняется...');
     var pre = el('pre', 'update-console');
     body.appendChild(status);
@@ -156,14 +157,25 @@ export function buildComponentsCard(onChanged) {
 
   function render(data, msg, kind) {
     clear();
-    if (msg) { showFormMessage(body, msg, kind); }
     var comps = data && data.components;
-    body.appendChild(el('p', 'hint', comps && comps.checked_at
+    var rows = componentRows(comps);
+    var availCount = rows.filter(function (r) { return r.tone === 'warn'; }).length;
+
+    var head = el('div', 'upd-card-head');
+    var headText = el('div', 'upd-card-head-text');
+    var title = el('h2', null, 'Компоненты');
+    if (availCount > 0) {
+      var suffix = availCount === 1 ? ' обновление' : ' обновления';
+      title.appendChild(el('span', 'mon-pill mon-pill-warn', availCount + suffix));
+    }
+    headText.appendChild(title);
+    headText.appendChild(el('p', 'hint', comps && comps.checked_at
       ? 'Последняя проверка: ' + comps.checked_at + '.'
       : 'Проверок ещё не было.'));
-    body.appendChild(buildTable(componentRows(comps), apply, false));
-    var row = el('div', 'btn-row');
-    var checkBtn = el('button', 'submit secondary', 'Проверить сейчас');
+    head.appendChild(headText);
+
+    var act = el('div', 'upd-card-act');
+    var checkBtn = el('button', 'submit secondary', 'Проверить компоненты');
     checkBtn.type = 'button';
     checkBtn.addEventListener('click', function () {
       checkBtn.disabled = true;
@@ -173,8 +185,12 @@ export function buildComponentsCard(onChanged) {
           checkBtn.disabled = false;
         });
     });
-    row.appendChild(checkBtn);
-    body.appendChild(row);
+    act.appendChild(checkBtn);
+    head.appendChild(act);
+    body.appendChild(head);
+
+    if (msg) { showFormMessage(body, msg, kind); }
+    body.appendChild(buildTable(rows, apply, false));
   }
 
   function load(msg, kind) {
@@ -185,10 +201,14 @@ export function buildComponentsCard(onChanged) {
     })['catch'](function (err) {
       if (!document.body.contains(c)) { return; }
       clear();
+      body.appendChild(el('h2', null, 'Компоненты'));
       body.appendChild(el('p', 'msg-err', 'Не удалось загрузить компоненты: ' + err.message));
     });
   }
 
+  var initialTitle = c.querySelector('h2');
+  if (initialTitle) { initialTitle.remove(); }
+  body.appendChild(el('h2', null, 'Компоненты'));
   body.appendChild(el('p', 'hint', 'Загрузка...'));
   load();
   return c;
