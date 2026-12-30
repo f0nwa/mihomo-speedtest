@@ -1579,7 +1579,7 @@ export function renderMonitoring() {
       return c;
     }
 
-    var svcControls = el('div', 'mon-controls');
+    var svcControls = el('div', 'mon-controls mon-svc-controls');
     var svcSearch = el('input', 'mon-search');
     svcSearch.type = 'search';
     svcSearch.placeholder = 'Поиск по сервису или домену';

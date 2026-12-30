@@ -1111,6 +1111,8 @@ button.small.mon-btn-active:hover:not(:disabled){background:var(--accent-hover);
 .mon-search{flex:1 1 220px;min-width:0}
 .mon-select{flex:0 1 200px}
 .mon-status-btns{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.mon-head-row+.mon-svc-controls{margin-top:12px}
+.mon-svc-controls .mon-status-btns{gap:8px}
 .mon-detail-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:10px}
 .mon-detail-head h3{margin:0}
 .mon-periods{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
