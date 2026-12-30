@@ -987,5 +987,77 @@ with tempfile.TemporaryDirectory() as tmp_nx:
     assert not rt.detector.is_host_in_cooldown("d9o60d133f2ffc1.yahoo.com", now_mono=nx_clk["now"] + DEFAULT_NXDOMAIN_COOLDOWN_S + 1.0)
     rt.stop()
 
+# 13. Разбор и сохранение IP устройства-источника (Этап 2)
+from datetime import datetime, timezone
+from monitoring.radar import MAX_SOURCE_IPS_PER_FINDING, _normalize_source_ip
+
+assert _normalize_source_ip("192.168.10.50:51234") == "192.168.10.50"
+assert _normalize_source_ip("[fd00::10]:51234") == "fd00::10"
+assert _normalize_source_ip("0.0.0.0:1234") == ""
+assert _normalize_source_ip("not-an-ip:80") == ""
+
+sig_v4 = parse_mihomo_warning_log_line(
+    '{"type":"warning","payload":"[TCP] dial DIRECT (match Match/) 192.168.10.50:51234 --> api2.cursor.com:443 error: i/o timeout"}',
+    now_mono=100.0,
+)
+assert sig_v4 is not None and sig_v4.source_ip == "192.168.10.50"
+
+sig_v6 = parse_mihomo_warning_log_line(
+    '{"type":"warning","payload":"[TCP] dial DIRECT (match Match/) [fd00::10]:51234 --> api2.cursor.com:443 error: i/o timeout"}',
+    now_mono=105.0,
+)
+assert sig_v6 is not None and sig_v6.source_ip == "fd00::10"
+
+stalled_src = extract_stalled_connections(
+    {
+        "connections": [
+            {
+                "id": "conn-src-1",
+                "upload": 517,
+                "download": 0,
+                "start": "2026-12-29T10:00:00Z",
+                "chains": ["DIRECT"],
+                "metadata": {
+                    "host": "api2.cursor.com",
+                    "destinationPort": "443",
+                    "sourceIP": "192.168.10.12",
+                },
+            }
+        ]
+    },
+    now_wall=datetime(2026, 12, 29, 10, 0, 20, tzinfo=timezone.utc).timestamp(),
+    now_mono=110.0,
+)
+assert len(stalled_src) == 1 and stalled_src[0].source_ip == "192.168.10.12"
+
+# Сбор уникальных source_ips в порядке от свежего к старому и проброс в RadarFinding
+det_src = RadarDetector(min_failures=3, window_s=180.0, min_span_s=4.0, cooldown_s=600.0)
+assert det_src.ingest(RadarSignal("api2.cursor.com", 443, "dial_error", "timeout", 10.0, source_ip="192.168.10.50")) is None
+assert det_src.ingest(RadarSignal("api2.cursor.com", 443, "dial_error", "timeout", 13.0, source_ip="192.168.10.12")) is None
+tr_src = det_src.ingest(RadarSignal("api2.cursor.com", 443, "dial_error", "timeout", 16.0, source_ip="192.168.10.50"))
+assert tr_src is not None and tr_src.source_ips == ("192.168.10.50", "192.168.10.12")
+
+res_src = verify_radar_trigger(
+    tr_src,
+    proxies_map=proxies_map,
+    providers_payload=providers_payload,
+    direct_fn=lambda url: {"status": "fail", "delay_ms": 100, "http_code": None, "detail": "timeout"},
+    dns_check_fn=lambda host: {"status": "resolved", "local": "resolved", "independent": None},
+    probe_fn=lambda n, p, u, e: (True, 55),
+    now_wall=1766960500.0,
+    now_mono=20.0,
+)
+assert res_src is not None and res_src.to_dict()["source_ips"] == ["192.168.10.50", "192.168.10.12"]
+
+# Проверка лимита MAX_SOURCE_IPS_PER_FINDING
+det_lim = RadarDetector(min_failures=7, window_s=180.0, min_span_s=4.0, cooldown_s=600.0)
+tr_lim = None
+for idx in range(7):
+    tr_lim = det_lim.ingest(
+        RadarSignal("lim.example", 443, "dial_error", "timeout", 10.0 + idx * 2.0, source_ip=f"192.168.10.{10 + idx}")
+    )
+assert tr_lim is not None and len(tr_lim.source_ips) == MAX_SOURCE_IPS_PER_FINDING
+assert tr_lim.source_ips[0] == "192.168.10.16"
+
 print("PASS test_monitoring_radar")
 PY

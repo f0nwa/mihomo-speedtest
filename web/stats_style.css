@@ -1312,7 +1312,8 @@ button.small.mon-btn-active:hover:not(:disabled){background:var(--accent-hover);
 .radar-domain-line{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .radar-domain{font-family:var(--font-mono);font-size:15px;font-weight:700;color:var(--text);word-break:break-all}
 .radar-subhost{font-size:12px;color:var(--muted)}
-.radar-meta{font-size:12.5px;color:var(--muted);display:flex;flex-wrap:wrap;gap:6px 14px}
+.radar-meta{font-size:12.5px;color:var(--muted);display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px}
+.radar-src-meta code{font-size:11.5px;background:var(--chip);border:1px solid var(--hairline);border-radius:4px;padding:1px 5px;color:var(--text)}
 .radar-verdict-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.35fr);gap:10px}
 .radar-vbox{padding:10px 12px;border-radius:6px;border:1px solid var(--hairline);background:var(--card);display:flex;flex-direction:column;gap:4px;min-width:0}
 .radar-vbox.good{border-color:var(--accent-line);background:rgba(28,46,47,.42)}

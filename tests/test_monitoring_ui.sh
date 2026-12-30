@@ -86,6 +86,9 @@ grep -q 'a\.small{' "$ROOT/web/stats_style.css" || fail "ссылка a.small д
 grep -q '/api/v1/monitoring/group-options' "$JS" || fail "в Сервисах нет загрузки вариантов группы /api/v1/monitoring/group-options"
 grep -q 'mon-svc-route-bar' "$JS" || fail "в Сервисах нет панели переключения маршрута .mon-svc-route-bar"
 grep -q 'mon-route-dialog' "$JS" || fail "нет диалога выбора группы/ноды .mon-route-dialog"
+grep -q 'radar-src-meta' "$JS" || fail "в карточке радара нет блока устройства-источника .radar-src-meta"
+grep -q 'source_ips' "$JS" || fail "в карточке радара нет чтения source_ips"
+grep -q '\.radar-src-meta code' "$ROOT/web/stats_style.css" || fail "нет стилей .radar-src-meta code"
 
 command -v node >/dev/null 2>&1 || { echo "SKIP test_monitoring_ui (node): нет node"; echo "OK test_monitoring_ui"; exit 0; }
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
