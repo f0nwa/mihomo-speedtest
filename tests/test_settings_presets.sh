@@ -24,6 +24,13 @@ done
 printf '%s' "$MAIN" | awk '/advanced: true/{exit} {print}' | grep -q "'min_ratio'" && fail "min_ratio остался на виду"
 grep -q 'buildPresetField' "$FILE" || fail "нет buildPresetField"
 grep -q "settings-group" "$ROOT/web/stats_style.css" || fail "нет стиля подзаголовков блока «Дополнительно»"
+grep -q "settings-layout" "$FILE" || fail "нет двухколоночной сетки settings-layout"
+grep -q "settings-aside" "$FILE" || fail "нет боковой панели settings-aside"
+grep -q "settings-summary-list" "$FILE" || fail "нет сводки текущих параметров в боковой панели"
+grep -q "preset-grid" "$FILE" || fail "нет кнопок пресетов строгости preset-grid"
+grep -q "input-unit" "$FILE" || fail "нет единиц измерения внутри числовых полей input-unit"
+grep -q "settings-layout" "$ROOT/web/stats_style.css" || fail "нет CSS-правила settings-layout"
+grep -q "preset-grid" "$ROOT/web/stats_style.css" || fail "нет CSS-правила preset-grid"
 
 command -v node >/dev/null 2>&1 || { echo "OK test_settings_presets (без node - только grep)"; exit 0; }
 LOGIC=$(awk '/PRESETS-LOGIC-BEGIN/{on=1;next} /PRESETS-LOGIC-END/{on=0} on' "$FILE" | sed 's/^export //')

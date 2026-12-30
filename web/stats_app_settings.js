@@ -16,7 +16,7 @@ import { describeState, memoryCard, snapshotAge } from './app-monitoring.js';
 var HELP_WHEN = ['Когда действует', 'Со следующего прогона (по расписанию раз в 3 часа или по кнопке «Сохранить и запустить»). Сам по себе этот параметр ничего не меняет и никакими другими настройками не перезаписывается.'];
 var FIELD_DEFS = {
   fixed_min_speed_mb: {
-    label: 'Минимальная скорость ноды, Мбит/с (0 = авто)', type: 'number', min: 0, max: 10000, step: 'any',
+    label: 'Минимальная скорость ноды (0 = авто)', unit: 'Мбит/с', type: 'number', min: 0, max: 10000, step: 'any',
     hint: 'Например 50 → в пул идут все ноды быстрее 50 Мбит/с. 0 = порог считается от скорости канала.',
     help: [
       ['Что это', 'Простой способ задать порог: в «⚡ Быстрый пул» попадают все проверенные ноды, скачавшие тестовый файл не медленнее этого числа (но не больше, чем «Сколько нод держать в быстром пуле»). Скорость канала на порог не влияет.'],
@@ -28,7 +28,7 @@ var FIELD_DEFS = {
     ]
   },
   min_ratio: {
-    label: 'Порог скорости: доля от скорости вашего канала', type: 'number', min: 0.01, max: 1, step: 'any',
+    label: 'Порог скорости: доля от скорости канала', unit: 'доля', type: 'number', min: 0.01, max: 1, step: 'any',
     hint: '0.25 = для досрочной остановки нужны ноды быстрее 25% прямого канала. Не действует, если задана «Минимальная скорость ноды».',
     help: [
       ['Что это', 'Порог для досрочного завершения замеров. В итоговый пул входят до заданного максимума самых быстрых рабочих нод, включая WG, даже если их скорость ниже порога. Порог пересчитывается в каждом прогоне от скорости вашего интернета.'],
@@ -40,7 +40,7 @@ var FIELD_DEFS = {
     ]
   },
   min_floor_mb: {
-    label: 'Порог скорости: не ниже, Мбит/с', type: 'number', min: 0, step: 'any',
+    label: 'Порог скорости: не ниже', unit: 'Мбит/с', type: 'number', min: 0, step: 'any',
     hint: 'Нижняя граница для порога выше. 0 = без границы. Не действует, если задана «Минимальная скорость ноды».',
     help: [
       ['Что это', 'Страховка для порога «доля от канала»: какой бы медленной ни оказалась прямая скорость в момент замера, порог не опустится ниже этого числа.'],
@@ -50,7 +50,7 @@ var FIELD_DEFS = {
     ]
   },
   topn: {
-    label: 'Сколько нод держать в быстром пуле (максимум)', type: 'number', min: 1, max: 50,
+    label: 'Сколько нод держать в быстром пуле (максимум)', unit: 'нод', type: 'number', min: 1, max: 50,
     hint: 'До этого числа самых быстрых рабочих нод, включая WG.',
     help: [
       ['Что это', 'Общий предел группы «⚡ Быстрый пул». Обычные ноды записываются в fast.yaml, WG входят прямыми ссылками. Внутри группы Mihomo выбирает ноду с лучшим пингом.'],
@@ -62,7 +62,7 @@ var FIELD_DEFS = {
     ]
   },
   min_winners: {
-    label: 'Минимум нод в быстром пуле', type: 'number', min: 0, max: 50,
+    label: 'Минимум нод в быстром пуле', unit: 'нод', type: 'number', min: 0, max: 50,
     hint: 'Сколько нод можно добрать из нестабильного резерва. 0 = не добирать.',
     help: [
       ['Что это', 'Защита от пустого пула, когда после отбора стабильных рабочих нод их меньше этого числа. Тогда можно добрать обычные ноды с низким накопленным Uptime.'],
@@ -72,7 +72,7 @@ var FIELD_DEFS = {
     ]
   },
   stable_min_uptime: {
-    label: 'Минимальный Uptime ноды для быстрого пула, %', type: 'number', min: 0, max: 100,
+    label: 'Минимальный Uptime ноды для пула', unit: '%', type: 'number', min: 0, max: 100,
     hint: 'Ноды, которые часто не отвечают, не попадают в пул, даже если быстрые. 0 = не учитывать.',
     help: [
       ['Что это', 'Скорость меряется один раз за прогон, и нода может случайно показать хороший результат, а между прогонами то и дело падать. Здесь задаётся, какую долю прогонов нода должна была отвечать, чтобы её пустили в пул.'],
@@ -84,7 +84,7 @@ var FIELD_DEFS = {
     ]
   },
   stable_lookback: {
-    label: 'За сколько прогонов считать Uptime для отбора', type: 'number', min: 1, max: 5000,
+    label: 'За сколько прогонов считать Uptime для отбора', unit: 'прог.', type: 'number', min: 1, max: 5000,
     hint: 'Чем меньше, тем быстрее нода, которая починилась, вернётся в пул.',
     help: [
       ['Что это', 'Сколько последних прогонов учитывать при проверке «Минимальный Uptime ноды для быстрого пула». Не путать с «Окно для расчёта Uptime» - то влияет только на таблицу доступности.'],
@@ -94,7 +94,7 @@ var FIELD_DEFS = {
     ]
   },
   stable_min_runs: {
-    label: 'Сколько проверок нужно, чтобы учитывать Uptime', type: 'number', min: 1, max: 5000,
+    label: 'Сколько проверок нужно, чтобы учитывать Uptime', unit: 'прог.', type: 'number', min: 1, max: 5000,
     hint: 'Пока проверок меньше, новая нода отбирается только по скорости.',
     help: [
       ['Что это', 'Защита новых нод: пока статистики мало, Uptime ненадёжен. Если у ноды за «За сколько прогонов считать Uptime для отбора» проверок меньше этого числа, фильтр по Uptime к ней не применяется.'],
@@ -103,7 +103,7 @@ var FIELD_DEFS = {
     ]
   },
   max_tested: {
-    label: 'Сколько нод проверять на скорость за прогон (максимум)', type: 'number', min: 0,
+    label: 'Сколько нод проверять на скорость за прогон (максимум)', unit: 'нод', type: 'number', min: 0,
     hint: '0 = все доступные ноды. Меньше - прогон быстрее и тратит меньше трафика.',
     help: [
       ['Что это', 'Сначала все ноды подписок быстро проверяются на доступность. Из живых на скорость проверяются не больше этого числа - первые по времени ответа.'],
@@ -114,7 +114,7 @@ var FIELD_DEFS = {
     ]
   },
   enough: {
-    label: 'Остановиться, когда найдено быстрых нод', type: 'number', min: 0, max: 100,
+    label: 'Остановиться, когда найдено быстрых нод', unit: 'нод', type: 'number', min: 0, max: 100,
     hint: 'Экономит время и трафик: дальше не проверяем (0 = без ограничения). Держите не меньше размера пула.',
     help: [
       ['Что это', 'Как только столько проверенных нод оказались выше порога, прогон перестаёт скачивать через остальные. 0 отключает раннюю остановку: проверяются все кандидаты до лимита количества.'],
@@ -124,7 +124,7 @@ var FIELD_DEFS = {
     ]
   },
   keep_runs: {
-    label: 'Хранить прогонов (0 = не ограничивать)', type: 'number', min: 0,
+    label: 'Хранить прогонов (0 = не ограничивать)', unit: 'шт', type: 'number', min: 0,
     hint: 'Сколько последних прогонов помнить для графиков.',
     help: [
       ['Что это', 'История прогонов для графиков на странице статистики. Старые прогоны удаляются.'],
@@ -134,7 +134,7 @@ var FIELD_DEFS = {
     ]
   },
   keep_days: {
-    label: 'Хранить дней (0 = не ограничивать)', type: 'number', min: 0,
+    label: 'Хранить дней (0 = не ограничивать)', unit: 'дн', type: 'number', min: 0,
     hint: 'Нельзя занулить оба ограничения сразу.',
     help: [
       ['Что это', 'Прогоны старше стольких дней удаляются из истории графиков.'],
@@ -143,7 +143,7 @@ var FIELD_DEFS = {
     ]
   },
   node_cap: {
-    label: 'Сколько нод показывать в ленте доступности сразу (1-50)', type: 'number', min: 1, max: 50,
+    label: 'Сколько нод показывать в ленте доступности сразу (1-50)', unit: 'нод', type: 'number', min: 1, max: 50,
     hint: 'Самые стабильные. Остальные - кнопкой «Все» или через поиск.',
     help: [
       ['Что это', 'Только отображение: сколько нод лента «Доступность нод по прогонам» показывает при открытии страницы. На отбор нод не влияет.'],
@@ -184,7 +184,7 @@ var FIELD_DEFS = {
     ]
   },
   size_mb: {
-    label: 'Объём скачивания на одну ноду, МБ', type: 'number', min: 1, max: 100, step: 'any',
+    label: 'Объём скачивания на одну ноду', unit: 'МБ', type: 'number', min: 1, max: 100, step: 'any',
     hint: 'Меньше 10 МБ занижает результат. Больше - точнее, но больше трафика.',
     help: [
       ['Что это', 'Сколько данных скачивается через каждую ноду для замера (файл с speed.cloudflare.com). Скорость = объём / время.'],
@@ -194,7 +194,7 @@ var FIELD_DEFS = {
     ]
   },
   dl_timeout: {
-    label: 'Максимум времени на одну ноду, сек', type: 'number', min: 1, max: 120,
+    label: 'Максимум времени на одну ноду', unit: 'сек', type: 'number', min: 1, max: 120,
     hint: 'Медленная нода не задерживает прогон дольше этого.',
     help: [
       ['Что это', 'Сколько секунд максимум ждать скачивания через одну ноду. Если не успела - засчитывается скорость, с которой она качала до обрыва.'],
@@ -204,7 +204,7 @@ var FIELD_DEFS = {
     ]
   },
   min_speed_mb: {
-    label: 'Запасной порог, Мбит/с (если замер канала не удался)', type: 'number', min: 0.1, max: 10000, step: 'any',
+    label: 'Запасной порог (если замер канала не удался)', unit: 'Мбит/с', type: 'number', min: 0.1, max: 10000, step: 'any',
     hint: 'Используется только когда прямой замер канала не удался и «Минимальная скорость ноды» = 0.',
     help: [
       ['Что это', 'Порог скорости на крайний случай. Обычно порог считается в каждом прогоне как «доля от скорости канала», а это число не используется.'],
@@ -213,7 +213,7 @@ var FIELD_DEFS = {
     ]
   },
   stability_window: {
-    label: 'Окно для расчёта Uptime, прогонов', type: 'number', min: 1, max: 5000,
+    label: 'Окно для расчёта Uptime в таблице', unit: 'прог.', type: 'number', min: 1, max: 5000,
     hint: 'За сколько последних прогонов считать Uptime в таблице доступности.',
     help: [
       ['Что это', 'Столбец Uptime в таблице «Статистика доступности нод» - доля прогонов, в которых нода отвечала. Этот параметр - за сколько последних прогонов считать.'],
@@ -223,7 +223,7 @@ var FIELD_DEFS = {
     ]
   },
   stability_drop_after: {
-    label: 'Убирать из таблицы доступности ноду, пропавшую из подписки, через N прогонов (0 = никогда)', type: 'number', min: 0,
+    label: 'Убирать пропавшую из подписки ноду через (0 = никогда)', unit: 'прог.', type: 'number', min: 0,
     hint: 'Чистит таблицу от нод, которых больше нет в подписках.',
     help: [
       ['Что это', 'Если нода исчезла из подписки и не появляется столько прогонов подряд, её строка удаляется из таблицы «Статистика доступности нод».'],
@@ -245,22 +245,68 @@ var CARDS = [
   ] }
 ];
 
-// Короткая схема прогона над формой - чтобы подсказки полей было к чему
-// привязать («порог», «пул», «кандидаты»).
-function buildRunOverviewCard() {
-  var c = el('details', 'card settings-overview');
-  c.open = true;
-  c.appendChild(el('summary', null, 'Как устроен прогон - кратко'));
-  var ol = el('ol');
-  [
-    'Раз в 3 часа (или по кнопке) роутер берёт все ноды из подписок, кроме отфильтрованных гео-фильтром и по типу.',
-    'Быстро проверяет, какие из них вообще отвечают.',
-    'Определяет порог скорости: «Минимальная скорость ноды», если она задана; иначе доля от скорости вашего интернета без прокси, но не ниже заданного минимума.',
-    'По очереди качает тестовый файл через живые ноды и останавливается, когда нашёл достаточно быстрых или проверил максимум нод.',
-    'Самые быстрые рабочие ноды входят в «⚡ Быстрый пул» (при заданной минимальной скорости - только не медленнее неё): обычные через fast.yaml, WG прямыми ссылками. Внутри группы Mihomo выбирает ноду с лучшим пингом.'
-  ].forEach(function (t) { ol.appendChild(el('li', null, t)); });
-  c.appendChild(ol);
+var RUN_STEPS = [
+  ['Сбор нод', 'Раз в 3 часа (или по кнопке) роутер берёт все ноды из подписок, кроме отфильтрованных гео-фильтром и по типу.'],
+  ['Проверка живости', 'Быстро проверяет, какие из них вообще отвечают.'],
+  ['Порог скорости', 'Берёт «Минимальную скорость ноды», если она задана; иначе долю от скорости вашего интернета без прокси, но не ниже заданного минимума.'],
+  ['Замер скорости', 'По очереди качает тестовый файл через живые ноды и останавливается, когда нашёл достаточно быстрых или проверил максимум нод.'],
+  ['Сборка пула', 'Самые быстрые рабочие ноды входят в «⚡ Быстрый пул» (при заданной минимальной скорости - только не медленнее неё): обычные через fast.yaml, WG прямыми ссылками. Внутри группы Mihomo выбирает ноду с лучшим пингом.']
+];
+
+function makeFoldChevron() {
+  var ns = 'http://www.w3.org/2000/svg';
+  var s = document.createElementNS(ns, 'svg');
+  s.setAttribute('viewBox', '0 0 16 16');
+  s.setAttribute('fill', 'none');
+  s.setAttribute('stroke', 'currentColor');
+  s.setAttribute('stroke-width', '1.8');
+  s.setAttribute('stroke-linecap', 'round');
+  s.setAttribute('stroke-linejoin', 'round');
+  s.setAttribute('class', 'chev');
+  s.setAttribute('aria-hidden', 'true');
+  var p = document.createElementNS(ns, 'path');
+  p.setAttribute('d', 'M6 4l4 4-4 4');
+  s.appendChild(p);
+  return s;
+}
+
+function buildRunStepsList() {
+  var ol = el('ol', 'settings-steps');
+  RUN_STEPS.forEach(function (st, idx) {
+    var li = el('li');
+    li.appendChild(el('span', 'settings-step-n', String(idx + 1)));
+    var body = el('div');
+    body.appendChild(el('strong', null, st[0] + '. '));
+    body.appendChild(document.createTextNode(st[1]));
+    li.appendChild(body);
+    ol.appendChild(li);
+  });
+  return ol;
+}
+
+// Короткая схема прогона: на широком экране живёт в правой колонке,
+// на узком (<= 1040 px) сворачивается в <details> под формой.
+function buildRunOverviewDesktop() {
+  var c = card('Как устроен прогон');
+  c.className = 'card settings-overview settings-desktop-guide';
+  c.appendChild(buildRunStepsList());
   c.appendChild(el('p', 'hint', 'Задержите курсор на любом поле или нажмите «?» рядом с ним - появится подробное объяснение с примерами.'));
+  return c;
+}
+
+function buildRunOverviewMobile() {
+  var c = el('details', 'card settings-fold settings-overview settings-mobile-guide');
+  var sum = el('summary');
+  var sumLeft = el('span', 'sum-left');
+  sumLeft.appendChild(makeFoldChevron());
+  sumLeft.appendChild(el('span', null, 'Как устроен прогон'));
+  sum.appendChild(sumLeft);
+  sum.appendChild(el('span', 'sum-meta', '5 шагов'));
+  c.appendChild(sum);
+  var body = el('div', 'settings-adv-body');
+  body.appendChild(buildRunStepsList());
+  body.appendChild(el('p', 'hint', 'Нажмите «?» рядом с любым полем - появится подробное объяснение с примерами.'));
+  c.appendChild(body);
   return c;
 }
 
@@ -341,9 +387,9 @@ function attachHelp(wrap, head, name, def) {
 // граница порога, минимум нод, окно Uptime) пресеты не трогают. Значения не
 // совпали ни с одним пресетом - «Свои значения» (ничего не затирается).
 var STRICTNESS_PRESETS = [
-  { id: 'soft', label: 'Мягко', min_ratio: 0.15, stable_min_uptime: 60 },
-  { id: 'normal', label: 'Обычно (рекомендуется)', min_ratio: 0.25, stable_min_uptime: 80 },
-  { id: 'strict', label: 'Строго', min_ratio: 0.4, stable_min_uptime: 90 }
+  { id: 'soft', label: 'Мягко', shortLabel: 'Мягко', sub: '15% канала · Uptime 60%', min_ratio: 0.15, stable_min_uptime: 60 },
+  { id: 'normal', label: 'Обычно (рекомендуется)', shortLabel: 'Обычно', rec: 'рекомендуется', sub: '25% канала · Uptime 80%', min_ratio: 0.25, stable_min_uptime: 80 },
+  { id: 'strict', label: 'Строго', shortLabel: 'Строго', sub: '40% канала · Uptime 90%', min_ratio: 0.4, stable_min_uptime: 90 }
 ];
 function numberOf(v, dflt) {
   var n = parseFloat(String(v === undefined || v === null ? '' : v).replace(',', '.'));
@@ -366,41 +412,82 @@ function presetValues(id) {
 }
 // PRESETS-LOGIC-END
 
+function presetShortLabel(id) {
+  for (var i = 0; i < STRICTNESS_PRESETS.length; i++) {
+    if (STRICTNESS_PRESETS[i].id === id) {
+      return STRICTNESS_PRESETS[i].shortLabel || STRICTNESS_PRESETS[i].label;
+    }
+  }
+  return 'Свои значения';
+}
+
 // Выбор строгости отбора. Сам не уходит в POST (нет name): отправляются поля
 // min_ratio и stable_min_uptime из блока «Дополнительно», пресет их заполняет.
-function buildPresetField(values, form) {
+function buildPresetField(values, form, onSummaryChange) {
   var wrap = el('div', 'field');
   var head = el('div', 'field-head');
   var label = el('label', null, 'Строгость проверки и стабильности нод');
-  label.setAttribute('for', 'strictness');
+  label.id = 'label-strictness';
   head.appendChild(label);
   wrap.appendChild(head);
-  var sel = el('select');
-  sel.id = 'strictness';
-  STRICTNESS_PRESETS.forEach(function (p) {
-    var o = el('option', null, p.label); o.value = p.id; sel.appendChild(o);
-  });
-  var custom = el('option', null, 'Свои значения');
-  custom.value = 'custom';
-  sel.appendChild(custom);
-  sel.value = presetOf(values);
-  wrap.appendChild(sel);
-  var hint = el('p', 'hint', 'Чем строже режим, тем выше требования к Uptime и тем дольше может идти замер. Пороги можно настроить в разделе «Дополнительно». Размер пула задаётся отдельно.');
-  hint.id = 'hint-strictness';
-  sel.setAttribute('aria-describedby', hint.id);
-  wrap.appendChild(hint);
+
+  var grid = el('div', 'preset-grid');
+  grid.id = 'strictness';
+  grid.setAttribute('role', 'group');
+  grid.setAttribute('aria-labelledby', 'label-strictness');
+  var btns = [];
+
   function field(name) { return form.querySelector('[name="' + name + '"]'); }
-  sel.addEventListener('change', function () {
-    var v = presetValues(sel.value);
-    if (!v) { return; }
-    field('min_ratio').value = v.min_ratio;
-    field('stable_min_uptime').value = v.stable_min_uptime;
+
+  function syncPresetUi(curId) {
+    btns.forEach(function (b) {
+      b.setAttribute('aria-pressed', b.dataset.preset === curId ? 'true' : 'false');
+    });
+    customPill.hidden = curId !== 'custom';
+  }
+
+  STRICTNESS_PRESETS.forEach(function (p) {
+    var b = el('button', 'preset-btn');
+    b.type = 'button';
+    b.dataset.preset = p.id;
+    var top = el('div', 'preset-top');
+    top.appendChild(el('span', null, p.shortLabel || p.label));
+    if (p.rec) { top.appendChild(el('span', 'preset-rec', p.rec)); }
+    b.appendChild(top);
+    b.appendChild(el('div', 'preset-sub', p.sub));
+    b.addEventListener('click', function () {
+      var v = presetValues(p.id);
+      if (!v) { return; }
+      var rF = field('min_ratio');
+      var uF = field('stable_min_uptime');
+      if (rF) { rF.value = v.min_ratio; }
+      if (uF) { uF.value = v.stable_min_uptime; }
+      syncPresetUi(p.id);
+      if (onSummaryChange) { onSummaryChange(); }
+    });
+    grid.appendChild(b);
+    btns.push(b);
   });
+  wrap.appendChild(grid);
+
+  var customPill = el('div', 'preset-custom-pill', 'Свои значения в «Дополнительно»');
+  wrap.appendChild(customPill);
+
+  var hint = el('p', 'hint', 'Чем строже режим, тем выше требования к Uptime и тем дольше может идти замер. Точные пороги можно изменить ниже в «Дополнительно».');
+  hint.id = 'hint-strictness';
+  grid.setAttribute('aria-describedby', hint.id);
+  wrap.appendChild(hint);
+
+  syncPresetUi(presetOf(values));
+
   // Правка точных полей вручную возвращает выбор в «Обычно / Мягко / Строго»
   // или «Свои значения».
   form.addEventListener('input', function (e) {
     if (e.target && (e.target.name === 'min_ratio' || e.target.name === 'stable_min_uptime')) {
-      sel.value = presetOf({ min_ratio: field('min_ratio').value, stable_min_uptime: field('stable_min_uptime').value });
+      syncPresetUi(presetOf({
+        min_ratio: field('min_ratio').value,
+        stable_min_uptime: field('stable_min_uptime').value
+      }));
     }
   });
   return wrap;
@@ -436,7 +523,14 @@ export function buildField(name, value) {
   if (def.placeholder) { input.placeholder = def.placeholder; }
   input.value = value === undefined || value === null ? '' : value;
   if (def.type === 'select' && !input.value) { input.value = String(def.dflt); }
-  wrap.appendChild(input);
+  if (def.unit && def.type !== 'select') {
+    var unitWrap = el('div', 'input-unit');
+    unitWrap.appendChild(input);
+    unitWrap.appendChild(el('span', 'unit', def.unit));
+    wrap.appendChild(unitWrap);
+  } else {
+    wrap.appendChild(input);
+  }
   if (def.hint) {
     var hint = el('p', 'hint', def.hint);
     hint.id = 'hint-' + name;
@@ -447,9 +541,8 @@ export function buildField(name, value) {
   return wrap;
 }
 
-function buildSettingsForm(values) {
+function buildSettingsForm(values, resetCard) {
   var form = document.createElement('form');
-  form.appendChild(buildRunOverviewCard());
   // Браузерная проверка min/max не может показать ошибку в поле внутри
   // свёрнутого <details> и молча не отправляет форму - раскрываем блок.
   form.addEventListener('invalid', function (e) {
@@ -457,37 +550,104 @@ function buildSettingsForm(values) {
     if (fold) { fold.open = true; }
   }, true);
 
+  var layout = el('div', 'settings-layout');
+  var mainCol = el('div', 'settings-main');
+  var asideCol = el('aside', 'settings-aside');
+
+  var ddPreset = el('dd');
+  var ddSpeed = el('dd');
+  var ddPool = el('dd');
+  var ddUptime = el('dd');
+
+  function fieldVal(name, dflt) {
+    var inp = form.querySelector('[name="' + name + '"]');
+    if (inp) { return inp.value; }
+    return values[name] !== undefined ? values[name] : dflt;
+  }
+
+  function updateSummary() {
+    var mr = fieldVal('min_ratio', 0.25);
+    var su = fieldVal('stable_min_uptime', 80);
+    var sp = numberOf(fieldVal('fixed_min_speed_mb', 0), 0);
+    var tp = numberOf(fieldVal('topn', 15), 15);
+    var up = numberOf(su, 80);
+    var r = numberOf(mr, 0.25);
+    ddPreset.textContent = presetShortLabel(presetOf({ min_ratio: mr, stable_min_uptime: su }));
+    ddSpeed.textContent = sp > 0 ? ('>= ' + sp + ' Мбит/с') : ('Авто (' + Math.round(r * 100) + '%)');
+    ddPool.textContent = 'до ' + tp + ' нод';
+    ddUptime.textContent = up > 0 ? ('>= ' + up + '%') : 'выкл';
+  }
+
   CARDS.forEach(function (cardDef) {
-    var c;
     if (cardDef.advanced) {
       // Свёрнутый блок: поля внутри <details> всё равно уходят в POST.
-      c = el('details', 'card settings-advanced');
-      c.appendChild(el('summary', null, cardDef.title));
-    } else {
-      c = card(cardDef.title);
-    }
-    if (cardDef.note) { c.appendChild(el('p', 'hint', cardDef.note)); }
-    if (cardDef.preset) { c.appendChild(buildPresetField(values, form)); }
-    (cardDef.groups || [{ fields: cardDef.fields }]).forEach(function (grp) {
-      if (grp.title) { c.appendChild(el('h3', 'settings-group', grp.title)); }
-      grp.fields.forEach(function (name) {
-        c.appendChild(buildField(name, values[name]));
+      var advCount = 0;
+      (cardDef.groups || []).forEach(function (g) { advCount += g.fields.length; });
+      var c = el('details', 'card settings-fold settings-advanced');
+      var sum = el('summary');
+      var sumLeft = el('span', 'sum-left');
+      sumLeft.appendChild(makeFoldChevron());
+      sumLeft.appendChild(el('span', null, cardDef.title));
+      sum.appendChild(sumLeft);
+      sum.appendChild(el('span', 'sum-meta', advCount + ' параметров · по умолчанию подходят большинству'));
+      c.appendChild(sum);
+      var advBody = el('div', 'settings-adv-body');
+      (cardDef.groups || []).forEach(function (grp) {
+        var grpWrap = el('div', 'settings-adv-group');
+        if (grp.title) { grpWrap.appendChild(el('h3', 'settings-group', grp.title)); }
+        var grpGrid = el('div', 'settings-adv-grid');
+        grp.fields.forEach(function (name) {
+          grpGrid.appendChild(buildField(name, values[name]));
+        });
+        grpWrap.appendChild(grpGrid);
+        advBody.appendChild(grpWrap);
       });
-    });
-    form.appendChild(c);
+      c.appendChild(advBody);
+      mainCol.appendChild(c);
+    } else {
+      var mc = card(cardDef.title);
+      if (cardDef.note) { mc.appendChild(el('p', 'hint', cardDef.note)); }
+      if (cardDef.preset) { mc.appendChild(buildPresetField(values, form, updateSummary)); }
+      var pair = el('div', 'settings-pair');
+      (cardDef.fields || []).forEach(function (name) {
+        pair.appendChild(buildField(name, values[name]));
+      });
+      mc.appendChild(pair);
+      mainCol.appendChild(mc);
+    }
   });
 
-  var actionsBar = el('div', 'card settings-actions');
-  actionsBar.appendChild(el('p', 'hint', '«Сохранить» записывает параметры спидтеста. «Сохранить и запустить» сразу запускает новый прогон.'));
-  var btnRow = el('div', 'btn-row');
+  mainCol.appendChild(buildRunOverviewMobile());
+  if (resetCard) { mainCol.appendChild(resetCard); }
+
+  var actionsBar = card('Применение');
+  actionsBar.className = 'card settings-actions';
+  var dl = el('dl', 'settings-summary-list');
+  dl.appendChild(el('dt', null, 'Режим')); dl.appendChild(ddPreset);
+  dl.appendChild(el('dt', null, 'Порог скорости')); dl.appendChild(ddSpeed);
+  dl.appendChild(el('dt', null, 'Размер пула')); dl.appendChild(ddPool);
+  dl.appendChild(el('dt', null, 'Мин. Uptime')); dl.appendChild(ddUptime);
+  actionsBar.appendChild(dl);
+
+  var btnCol = el('div', 'settings-aside-actions');
   var saveBtn = el('button', 'submit', 'Сохранить');
   saveBtn.type = 'submit';
   var saveRunBtn = el('button', 'submit secondary', 'Сохранить и запустить');
   saveRunBtn.type = 'submit';
-  btnRow.appendChild(saveBtn);
-  btnRow.appendChild(saveRunBtn);
-  actionsBar.appendChild(btnRow);
-  form.appendChild(actionsBar);
+  btnCol.appendChild(saveBtn);
+  btnCol.appendChild(saveRunBtn);
+  actionsBar.appendChild(btnCol);
+  actionsBar.appendChild(el('p', 'hint', '«Сохранить» записывает параметры спидтеста. «Сохранить и запустить» сразу запускает новый прогон.'));
+
+  asideCol.appendChild(actionsBar);
+  asideCol.appendChild(buildRunOverviewDesktop());
+
+  layout.appendChild(mainCol);
+  layout.appendChild(asideCol);
+  form.appendChild(layout);
+
+  form.addEventListener('input', updateSummary);
+  updateSummary();
 
   // Какая кнопка нажата - запоминаем по клику (событие click срабатывает
   // раньше submit), чтобы после успешного сохранения решить, звать ли
@@ -551,14 +711,19 @@ function buildSettingsForm(values) {
 // доступность нод (лента и таблица) (reset_node_stats() в stats_cgi.sh).
 // Настройки не меняются.
 function buildResetStatsCard() {
-  var c = card('Сброс статистики');
-  c.appendChild(el('p', 'hint', 'Очищает всю статистику: историю прогонов, ленту «Доступность нод по прогонам» и таблицу «Статистика доступности нод» - они начнут копиться заново со следующего прогона. Настройки не меняются.'));
+  var c = el('div', 'card settings-reset-card');
+  var copy = el('div', 'settings-reset-copy');
+  copy.appendChild(el('h2', null, 'Сброс статистики'));
+  copy.appendChild(el('p', 'hint', 'Очищает всю статистику: историю прогонов, ленту «Доступность нод по прогонам» и таблицу «Статистика доступности нод» - они начнут копиться заново со следующего прогона. Настройки не меняются.'));
   var msg = el('p', 'hint');
+  msg.hidden = true;
+  copy.appendChild(msg);
   var btn = el('button', 'submit secondary danger', 'Сбросить статистику');
   btn.type = 'button';
   btn.addEventListener('click', function () {
     if (!window.confirm('Сбросить всю статистику: историю прогонов, ленту и таблицу доступности нод? Отменить сброс нельзя.')) { return; }
     btn.disabled = true;
+    msg.hidden = false;
     msg.className = 'hint';
     msg.textContent = 'Сбрасываю...';
     fetchJson('/api/settings', { method: 'POST', body: new URLSearchParams({ action: 'reset_node_stats' }) }).then(function (resp) {
@@ -577,10 +742,8 @@ function buildResetStatsCard() {
       btn.disabled = false;
     });
   });
-  var row = el('div', 'btn-row');
-  row.appendChild(btn);
-  c.appendChild(row);
-  c.appendChild(msg);
+  c.appendChild(copy);
+  c.appendChild(btn);
   return c;
 }
 
@@ -674,9 +837,8 @@ export function renderSettings(justSavedMsg) {
   function draw(data) {
     clearApp();
     var values = (data && data.values) || {};
-    var form = buildSettingsForm(values);
+    var form = buildSettingsForm(values, buildResetStatsCard());
     app.appendChild(form);
-    app.appendChild(buildResetStatsCard());
     if (justSavedMsg) { showFormMessage(form, justSavedMsg, 'ok'); }
   }
 
