@@ -790,5 +790,202 @@ with tempfile.TemporaryDirectory() as tmp:
         os.environ.pop("MIHOMO_DIR", None)
         os.environ.pop("CONFIG", None)
 
+# 12. DNS-проверка NXDOMAIN vs NODATA и 24ч хост-кулдаун без влияния на базовый домен
+import struct
+from monitoring.radar import (
+    DEFAULT_NXDOMAIN_COOLDOWN_S,
+    DNS_TYPE_A,
+    DNS_TYPE_AAAA,
+    RadarRuntime,
+    _build_dns_query_packet,
+    _parse_dns_response_packet,
+    _resolve_host_a_aaaa,
+    check_host_dns_for_radar,
+    save_radar_findings,
+)
+from monitoring.coordinator import JobCoordinator
+
+# 12a. Сборка и разбор DNS-пакетов (NOERROR+ans / NODATA / NXDOMAIN / SERVFAIL / чужой txid)
+q_pkt = _build_dns_query_packet("d9o60d133f2ffc1.yahoo.com", DNS_TYPE_A, 0x1234)
+assert q_pkt is not None and len(q_pkt) > 12
+assert _parse_dns_response_packet(struct.pack("!HHHHHH", 0x1234, 0x8180, 1, 1, 0, 0), 0x1234) == "resolved"
+assert _parse_dns_response_packet(struct.pack("!HHHHHH", 0x1234, 0x8180, 1, 0, 0, 0), 0x1234) == "nodata"
+assert _parse_dns_response_packet(struct.pack("!HHHHHH", 0x1234, 0x8183, 1, 0, 0, 0), 0x1234) == "nxdomain"
+assert _parse_dns_response_packet(struct.pack("!HHHHHH", 0x1234, 0x8182, 1, 0, 0, 0), 0x1234) == "error"
+assert _parse_dns_response_packet(struct.pack("!HHHHHH", 0x9999, 0x8183, 1, 0, 0, 0), 0x1234) is None
+assert _parse_dns_response_packet(struct.pack("!HHHHHH", 0x1234, 0x0100, 1, 0, 0, 0), 0x1234) is None
+
+# 12b. Различение NXDOMAIN и пустого ответа (NODATA) для A/AAAA
+assert _resolve_host_a_aaaa(lambda h, qt: "resolved" if qt == DNS_TYPE_A else "error", "a.com") == "resolved"
+assert _resolve_host_a_aaaa(lambda h, qt: "nodata" if qt == DNS_TYPE_A else "resolved", "v6.com") == "resolved"
+assert _resolve_host_a_aaaa(lambda h, qt: "nodata", "empty.com") == "nodata"
+assert _resolve_host_a_aaaa(lambda h, qt: "nxdomain" if qt == DNS_TYPE_A else "nodata", "d9o60d133f2ffc1.yahoo.com") == "nxdomain"
+assert _resolve_host_a_aaaa(lambda h, qt: "nxdomain", "dead.yahoo.com") == "nxdomain"
+assert _resolve_host_a_aaaa(lambda h, qt: "nxdomain" if qt == DNS_TYPE_A else "resolved", "v6only.example") == "resolved"
+assert _resolve_host_a_aaaa(lambda h, qt: "nxdomain" if qt == DNS_TYPE_A else "error", "x.com", strict=False) == "nxdomain"
+assert _resolve_host_a_aaaa(lambda h, qt: "nxdomain" if qt == DNS_TYPE_A else "error", "x.com", strict=True) == "error"
+
+# 12c. check_host_dns_for_radar: независимый DNS вызывается только при локальном NXDOMAIN
+ind_calls = []
+r_nodata = check_host_dns_for_radar(
+    "nodata.example",
+    local_dns_fn=lambda h: "nodata",
+    independent_dns_fn=lambda h: (ind_calls.append(h) or "nxdomain"),
+)
+assert r_nodata["status"] == "nodata" and len(ind_calls) == 0
+
+r_conf = check_host_dns_for_radar(
+    "d9o60d133f2ffc1.yahoo.com",
+    local_dns_fn=lambda h: "nxdomain",
+    independent_dns_fn=lambda h: (ind_calls.append(h) or "nxdomain"),
+)
+assert r_conf["status"] == "confirmed_nxdomain" and ind_calls == ["d9o60d133f2ffc1.yahoo.com"]
+
+r_isp = check_host_dns_for_radar(
+    "blocked.example",
+    local_dns_fn=lambda h: "nxdomain",
+    independent_dns_fn=lambda h: "resolved",
+)
+assert r_isp["status"] == "local_nxdomain_blocked"
+
+r_unconf = check_host_dns_for_radar(
+    "flaky.example",
+    local_dns_fn=lambda h: "nxdomain",
+    independent_dns_fn=lambda h: "nodata",
+)
+assert r_unconf["status"] == "unconfirmed_nxdomain"
+
+# 12d. verify_radar_trigger: confirmed_nxdomain -> 0 прокси-проб; local_nxdomain_blocked / nodata -> перебор идёт
+trig_nx = RadarTrigger("yahoo.com", "d9o60d133f2ffc1.yahoo.com", 4, 100.0, 110.0, "dial_error", "no such host")
+nx_probe_calls = []
+res_nx = verify_radar_trigger(
+    trig_nx,
+    proxies_map=proxies_map,
+    providers_payload=providers_payload,
+    direct_fn=lambda url: {"status": "fail", "delay_ms": 15, "http_code": None, "detail": "Name or service not known"},
+    dns_check_fn=lambda host: {"status": "confirmed_nxdomain", "local": "nxdomain", "independent": "nxdomain"},
+    probe_fn=lambda n, p, u, e: (nx_probe_calls.append(n) or (True, 50)),
+    now_wall=1766960400.0,
+    now_mono=115.0,
+)
+assert res_nx is not None and res_nx.verdict == "nxdomain" and res_nx.checked_nodes == 0
+assert len(nx_probe_calls) == 0
+
+# Провайдерская блокировка NXDOMAIN -> перебор нод запускается и находит рабочий маршрут
+nx_probe_calls.clear()
+res_isp = verify_radar_trigger(
+    trig_nx,
+    proxies_map=proxies_map,
+    providers_payload=providers_payload,
+    direct_fn=lambda url: {"status": "fail", "delay_ms": 15, "http_code": None, "detail": "Name or service not known"},
+    dns_check_fn=lambda host: {"status": "local_nxdomain_blocked", "local": "nxdomain", "independent": "resolved"},
+    probe_fn=lambda n, p, u, e: (nx_probe_calls.append(n) or (True, 60)),
+    now_wall=1766960400.0,
+    now_mono=115.0,
+)
+assert res_isp is not None and res_isp.verdict == "group_ok" and len(nx_probe_calls) == 1
+
+# NODATA -> не подавляется как NXDOMAIN, перебор нод запускается
+nx_probe_calls.clear()
+res_nd = verify_radar_trigger(
+    trig_nx,
+    proxies_map=proxies_map,
+    providers_payload=providers_payload,
+    direct_fn=lambda url: {"status": "fail", "delay_ms": 15, "http_code": None, "detail": "no address"},
+    dns_check_fn=lambda host: {"status": "nodata", "local": "nodata", "independent": None},
+    probe_fn=lambda n, p, u, e: (nx_probe_calls.append(n) or (True, 72)),
+    now_wall=1766960400.0,
+    now_mono=115.0,
+)
+assert res_nd is not None and res_nd.verdict == "group_ok" and len(nx_probe_calls) == 1
+
+# Если direct_fn получил HTTP-код (451), DNS-проверка не вызывается
+dns_called_on_http = []
+res_http = verify_radar_trigger(
+    trig_nx,
+    proxies_map=proxies_map,
+    providers_payload=providers_payload,
+    direct_fn=lambda url: {"status": "blocked", "delay_ms": 40, "http_code": 451, "detail": "HTTP 451"},
+    dns_check_fn=lambda host: (dns_called_on_http.append(host) or {"status": "confirmed_nxdomain"}),
+    probe_fn=lambda n, p, u, e: (True, 55),
+    now_wall=1766960400.0,
+    now_mono=115.0,
+)
+assert res_http is not None and res_http.verdict == "group_ok" and len(dns_called_on_http) == 0
+
+# 12e. RadarRuntime: подтверждённый NXDOMAIN откладывает только d9o60d133f2ffc1.yahoo.com на 24 ч,
+# удаляет старую unresolved-карточку того же хоста и НЕ мешает проверке www.yahoo.com
+with tempfile.TemporaryDirectory() as tmp_nx:
+    data_nx = os.path.join(tmp_nx, "data")
+    run_nx = os.path.join(tmp_nx, "run")
+    os.makedirs(data_nx, exist_ok=True)
+    os.makedirs(run_nx, exist_ok=True)
+    save_radar_prefs(data_nx, {"enabled": True, "min_failures": 3, "window_s": 180, "ignored": []})
+    # Подкладываем старую unresolved-карточку именно для d9o60d133f2ffc1.yahoo.com
+    save_radar_findings(run_nx, {
+        "version": 1,
+        "updated_ts": 1000,
+        "enabled": True,
+        "findings": [{
+            "base_domain": "yahoo.com",
+            "sample_host": "d9o60d133f2ffc1.yahoo.com",
+            "verdict": "unresolved",
+            "last_seen_ts": 1000,
+        }],
+    })
+    nx_clk = {"now": 5000.0}
+    rt_probes = []
+    coord_nx = JobCoordinator(run_nx, now_fn=lambda: nx_clk["now"])
+    rt = RadarRuntime(
+        ControllerConfig(host="127.0.0.1", port=9090),
+        data_dir=data_nx,
+        tmp_dir=run_nx,
+        coordinator=coord_nx,
+        now_fn=lambda: nx_clk["now"],
+        mono_fn=lambda: nx_clk["now"],
+        conns_fn=lambda: {"connections": []},
+        direct_fn=lambda url: {"status": "fail", "delay_ms": 10, "http_code": None, "detail": "DNS error"},
+        dns_check_fn=lambda host: (
+            {"status": "confirmed_nxdomain", "local": "nxdomain", "independent": "nxdomain"}
+            if host == "d9o60d133f2ffc1.yahoo.com"
+            else {"status": "resolved", "local": "resolved", "independent": None}
+        ),
+        probe_fn=lambda n, p, u, e: (rt_probes.append((n, u)) or (True, 65)),
+        check_provider_fn=lambda: False,
+        enable_log_stream=False,
+        verify_interval_s=0.0,
+        min_span_s=4.0,
+    )
+    # 3 сбоя несуществующего поддомена -> confirmed_nxdomain
+    for i in range(3):
+        rt.ingest_signal(RadarSignal("d9o60d133f2ffc1.yahoo.com", 443, "dial_error", "no such host", nx_clk["now"] + i * 3.0))
+    nx_clk["now"] += 10.0
+    f1 = rt.step(global_outage=False, load_controller_state_fn=lambda: (proxies_map, providers_payload))
+    assert f1 is not None and f1.verdict == "nxdomain"
+    assert len(rt_probes) == 0
+    # Старая unresolved-карточка удалена, новая не создана
+    snap_after_nx = load_radar_findings(run_nx)
+    assert snap_after_nx["findings"] == []
+    assert rt.detector.is_host_in_cooldown("d9o60d133f2ffc1.yahoo.com", now_mono=nx_clk["now"])
+
+    # Повторные события того же хоста в пределах 24 ч сразу отбрасываются
+    for i in range(4):
+        tr_again = rt.ingest_signal(RadarSignal("d9o60d133f2ffc1.yahoo.com", 443, "dial_error", "no such host", nx_clk["now"] + 60.0 + i * 3.0))
+        assert tr_again is None
+    assert rt.detector.stats()["filtered"].get("nxdomain_host", 0) >= 4
+
+    # Другой хост того же базового домена (www.yahoo.com) НЕ заблокирован и проверяется сразу
+    for i in range(3):
+        rt.ingest_signal(RadarSignal("www.yahoo.com", 443, "dial_error", "i/o timeout", nx_clk["now"] + 120.0 + i * 3.0))
+    nx_clk["now"] += 130.0
+    f2 = rt.step(global_outage=False, load_controller_state_fn=lambda: (proxies_map, providers_payload))
+    assert f2 is not None and f2.verdict == "group_ok" and f2.base_domain == "yahoo.com" and f2.sample_host == "www.yahoo.com"
+    assert len(rt_probes) == 1
+    assert load_radar_findings(run_nx)["findings"][0]["sample_host"] == "www.yahoo.com"
+
+    # После истечения 24 ч хост-кулдаун снимается
+    assert not rt.detector.is_host_in_cooldown("d9o60d133f2ffc1.yahoo.com", now_mono=nx_clk["now"] + DEFAULT_NXDOMAIN_COOLDOWN_S + 1.0)
+    rt.stop()
+
 print("PASS test_monitoring_radar")
 PY
