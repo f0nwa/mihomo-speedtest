@@ -2927,6 +2927,22 @@ export function renderMonitoring() {
           fCntSpan.appendChild(document.createTextNode('Сбоев подряд: '));
           fCntSpan.appendChild(el('strong', null, String(f.fail_count || 0)));
           metaRow.appendChild(fCntSpan);
+          if (Array.isArray(f.source_ips) && f.source_ips.length) {
+            var ips = f.source_ips.filter(function (x) { return typeof x === 'string' && x; });
+            if (ips.length) {
+              var srcSpan = el('span', 'radar-src-meta');
+              srcSpan.title = ips.join(', ');
+              srcSpan.appendChild(document.createTextNode(ips.length > 1 ? 'Устройства: ' : 'Устройство: '));
+              ips.slice(0, 2).forEach(function (ip, idx) {
+                if (idx > 0) { srcSpan.appendChild(document.createTextNode(', ')); }
+                srcSpan.appendChild(el('code', null, ip));
+              });
+              if (ips.length > 2) {
+                srcSpan.appendChild(document.createTextNode(' +' + (ips.length - 2)));
+              }
+              metaRow.appendChild(srcSpan);
+            }
+          }
           metaRow.appendChild(el('span', null, 'Причина: ' + triggerLabel(f)));
           art.appendChild(metaRow);
 
