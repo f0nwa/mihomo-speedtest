@@ -41,11 +41,12 @@ export var NAV_LAYOUT = [
     { path: '/nodes/online', label: 'Онлайн и подписки', title: 'Ноды: Онлайн и подписки' }
   ] },
   { id: 'config', title: 'Конфиг', pages: [
-    { path: '/config', label: 'Конфиг' },
-    { path: '/files', label: 'Файлы' }
+    { path: '/config', label: 'Конструктор', title: 'Конфиг: Конструктор' },
+    { path: '/config/yaml', label: 'YAML', title: 'Конфиг: YAML' }
   ] },
   { id: 'xkeen', title: 'XKeen', pages: [
-    { path: '/xkeen', label: 'XKeen' }
+    { path: '/xkeen', label: 'Команды', title: 'XKeen: Команды' },
+    { path: '/xkeen/ports', label: 'Порты и исключения', title: 'XKeen: Порты и исключения' }
   ] },
   { id: 'log', title: 'Журнал', pages: [
     { path: '/log', label: 'Замеры', title: 'Журнал замеров' },
@@ -55,6 +56,7 @@ export var NAV_LAYOUT = [
     { path: '/settings', label: 'Быстрый пул' },
     { path: '/settings/monitoring', label: 'Мониторинг' },
     { path: '/settings/notifications', label: 'Уведомления' },
+    { path: '/files', label: 'Файлы' },
     { path: '/updates', label: 'Обновления', badge: 'updates' },
     { path: '/settings/access', label: 'Доступ' }
   ] }
@@ -249,8 +251,8 @@ function render(path) {
   else if (path === '/settings/access') { renderSettingsAccess(); }
   else if (path === '/log') { renderLog(); }
   else if (path === '/log/monitoring') { renderMonitoringLog(); }
-  else if (path === '/config') { renderConfig(); }
-  else if (path === '/xkeen') { renderXkeen(); }
+  else if (path === '/config' || path === '/config/yaml') { renderConfig(path === '/config/yaml' ? 'yaml' : 'constructor'); }
+  else if (path === '/xkeen' || path === '/xkeen/ports') { renderXkeen(path === '/xkeen/ports' ? 'net' : 'cmd'); }
   else if (path === '/files') { renderFiles(); }
   else if (path === '/services' || path.indexOf('/services/') === 0 || path === '/nodes/online') { renderMonitoring(); }
   else if (path === '/nodes' || path.indexOf('/nodes/') === 0) { renderStats(); }

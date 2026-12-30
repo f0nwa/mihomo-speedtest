@@ -60,9 +60,19 @@ function modeBar(current) {
   return bar;
 }
 
-export function renderConfig() {
-  if (pendingMigration || pendingAction || savedMode() !== 'constructor') { renderYaml(modeBar('yaml')); return; }
-  renderConstructor(modeBar('constructor'), { renderDiff: renderDiff, templateAction: templateActionFromConstructor });
+export function renderConfig(mode) {
+  var wantYaml = pendingMigration || pendingAction || mode === 'yaml';
+  if (wantYaml) {
+    if (typeof location !== 'undefined' && typeof history !== 'undefined' && location.pathname !== '/config/yaml') {
+      history.replaceState(null, '', '/config/yaml');
+      if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+        window.dispatchEvent(new CustomEvent('mst:nav-sync', { detail: '/config/yaml' }));
+      }
+    }
+    renderYaml(null);
+    return;
+  }
+  renderConstructor(null, { renderDiff: renderDiff, templateAction: templateActionFromConstructor });
 }
 
 // Карточка «Доступно обновление конфига» (вкладка «Обновления») просит
@@ -78,10 +88,15 @@ var pendingAction = null;
 function templateActionFromConstructor(name) {
   if (configDirty() && !window.confirm('Несохранённые правки конструктора пропадут. Перейти в YAML и выполнить действие?')) { return; }
   pendingAction = name;
-  saveMode('yaml');
   leaveConfig();
   nextView();
-  renderConfig();
+  if (typeof location !== 'undefined' && typeof history !== 'undefined' && location.pathname !== '/config/yaml') {
+    history.pushState(null, '', '/config/yaml');
+    if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+      window.dispatchEvent(new CustomEvent('mst:nav-sync', { detail: '/config/yaml' }));
+    }
+  }
+  renderConfig('yaml');
 }
 var codeMirrorPromise = null;
 
@@ -1117,7 +1132,7 @@ function renderYaml(bar) {
   fetchConfigJson('/api/config', 'text').then(function (data) {
     if (!alive()) { return; }
     clearApp();
-    app.appendChild(bar);
+    if (bar) { app.appendChild(bar); }
     view.base = data.base;
     view.saved = data.text || '';
     // Схема шаблона, если текст в редакторе получен «Миграцией к шаблону»:

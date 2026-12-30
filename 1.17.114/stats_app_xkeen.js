@@ -201,34 +201,17 @@ function updateSecs() {
     (dirtyKeys().length ? ' · не сохранено' : '');
 }
 
-export function renderXkeen() {
+export function renderXkeen(section) {
+  xkSection = section === 'net' ? 'net' : 'cmd';
+  xkSecs = null;
   clearApp();
-  var layout = el('div', 'xk-layout');
-  var side = el('div', 'xk-sections');
-  var pane = el('div', 'xk-pane');
-  layout.appendChild(side);
-  layout.appendChild(pane);
-  var total = 0;
-  XKEEN_COMMANDS.forEach(function (g) { total += g.items.length; });
-  xkSecs = {};
-  [['cmd', 'Команды', total + ' команд в ' + XKEEN_COMMANDS.length + ' блоках'], ['net', 'Порты и исключения', 'загрузка...']].forEach(function (s, i) {
-    var b = el('button', 'xk-sec');
-    b.type = 'button';
-    var txt = el('span');
-    txt.appendChild(el('b', null, s[1]));
-    var sub = el('span', 'xk-sec-sub', s[2]);
-    txt.appendChild(sub);
-    b.appendChild(txt);
-    b.addEventListener('click', function () { showSection(s[0]); });
-    side.appendChild(b);
-    var p = el('div');
-    pane.appendChild(p);
-    xkSecs[s[0]] = { btn: b, sub: sub, pane: p };
-  });
-  buildCommands(xkSecs.cmd.pane);
-  app.appendChild(layout);
-  showSection(xkSection);
-  renderLists(xkSecs.net.pane);
+  var host = el('div', 'xk-pane');
+  app.appendChild(host);
+  if (xkSection === 'net') {
+    renderLists(host);
+  } else {
+    buildCommands(host);
+  }
 }
 
 // Команд много, поэтому блоки переключаются вкладками-кнопками: на экране
@@ -1012,6 +995,7 @@ function drawBar() {
   b.appendChild(bk);
   var undo = el('button', 'submit secondary', 'Отменить правки');
   undo.type = 'button';
+  undo.hidden = !keys.length;
   undo.disabled = !keys.length || !!xk.saving;
   undo.addEventListener('click', function () {
     if (!window.confirm('Отменить все несохранённые правки?')) { return; }
