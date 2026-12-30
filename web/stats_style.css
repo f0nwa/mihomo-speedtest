@@ -1486,8 +1486,25 @@ button.small.ghost:hover{color:var(--text);border-color:var(--control-hover);bac
 .upd-mono{font-family:var(--font-mono);font-variant-numeric:tabular-nums}
 .mon-pill-warn{background:var(--warn-bg);border-color:var(--warn-line);color:var(--warn)}
 .mon-pill-err{background:var(--bad-bg);border-color:var(--bad-line);color:var(--error)}
+.addr-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin-top:14px}
+.addr-panel{background:var(--control);border:1px solid var(--border);border-radius:7px;padding:14px 16px;display:flex;flex-direction:column;justify-content:space-between;gap:12px}
+.addr-panel-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
+.addr-switch-lbl{display:flex;align-items:flex-start;gap:11px;margin:0;cursor:pointer;min-width:0}
+.addr-title{display:block;font-size:14px;font-weight:600;color:var(--text)}
+.addr-domain{display:block;font-family:var(--font-mono);font-size:12.5px;color:var(--accent);margin-top:2px}
+.addr-status{margin:0;font-size:12.5px;color:var(--muted);line-height:1.45}
+.addr-status.warn{color:var(--warn)}
+.addr-link-row{margin-top:10px}
+.addr-link-box{display:inline-flex;align-items:center;gap:6px;max-width:100%;padding:5px 10px;border-radius:6px;background:var(--accent-bg);border:1px solid var(--accent-line);color:var(--accent);text-decoration:none;font-family:var(--font-mono);font-size:12.5px;overflow-wrap:anywhere}
+.addr-link-box:hover{filter:brightness(1.1)}
+.addr-panel-foot .msg-ok,.addr-panel-foot .msg-err{margin:10px 0 0}
+.addr-summary-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.addr-summary-head h2{margin:0;font-size:15.5px}
+.addr-settings-layout .settings-summary-list{margin:12px 0 0}
+.addr-settings-layout .settings-summary-list dd.ok{color:var(--ok)}
+.addr-settings-layout .settings-summary-list dd.warn{color:var(--warn)}
 @media(max-width:740px){
-  .radar-panels,.radar-panel-fields,.notif-channels,.quiet-grid{grid-template-columns:minmax(0,1fr)}
+  .radar-panels,.radar-panel-fields,.notif-channels,.quiet-grid,.addr-grid{grid-template-columns:minmax(0,1fr)}
   .radar-card-foot button.submit,.notif-panel-foot button,.upd-schema-act,.upd-schema-act .submit{width:100%}
   .upd-card-act{width:100%}
   .upd-card-act .submit{flex:1 1 auto}

@@ -58,7 +58,7 @@ export var NAV_LAYOUT = [
     { path: '/settings/notifications', label: 'Уведомления' },
     { path: '/files', label: 'Файлы' },
     { path: '/updates', label: 'Обновления', badge: 'updates' },
-    { path: '/settings/access', label: 'Доступ' }
+    { path: '/settings/access', label: 'Адреса' }
   ] }
 ];
 
