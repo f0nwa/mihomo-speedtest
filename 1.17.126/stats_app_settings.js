@@ -747,48 +747,96 @@ function buildResetStatsCard() {
   return c;
 }
 
-function buildLocalDnsCard(options) {
-  var c = card(options.title);
-  c.appendChild(el('p', 'hint', 'Имя работает для устройств, которые используют DNS Keenetic. Настройки DHCP панель не меняет.'));
-  var label = el('label', 'field switch-row');
+var ACCESS_GUIDE_STEPS = [
+  ['Работает через DNS Keenetic.', 'Имена .home.arpa разрешаются только на устройствах, которые используют DNS роутера.'],
+  ['DHCP не изменяется.', 'Если в сегменте Home выдан сторонний DNS (например, AdGuard Home), панель покажет предупреждение.'],
+  ['Короткие адреса в сети.', 'Вместо IP роутера можно открывать speedtest.home.arpa и mi.home.arpa.'],
+  ['Связка с шапкой.', 'Если открыть панель по speedtest.home.arpa, кнопка Zashboard в шапке поведёт на mi.home.arpa.']
+];
+
+function buildAccessGuideSteps() {
+  var list = el('ol', 'settings-steps');
+  ACCESS_GUIDE_STEPS.forEach(function (item, idx) {
+    var li = el('li');
+    li.appendChild(el('span', 'settings-step-n', String(idx + 1)));
+    var body = el('div');
+    body.appendChild(el('strong', null, item[0]));
+    body.appendChild(document.createTextNode(' ' + item[1]));
+    li.appendChild(body);
+    list.appendChild(li);
+  });
+  return list;
+}
+
+function buildLocalDnsPanel(options, onState) {
+  var panel = el('div', 'addr-panel');
+  var top = el('div');
+  var head = el('div', 'addr-panel-head');
+  var label = el('label', 'addr-switch-lbl');
   var input = document.createElement('input');
   input.type = 'checkbox';
   input.setAttribute('role', 'switch');
   input.disabled = true;
   label.appendChild(input);
-  label.appendChild(el('span', null, 'Включить ' + options.name));
-  c.appendChild(label);
-  var status = el('p', 'hint', 'Проверяем DNS Keenetic...');
-  var link = el('a');
+  var copy = el('span');
+  copy.appendChild(el('span', 'addr-title', options.title));
+  copy.appendChild(el('span', 'addr-domain', options.name));
+  label.appendChild(copy);
+  head.appendChild(label);
+
+  var pill = el('span', 'mon-pill mon-pill-muted', 'Проверка...');
+  head.appendChild(pill);
+  top.appendChild(head);
+  panel.appendChild(top);
+
+  var bottom = el('div', 'addr-panel-foot');
+  var status = el('p', 'addr-status', 'Проверяем DNS Keenetic...');
+  var link = el('a', 'addr-link-box');
   link.target = '_blank';
   link.rel = 'noopener';
-  var linkRow = el('p', 'hint');
+  var linkRow = el('div', 'addr-link-row');
   linkRow.hidden = true;
   linkRow.appendChild(link);
   var message = el('p', 'hint');
-  c.appendChild(status);
-  c.appendChild(linkRow);
-  c.appendChild(message);
+  message.hidden = true;
+  bottom.appendChild(status);
+  bottom.appendChild(linkRow);
+  bottom.appendChild(message);
+  panel.appendChild(bottom);
+
   var alive = viewGuard();
 
   function showState(data) {
     input.checked = !!data.enabled;
     input.disabled = false;
     if (data.enabled && data.available && data.url) {
+      pill.className = 'mon-pill mon-pill-ok';
+      pill.textContent = 'Включено';
+      status.className = 'addr-status';
       status.textContent = options.enabledText;
       link.href = data.url;
-      link.textContent = data.url;
+      link.textContent = data.url + ' ↗';
       linkRow.hidden = false;
     } else {
       linkRow.hidden = true;
       if (data.enabled) {
+        pill.className = 'mon-pill mon-pill-warn';
+        pill.textContent = 'Недоступно';
+        status.className = 'addr-status warn';
         status.textContent = 'Запись сохранена, но имя сейчас недоступно: ' + (data.reason || 'проверьте DNS Keenetic');
       } else if (data.available) {
+        pill.className = 'mon-pill mon-pill-muted';
+        pill.textContent = 'Выключено';
+        status.className = 'addr-status';
         status.textContent = 'Имя можно включить для домашней сети.';
       } else {
-        status.textContent = 'Имя сейчас недоступно: ' + (data.reason || 'проверьте DNS Keenetic');
+        pill.className = 'mon-pill mon-pill-warn';
+        pill.textContent = 'Недоступно';
+        status.className = 'addr-status warn';
+        status.textContent = data.reason || 'Проверьте DNS Keenetic.';
       }
     }
+    if (onState) { onState(data); }
   }
 
   var dnsCache = readings.localDns || (readings.localDns = {});
@@ -802,13 +850,18 @@ function buildLocalDnsCard(options) {
   })['catch'](function (err) {
     if (!alive()) { return; }
     if (!dnsCache[options.endpoint]) {
+      pill.className = 'mon-pill mon-pill-err';
+      pill.textContent = 'Ошибка';
+      status.className = 'addr-status';
       status.textContent = 'Не удалось проверить локальное имя: ' + err.message;
+      if (onState) { onState(null); }
     }
   });
 
   input.addEventListener('change', function () {
     var requested = input.checked;
     input.disabled = true;
+    message.hidden = true;
     message.textContent = '';
     fetchJson(options.endpoint, { method: 'POST', body: new URLSearchParams({ enabled: requested ? '1' : '0' }) }).then(function (data) {
       dnsCache[options.endpoint] = data;
@@ -818,15 +871,17 @@ function buildLocalDnsCard(options) {
       message.textContent = data.ok
         ? (requested ? 'Локальное имя включено.' : 'Локальное имя отключено.')
         : (data.reason || 'Не удалось изменить локальное имя.');
+      message.hidden = false;
     })['catch'](function (err) {
       if (!alive()) { return; }
       input.checked = !requested;
       input.disabled = false;
       message.className = 'msg-err';
       message.textContent = 'Не удалось изменить локальное имя: ' + err.message;
+      message.hidden = false;
     });
   });
-  return c;
+  return panel;
 }
 
 export function renderSettings(justSavedMsg) {
@@ -869,22 +924,112 @@ export function renderSettings(justSavedMsg) {
   });
 }
 
-// Страница «Система -> Доступ» (/settings/access): локальные имена
+// Страница «Система -> Адреса» (/settings/access): локальные имена
 // панели и Zashboard в домашней сети через DNS Keenetic.
 export function renderSettingsAccess() {
   clearApp();
-  app.appendChild(buildLocalDnsCard({
-    title: 'Локальное имя панели',
+  var layout = el('div', 'settings-layout addr-settings-layout');
+  var mainCol = el('div', 'settings-main');
+  var asideCol = el('aside', 'settings-aside');
+
+  var mainCard = card('Локальные имена');
+  mainCard.appendChild(el('p', 'hint', 'Короткие адреса в домашней сети через DNS Keenetic. Настройки DHCP панель не меняет.'));
+  var grid = el('div', 'addr-grid');
+
+  var summaryCard = el('section', 'card');
+  var sumHead = el('div', 'addr-summary-head');
+  sumHead.appendChild(el('h2', null, 'Сводка'));
+  var dnsPill = el('span', 'mon-pill mon-pill-muted', 'Проверка...');
+  sumHead.appendChild(dnsPill);
+  summaryCard.appendChild(sumHead);
+
+  var dl = el('dl', 'settings-summary-list');
+  dl.appendChild(el('dt', null, 'Панель'));
+  var ddPanel = el('dd', null, '...');
+  dl.appendChild(ddPanel);
+  dl.appendChild(el('dt', null, 'Zashboard'));
+  var ddZash = el('dd', null, '...');
+  dl.appendChild(ddZash);
+  dl.appendChild(el('dt', null, 'DNS Keenetic'));
+  var ddDns = el('dd', null, '...');
+  dl.appendChild(ddDns);
+  summaryCard.appendChild(dl);
+
+  var states = { panel: undefined, zash: undefined };
+  function syncSummary() {
+    var p = states.panel;
+    var z = states.zash;
+    if (p) {
+      ddPanel.textContent = p.enabled && p.available ? 'speedtest.home.arpa' : (p.enabled ? 'Недоступно' : 'Выключено');
+      ddPanel.className = p.enabled && p.available ? 'ok' : (p.enabled ? 'warn' : '');
+    } else if (p === null) {
+      ddPanel.textContent = 'Ошибка';
+      ddPanel.className = 'warn';
+    }
+    if (z) {
+      ddZash.textContent = z.enabled && z.available ? 'mi.home.arpa' : (z.enabled ? 'Недоступно' : 'Выключено');
+      ddZash.className = z.enabled && z.available ? 'ok' : (z.enabled ? 'warn' : '');
+    } else if (z === null) {
+      ddZash.textContent = 'Ошибка';
+      ddZash.className = 'warn';
+    }
+    var known = [p, z].filter(function (x) { return x && typeof x === 'object'; });
+    if (!known.length) {
+      if (p === null || z === null) {
+        dnsPill.className = 'mon-pill mon-pill-err';
+        dnsPill.textContent = 'Ошибка';
+        ddDns.textContent = 'Не проверен';
+        ddDns.className = 'warn';
+      }
+      return;
+    }
+    var ready = known.some(function (x) { return !!x.available; });
+    dnsPill.className = 'mon-pill ' + (ready ? 'mon-pill-ok' : 'mon-pill-warn');
+    dnsPill.textContent = ready ? 'DNS готов' : 'Другой DNS';
+    ddDns.textContent = ready ? 'Доступен' : 'Не используется';
+    ddDns.className = ready ? 'ok' : 'warn';
+  }
+
+  grid.appendChild(buildLocalDnsPanel({
+    title: 'Панель Mihomo-Speedtest',
     name: 'speedtest.home.arpa',
     endpoint: '/api/local-dns',
     enabledText: 'Имя включено. Порт взят из настройки веб-службы.'
-  }));
-  app.appendChild(buildLocalDnsCard({
-    title: 'Локальное имя Zashboard',
+  }, function (data) { states.panel = data; syncSummary(); }));
+
+  grid.appendChild(buildLocalDnsPanel({
+    title: 'Zashboard',
     name: 'mi.home.arpa',
     endpoint: '/api/mihomo-local-dns',
     enabledText: 'Имя включено. Zashboard доступен на порту 9090.'
-  }));
+  }, function (data) { states.zash = data; syncSummary(); }));
+
+  mainCard.appendChild(grid);
+  mainCol.appendChild(mainCard);
+
+  asideCol.appendChild(summaryCard);
+  var desktopGuide = el('section', 'card settings-desktop-guide');
+  var guideH = el('h2', null, 'Как работают локальные имена');
+  guideH.style.fontSize = '15px';
+  desktopGuide.appendChild(guideH);
+  desktopGuide.appendChild(buildAccessGuideSteps());
+  asideCol.appendChild(desktopGuide);
+
+  var mobileGuide = el('details', 'card settings-fold settings-mobile-guide');
+  var sum = el('summary');
+  var left = el('span', 'sum-left');
+  left.appendChild(el('span', null, 'Как работают локальные имена'));
+  sum.appendChild(left);
+  sum.appendChild(el('span', 'sum-meta', '4 шага'));
+  mobileGuide.appendChild(sum);
+  var gBody = el('div', 'settings-adv-body');
+  gBody.appendChild(buildAccessGuideSteps());
+  mobileGuide.appendChild(gBody);
+
+  layout.appendChild(mainCol);
+  layout.appendChild(asideCol);
+  app.appendChild(layout);
+  app.appendChild(mobileGuide);
 }
 
 // Страница «Система -> Мониторинг» (/settings/monitoring): управление
@@ -1285,101 +1430,257 @@ export function renderSettingsMonitoring() {
   }
 }
 
-// Страница «Система -> Уведомления» (/settings/notifications): открытая
-// форма без сворачивания (тихие часы, Telegram, Webhook и кнопки теста).
+// Страница «Система -> Уведомления» (/settings/notifications): двухколоночная
+// раскладка в едином стиле с «Быстрым пулом» и «Мониторингом».
 export function renderSettingsNotifications() {
   setLoading();
   var alive = viewGuard();
+  var NOTIF_STEPS = [
+    ['События мониторинга', 'Отправляет уведомления о сбоях и восстановлении сервисов, а также о находках радара.'],
+    ['Защита от спама', 'Ограниченная очередь с подавлением повторов не засыпает чат одинаковыми сообщениями.'],
+    ['Тихие часы', 'В заданный ночной интервал несрочные уведомления откладываются в утреннюю сводку.'],
+    ['Безопасность', 'Токены и секреты хранятся на роутере, не возвращаются в браузер и маскируются в отчётах.']
+  ];
+
+  function buildNotifStepsList() {
+    var ol = el('ol', 'settings-steps');
+    NOTIF_STEPS.forEach(function (st, idx) {
+      var li = el('li');
+      li.appendChild(el('span', 'settings-step-n', String(idx + 1)));
+      var body = el('div');
+      body.appendChild(el('strong', null, st[0] + '. '));
+      body.appendChild(document.createTextNode(st[1]));
+      li.appendChild(body);
+      ol.appendChild(li);
+    });
+    return ol;
+  }
+
+  function padHour(n) {
+    var x = Math.max(0, Math.min(23, Number(n) || 0));
+    return (x < 10 ? '0' : '') + x + ':00';
+  }
+
   fetchJson('/api/v1/monitoring/notifications').then(function (resp) {
     if (!alive()) { return; }
     clearApp();
-    var c = card();
-    var head = el('div', 'mon-head-row');
-    head.appendChild(el('h2', null, 'Уведомления'));
+
+    var layout = el('div', 'settings-layout notif-settings-layout');
+    var mainCol = el('div', 'settings-main');
+    var asideCol = el('aside', 'settings-aside');
+
     var statusPill = el('span', 'mon-pill mon-pill-muted', 'Внешние каналы выключены');
-    head.appendChild(statusPill);
-    c.appendChild(head);
-
-    var form = el('div', 'mon-notif-form');
+    var ddTg = el('dd');
+    var ddWh = el('dd');
+    var ddQuiet = el('dd');
+    var quietBadge = el('div', 'quiet-badge');
     var msgLine = el('p', 'hint', '');
+    msgLine.hidden = true;
 
-    // Тихие часы
-    var qSec = el('div', 'mon-notif-sec');
-    var qCheckLbl = el('label', 'cx-check-row');
-    var qCheck = el('input');
-    qCheck.type = 'checkbox';
-    qCheckLbl.appendChild(qCheck);
-    qCheckLbl.appendChild(el('span', null, 'Тихие часы (откладывать несрочные уведомления в сводку)'));
-    qSec.appendChild(qCheckLbl);
-    var qRow = el('div', 'mon-notif-row');
-    qRow.appendChild(el('span', 'hint', 'С часа (0-23):'));
-    var qStart = el('input');
-    qStart.type = 'number'; qStart.min = '0'; qStart.max = '23'; qStart.value = '23';
-    qRow.appendChild(qStart);
-    qRow.appendChild(el('span', 'hint', 'До часа (0-23):'));
-    var qEnd = el('input');
-    qEnd.type = 'number'; qEnd.min = '0'; qEnd.max = '23'; qEnd.value = '7';
-    qRow.appendChild(qEnd);
-    qSec.appendChild(qRow);
-    form.appendChild(qSec);
+    function makeField(id, labelText, inputEl) {
+      var wrap = el('div', 'notif-field');
+      var lbl = el('label', null, labelText);
+      lbl.htmlFor = id;
+      inputEl.id = id;
+      wrap.appendChild(lbl);
+      wrap.appendChild(inputEl);
+      return wrap;
+    }
 
-    // Telegram
-    var tgSec = el('div', 'mon-notif-sec');
-    var tgCheckLbl = el('label', 'cx-check-row');
+    // 1. Каналы доставки (Telegram + Webhook)
+    var chCard = card('Каналы доставки');
+    chCard.appendChild(el('p', 'hint', 'Внешние каналы по умолчанию выключены. Включите нужные, сохраните настройки и проверьте доставку тестовым сообщением.'));
+    var chGrid = el('div', 'notif-channels');
+
+    // Панель Telegram
+    var tgPanel = el('div', 'notif-panel');
+    var tgHead = el('div', 'notif-panel-head');
+    var tgCheckLbl = el('label', 'notif-switch-lbl');
     var tgCheck = el('input');
     tgCheck.type = 'checkbox';
+    tgCheck.setAttribute('role', 'switch');
+    var tgCopy = el('div', 'mon-switch-copy');
+    tgCopy.appendChild(el('span', 'mon-switch-title', 'Telegram'));
+    tgCopy.appendChild(el('p', 'hint', 'Сообщения через собственного бота.'));
     tgCheckLbl.appendChild(tgCheck);
-    tgCheckLbl.appendChild(el('span', null, 'Telegram (выключен по умолчанию)'));
-    tgSec.appendChild(tgCheckLbl);
-    var tgRow = el('div', 'mon-notif-row');
+    tgCheckLbl.appendChild(tgCopy);
+    tgHead.appendChild(tgCheckLbl);
+    tgPanel.appendChild(tgHead);
+
+    var tgFields = el('div', 'notif-panel-fields');
     var tgToken = el('input');
     tgToken.type = 'password';
-    tgToken.placeholder = 'Bot Token (123456:ABC…)';
-    tgRow.appendChild(tgToken);
+    tgToken.autocomplete = 'new-password';
+    tgToken.placeholder = '123456:ABC…';
+    tgFields.appendChild(makeField('sys-notif-tg-token', 'Bot Token', tgToken));
+
     var tgChat = el('input');
     tgChat.type = 'text';
-    tgChat.placeholder = 'Chat ID (например, 123456789)';
-    tgRow.appendChild(tgChat);
-    var tgTestBtn = el('button', 'small', 'Тест Telegram');
-    tgTestBtn.type = 'button';
-    tgRow.appendChild(tgTestBtn);
-    tgSec.appendChild(tgRow);
-    form.appendChild(tgSec);
+    tgChat.placeholder = 'например, 123456789';
+    tgFields.appendChild(makeField('sys-notif-tg-chat', 'Chat ID', tgChat));
+    tgPanel.appendChild(tgFields);
 
-    // Webhook
-    var whSec = el('div', 'mon-notif-sec');
-    var whCheckLbl = el('label', 'cx-check-row');
+    var tgFoot = el('div', 'notif-panel-foot');
+    var tgTestBtn = el('button', 'theme-btn', 'Тест Telegram');
+    tgTestBtn.type = 'button';
+    tgFoot.appendChild(tgTestBtn);
+    tgPanel.appendChild(tgFoot);
+    chGrid.appendChild(tgPanel);
+
+    // Панель Webhook
+    var whPanel = el('div', 'notif-panel');
+    var whHead = el('div', 'notif-panel-head');
+    var whCheckLbl = el('label', 'notif-switch-lbl');
     var whCheck = el('input');
     whCheck.type = 'checkbox';
+    whCheck.setAttribute('role', 'switch');
+    var whCopy = el('div', 'mon-switch-copy');
+    whCopy.appendChild(el('span', 'mon-switch-title', 'Webhook'));
+    whCopy.appendChild(el('p', 'hint', 'JSON POST на ваш HTTP-эндпоинт.'));
     whCheckLbl.appendChild(whCheck);
-    whCheckLbl.appendChild(el('span', null, 'Webhook (выключен по умолчанию)'));
-    whSec.appendChild(whCheckLbl);
-    var whRow = el('div', 'mon-notif-row');
+    whCheckLbl.appendChild(whCopy);
+    whHead.appendChild(whCheckLbl);
+    whPanel.appendChild(whHead);
+
+    var whFields = el('div', 'notif-panel-fields');
     var whUrl = el('input');
     whUrl.type = 'url';
     whUrl.placeholder = 'https://example.com/webhook';
-    whRow.appendChild(whUrl);
+    whFields.appendChild(makeField('sys-notif-wh-url', 'URL вебхука', whUrl));
+
     var whSecInp = el('input');
     whSecInp.type = 'password';
-    whSecInp.placeholder = 'X-Webhook-Secret (необязательно)';
-    whRow.appendChild(whSecInp);
-    var whTestBtn = el('button', 'small', 'Тест Webhook');
-    whTestBtn.type = 'button';
-    whRow.appendChild(whTestBtn);
-    whSec.appendChild(whRow);
-    form.appendChild(whSec);
+    whSecInp.autocomplete = 'new-password';
+    whSecInp.placeholder = 'Секретный заголовок';
+    whFields.appendChild(makeField('sys-notif-wh-secret', 'X-Webhook-Secret (необязательно)', whSecInp));
+    whPanel.appendChild(whFields);
 
-    var saveRow = el('div', 'mon-actions');
-    var saveBtn = el('button', 'submit', 'Сохранить настройки уведомлений');
+    var whFoot = el('div', 'notif-panel-foot');
+    var whTestBtn = el('button', 'theme-btn', 'Тест Webhook');
+    whTestBtn.type = 'button';
+    whFoot.appendChild(whTestBtn);
+    whPanel.appendChild(whFoot);
+    chGrid.appendChild(whPanel);
+
+    chCard.appendChild(chGrid);
+    mainCol.appendChild(chCard);
+
+    // 2. Тихие часы
+    var qCard = card();
+    var qHead = el('div', 'quiet-head');
+    var qCheckLbl = el('label', 'notif-switch-lbl');
+    var qCheck = el('input');
+    qCheck.type = 'checkbox';
+    qCheck.setAttribute('role', 'switch');
+    var qCopy = el('div', 'mon-switch-copy');
+    qCopy.appendChild(el('span', 'mon-switch-title', 'Тихие часы'));
+    qCopy.appendChild(el('p', 'hint', 'Откладывать несрочные уведомления в утреннюю сводку на время ночного интервала.'));
+    qCheckLbl.appendChild(qCheck);
+    qCheckLbl.appendChild(qCopy);
+    qHead.appendChild(qCheckLbl);
+    qCard.appendChild(qHead);
+
+    var qGrid = el('div', 'quiet-grid');
+    var qStart = el('input');
+    qStart.type = 'number'; qStart.min = '0'; qStart.max = '23'; qStart.value = '23';
+    var qStartWrap = el('div', 'notif-field');
+    var qStartLbl = el('label', null, 'С часа (0-23)');
+    qStartLbl.htmlFor = 'sys-notif-quiet-start';
+    qStart.id = 'sys-notif-quiet-start';
+    var qStartUnit = el('div', 'input-unit');
+    qStartUnit.appendChild(qStart);
+    qStartUnit.appendChild(el('span', 'unit', 'ч'));
+    qStartWrap.appendChild(qStartLbl);
+    qStartWrap.appendChild(qStartUnit);
+    qGrid.appendChild(qStartWrap);
+
+    var qEnd = el('input');
+    qEnd.type = 'number'; qEnd.min = '0'; qEnd.max = '23'; qEnd.value = '7';
+    var qEndWrap = el('div', 'notif-field');
+    var qEndLbl = el('label', null, 'До часа (0-23)');
+    qEndLbl.htmlFor = 'sys-notif-quiet-end';
+    qEnd.id = 'sys-notif-quiet-end';
+    var qEndUnit = el('div', 'input-unit');
+    qEndUnit.appendChild(qEnd);
+    qEndUnit.appendChild(el('span', 'unit', 'ч'));
+    qEndWrap.appendChild(qEndLbl);
+    qEndWrap.appendChild(qEndUnit);
+    qGrid.appendChild(qEndWrap);
+
+    qGrid.appendChild(quietBadge);
+    qCard.appendChild(qGrid);
+    mainCol.appendChild(qCard);
+
+    // Мобильная свёрнутая памятка
+    var mobGuide = el('details', 'card settings-fold settings-overview settings-mobile-guide');
+    var mobSum = el('summary');
+    var mobLeft = el('span', 'sum-left');
+    mobLeft.appendChild(makeFoldChevron());
+    mobLeft.appendChild(el('span', null, 'Как работают уведомления'));
+    mobSum.appendChild(mobLeft);
+    mobSum.appendChild(el('span', 'sum-meta', '4 шага'));
+    mobGuide.appendChild(mobSum);
+    var mobBody = el('div', 'settings-adv-body');
+    mobBody.appendChild(buildNotifStepsList());
+    mobGuide.appendChild(mobBody);
+    mainCol.appendChild(mobGuide);
+
+    // 3. Правая липкая колонка: Состояние, сохранение и памятка
+    var asideCard = card();
+    var asideTitleRow = el('div', 'mon-title-row');
+    asideTitleRow.appendChild(el('h2', null, 'Уведомления'));
+    asideTitleRow.appendChild(statusPill);
+    asideCard.appendChild(asideTitleRow);
+
+    var summaryDl = el('dl', 'settings-summary-list');
+    summaryDl.appendChild(el('dt', null, 'Telegram')); summaryDl.appendChild(ddTg);
+    summaryDl.appendChild(el('dt', null, 'Webhook')); summaryDl.appendChild(ddWh);
+    summaryDl.appendChild(el('dt', null, 'Тихие часы')); summaryDl.appendChild(ddQuiet);
+    asideCard.appendChild(summaryDl);
+
+    var saveWrap = el('div', 'settings-aside-actions');
+    var saveBtn = el('button', 'submit', 'Сохранить настройки');
     saveBtn.type = 'button';
-    saveRow.appendChild(saveBtn);
-    form.appendChild(saveRow);
-    form.appendChild(msgLine);
-    c.appendChild(form);
-    app.appendChild(c);
+    saveWrap.appendChild(saveBtn);
+    asideCard.appendChild(saveWrap);
+    asideCard.appendChild(el('p', 'hint', 'После сохранения настройки сразу подхватываются воркером мониторинга.'));
+    asideCard.appendChild(msgLine);
+    asideCol.appendChild(asideCard);
+
+    var guideCard = card('Как работают уведомления');
+    guideCard.className = 'card settings-overview settings-desktop-guide';
+    guideCard.appendChild(buildNotifStepsList());
+    asideCol.appendChild(guideCard);
+
+    layout.appendChild(mainCol);
+    layout.appendChild(asideCol);
+    app.appendChild(layout);
+
+    function syncSummary() {
+      var activeCh = [];
+      if (tgCheck.checked) { activeCh.push('Telegram'); }
+      if (whCheck.checked) { activeCh.push('Webhook'); }
+      statusPill.textContent = activeCh.length ? ('Активны: ' + activeCh.join(', ')) : 'Внешние каналы выключены';
+      statusPill.className = 'mon-pill ' + (activeCh.length ? 'mon-pill-ok' : 'mon-pill-muted');
+
+      var chatTrim = (tgChat.value || '').trim();
+      ddTg.textContent = tgCheck.checked ? (chatTrim ? ('вкл · ' + chatTrim) : 'вкл') : 'выкл';
+      ddWh.textContent = whCheck.checked ? 'вкл' : 'выкл';
+
+      var s = Math.max(0, Math.min(23, Number(qStart.value) || 0));
+      var e = Math.max(0, Math.min(23, Number(qEnd.value) || 0));
+      var dur = (e - s + 24) % 24 || 24;
+      var spanTxt = padHour(s) + ' - ' + padHour(e) + ' (' + dur + ' ч)';
+      ddQuiet.textContent = qCheck.checked ? (padHour(s) + ' - ' + padHour(e)) : 'выкл';
+      quietBadge.textContent = qCheck.checked ? ('Тихий режим: ' + spanTxt) : ('Интервал: ' + spanTxt + ' (выкл)');
+      quietBadge.className = 'quiet-badge' + (qCheck.checked ? ' on' : '');
+    }
+
+    [tgCheck, whCheck, qCheck].forEach(function (sw) { sw.addEventListener('change', syncSummary); });
+    [tgChat, qStart, qEnd].forEach(function (inp) { inp.addEventListener('input', syncSummary); });
 
     function applyNotifConfig(cfg) {
-      if (!cfg) { return; }
+      if (!cfg) { syncSummary(); return; }
       var qh = cfg.quiet_hours || {};
       var tg = cfg.telegram || {};
       var wh = cfg.webhook || {};
@@ -1389,24 +1690,20 @@ export function renderSettingsNotifications() {
       tgCheck.checked = !!tg.enabled;
       tgChat.value = tg.chat_id || '';
       tgToken.value = '';
-      tgToken.placeholder = tg.token_configured ? 'Токен сохранён (оставьте пустым, чтобы не менять)' : 'Bot Token (123456:ABC…)';
+      tgToken.placeholder = tg.token_configured ? 'Токен сохранён (оставьте пустым, чтобы не менять)' : '123456:ABC…';
       whCheck.checked = !!wh.enabled;
       whUrl.value = '';
       whUrl.placeholder = wh.url_configured ? 'URL сохранён (оставьте пустым, чтобы не менять)' : 'https://example.com/webhook';
       whSecInp.value = '';
-      whSecInp.placeholder = wh.secret_configured ? 'Секрет сохранён (оставьте пустым)' : 'X-Webhook-Secret (необязательно)';
-
-      var activeCh = [];
-      if (tg.enabled) { activeCh.push('Telegram'); }
-      if (wh.enabled) { activeCh.push('Webhook'); }
-      statusPill.textContent = activeCh.length ? ('Активны: ' + activeCh.join(', ')) : 'Внешние каналы выключены';
-      statusPill.className = 'mon-pill ' + (activeCh.length ? 'mon-pill-ok' : 'mon-pill-muted');
+      whSecInp.placeholder = wh.secret_configured ? 'Секрет сохранён (оставьте пустым)' : 'Секретный заголовок';
+      syncSummary();
     }
 
     applyNotifConfig(resp && resp.config);
 
     saveBtn.addEventListener('click', function () {
       saveBtn.disabled = true;
+      msgLine.hidden = false;
       msgLine.className = 'hint';
       msgLine.textContent = 'Сохранение…';
       fetchJson('/api/v1/monitoring/notifications', {
@@ -1421,11 +1718,13 @@ export function renderSettingsNotifications() {
         saveBtn.disabled = false;
         if (!alive()) { return; }
         applyNotifConfig(r && r.config);
+        msgLine.hidden = false;
         msgLine.className = 'msg-ok';
         msgLine.textContent = 'Настройки сохранены и подхвачены воркером.';
       })['catch'](function (err) {
         saveBtn.disabled = false;
         if (alive()) {
+          msgLine.hidden = false;
           msgLine.className = 'msg-err';
           msgLine.textContent = 'Ошибка сохранения: ' + (err && err.message ? err.message : err);
         }
@@ -1433,6 +1732,7 @@ export function renderSettingsNotifications() {
     });
 
     function runTestChannel(ch) {
+      msgLine.hidden = false;
       msgLine.className = 'hint';
       msgLine.textContent = 'Отправка тестового сообщения (' + ch + ')…';
       fetchJson('/api/v1/monitoring/notifications/test', {
@@ -1441,12 +1741,14 @@ export function renderSettingsNotifications() {
         body: JSON.stringify({ channel: ch, explicit_action: true })
       }).then(function (r) {
         if (!alive()) { return; }
+        msgLine.hidden = false;
         msgLine.className = (r && r.ok) ? 'msg-ok' : 'msg-err';
         msgLine.textContent = (r && r.ok)
           ? ('Тест ' + ch + ' доставлен (' + (r.reason || 'OK') + ').')
           : ('Тест ' + ch + ' не доставлен: ' + ((r && r.reason) || 'проверьте настройки и сохраните их'));
       })['catch'](function (err) {
         if (alive()) {
+          msgLine.hidden = false;
           msgLine.className = 'msg-err';
           msgLine.textContent = 'Ошибка теста ' + ch + ': ' + (err && err.message ? err.message : err);
         }

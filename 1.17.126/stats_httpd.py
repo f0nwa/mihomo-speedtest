@@ -84,6 +84,17 @@ try:
 except ImportError:
     monitoring_api = None
 
+for _bak_root in (
+    os.path.dirname(os.path.abspath(__file__)),
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+):
+    if _bak_root not in sys.path and os.path.isdir(os.path.join(_bak_root, "backup")):
+        sys.path.insert(0, _bak_root)
+try:
+    from backup import backup_api as backup_api
+except ImportError:
+    backup_api = None
+
 
 AUTH_COOKIE = "mst_session"
 AUTH_BODY_LIMIT = 16 * 1024
@@ -788,6 +799,7 @@ STATIC_FILES = {
     "app-files.js": "stats_app_files.js",
     "app-diag.js": "stats_app_diag.js",
     "app-monitoring.js": "stats_app_monitoring.js",
+    "app-backups.js": "stats_app_backups.js",
     "app-constructor.js": "stats_app_constructor.js",
     "app-constructor-model.js": "stats_app_constructor_model.js",
     "app-constructor-modules.js": "stats_app_constructor_modules.js",
@@ -2125,6 +2137,125 @@ def make_handler(docroot, state_dir=None, runtime_dir=None, app_dir=None):
 
             self._send_json(404, {"error": "not_found"})
 
+        def _handle_backups(self, rel):
+            if backup_api is None:
+                self._send_json(503, {"ok": False, "error": "backup_unavailable"})
+                return
+            paths = backup_api.default_paths()
+            sub = rel[len("api/v1/backups/"):]
+
+            if sub == "status":
+                if self.command not in ("GET", "HEAD"):
+                    self._send_json_with_headers(405, {"error": "method_not_allowed"}, (("Allow", "GET, HEAD"),))
+                    return
+                sc, pl = backup_api.read_status(paths=paths)
+                self._send_json(sc, pl)
+                return
+
+            if sub == "remote-list":
+                if self.command not in ("GET", "HEAD"):
+                    self._send_json_with_headers(405, {"error": "method_not_allowed"}, (("Allow", "GET, HEAD"),))
+                    return
+                query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+                dest_id = (query.get("destination_id") or [""])[0]
+                sc, pl = backup_api.remote_list(dest_id, paths=paths)
+                self._send_json(sc, pl)
+                return
+
+            if sub == "download":
+                if self.command not in ("GET", "HEAD"):
+                    self._send_json_with_headers(405, {"error": "method_not_allowed"}, (("Allow", "GET, HEAD"),))
+                    return
+                query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+                dest_id = (query.get("destination_id") or [""])[0] or None
+                filename = (query.get("filename") or [""])[0] or None
+                sc, fpath, dl_name, err_pl = backup_api.prepare_download(dest_id, filename, paths=paths)
+                if err_pl is not None or not fpath:
+                    self._send_json(sc, err_pl or {"ok": False, "error": "download_failed"})
+                    return
+                try:
+                    size = os.path.getsize(fpath)
+                    safe_name = re.sub(r'[^A-Za-z0-9._-]+', '_', dl_name or 'backup.tar.gz')
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/octet-stream")
+                    self.send_header("Content-Length", str(size))
+                    self.send_header("Content-Disposition", f'attachment; filename="{safe_name}"')
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    if self.command == "GET":
+                        with open(fpath, "rb") as fh:
+                            while True:
+                                chunk = fh.read(65536)
+                                if not chunk:
+                                    break
+                                self.wfile.write(chunk)
+                finally:
+                    try:
+                        os.unlink(fpath)
+                    except OSError:
+                        pass
+                return
+
+            if sub == "upload-inspect":
+                if self.command != "POST":
+                    self._send_json_with_headers(405, {"error": "method_not_allowed"}, (("Allow", "POST"),))
+                    return
+                try:
+                    length = int(self.headers.get("Content-Length", "0"))
+                except ValueError:
+                    self._send_json(400, {"ok": False, "error": "invalid_content_length"})
+                    return
+                max_up = 64 * 1024 * 1024
+                if length <= 0 or length > max_up:
+                    self._send_json(413 if length > max_up else 400, {"ok": False, "error": "invalid_upload_size"})
+                    return
+                raw = self.rfile.read(length)
+                self._body_consumed = True
+                fname = urllib.parse.unquote(self.headers.get("X-Backup-Filename", "upload.tar.gz"))
+                pphrase = urllib.parse.unquote(self.headers.get("X-Backup-Passphrase", ""))
+                sc, pl = backup_api.stage_uploaded_archive(raw, fname, passphrase=pphrase, paths=paths)
+                self._send_json(sc, pl)
+                return
+
+            if self.command != "POST":
+                self._send_json_with_headers(405, {"error": "method_not_allowed"}, (("Allow", "POST"),))
+                return
+
+            body = self._read_json()
+            if body is None:
+                return
+
+            if sub == "config":
+                sc, pl = backup_api.update_config(body, paths=paths)
+                self._send_json(sc, pl)
+                return
+            if sub == "passphrase":
+                sc, pl = backup_api.handle_passphrase(body, paths=paths)
+                self._send_json(sc, pl)
+                return
+            if sub == "test":
+                sc, pl = backup_api.test_dest(body, paths=paths)
+                self._send_json(sc, pl)
+                return
+            if sub == "run":
+                sc, pl = backup_api.run_backup(body, paths=paths)
+                self._send_json(sc, pl)
+                return
+            if sub == "remote-inspect":
+                sc, pl = backup_api.inspect_remote_archive(body, paths=paths)
+                self._send_json(sc, pl)
+                return
+            if sub == "restore":
+                sc, pl = backup_api.execute_restore(body, paths=paths)
+                self._send_json(sc, pl)
+                return
+            if sub == "install-dep":
+                sc, pl = backup_api.install_dep(body)
+                self._send_json(sc, pl)
+                return
+
+            self._send_json(404, {"error": "not_found"})
+
         def _handle(self):
             self._body_consumed = False
             rel, ok = self._normalize_rel(self.path)
@@ -2190,6 +2321,10 @@ def make_handler(docroot, state_dir=None, runtime_dir=None, app_dir=None):
 
             if rel is not None and rel.startswith("api/v1/monitoring/"):
                 self._handle_monitoring(rel)
+                return
+
+            if rel is not None and rel.startswith("api/v1/backups/"):
+                self._handle_backups(rel)
                 return
 
             if rel == "api/run" and self.command in ("GET", "HEAD"):
