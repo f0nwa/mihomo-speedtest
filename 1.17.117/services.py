@@ -1016,6 +1016,11 @@ def provider_by_node(payload: Dict[str, Any]) -> Dict[str, Optional[str]]:
     return owners
 
 
+def is_builtin_route(name: str, node_type: str = "") -> bool:
+    """Служебные маршруты Mihomo нельзя проверять как отдельные прокси."""
+    return name.upper() in _BUILTIN_NON_PROXY or node_type.upper() in _BUILTIN_NON_PROXY
+
+
 def probe_proxy_delay(
     ctrl_cfg: ControllerConfig,
     proxy_name: str,
@@ -1027,7 +1032,7 @@ def probe_proxy_delay(
     expected: Optional[str] = None,
 ) -> Tuple[Optional[bool], Optional[int]]:
     """Проверяет один маршрут. None означает отсутствие результата от контроллера."""
-    if not proxy_name or proxy_name.upper() in _BUILTIN_NON_PROXY:
+    if not proxy_name or is_builtin_route(proxy_name):
         return None, None
     if not ctrl_cfg.unix_socket and ctrl_cfg.host.lower() not in LOOPBACK_HOSTS:
         return None, None
