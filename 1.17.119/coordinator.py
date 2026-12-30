@@ -5,6 +5,7 @@
 - `update` (100): обновление/откат проекта;
 - `speedtest` (80): штатный или ручной замер скорости;
 - `manual_diag` (60): ручная диагностика сервисов (`/diag`);
+- `host_check` (60): подбор ноды, совместим только с `monitoring_active`;
 - `monitoring_active` (20): активные проверки мониторинга.
 
 Обеспечивает:
@@ -28,6 +29,7 @@ from typing import Dict, Optional, Tuple
 JOB_PRIORITIES: Dict[str, int] = {
     "monitoring_active": 20,
     "manual_diag": 60,
+    "host_check": 60,
     "speedtest": 80,
     "update": 100,
 }
@@ -108,14 +110,15 @@ class JobCoordinator:
         os.makedirs(self.runtime_dir, exist_ok=True)
         self._meta_lock_path = os.path.join(self.runtime_dir, "coordinator.flock")
         self._state_path = os.path.join(self.runtime_dir, "active_job.json")
+        self._host_path = os.path.join(self.runtime_dir, "host_check.json")
         self._speedtest_lock = speedtest_lock_dir or os.path.join(
             os.environ.get("TMPROOT", "/tmp"), "mst.lock"
         )
         self._diag_lock = diag_lock_dir or os.path.join(
-            os.environ.get("TMPROOT", "/tmp"), "mihomo-speedtest-diag", "lock"
+            os.environ.get("TMPROOT", "/tmp"), "mst-diag", "lock"
         )
         self._update_lock = update_lock_dir or os.path.join(
-            os.environ.get("TMPROOT", "/tmp"), "mihomo-speedtest-update.lock"
+            os.environ.get("TMPROOT", "/tmp"), "mst-update-plans", ".lock"
         )
         self._pid_alive = pid_alive_fn
         self._now = now_fn
@@ -138,15 +141,21 @@ class JobCoordinator:
                 return ext_kind, pid
         return None
 
-    def _read_state_unlocked(self) -> Optional[Dict[str, object]]:
-        if not os.path.exists(self._state_path):
-            return None
+    def _read_state_unlocked(self, path: str) -> Optional[Dict[str, object]]:
         try:
-            with open(self._state_path, "r", encoding="utf-8") as fh:
+            with open(path, "r", encoding="utf-8") as fh:
                 data = json.load(fh)
             return data if isinstance(data, dict) else None
         except (OSError, ValueError):
             return None
+
+    def _jobs(self):
+        # Оба файла защищены одним flock. Для чтения отмены достаточно
+        # атомарной замены файла и сверки идентификатора задания.
+        for path in (self._state_path, self._host_path):
+            job = self._read_state_unlocked(path)
+            if job is not None:
+                yield path, job
 
     def _with_meta_lock(self, fn):
         fd = os.open(self._meta_lock_path, os.O_CREAT | os.O_RDWR, 0o600)
@@ -198,39 +207,39 @@ class JobCoordinator:
                     reason=f"Внешняя блокировка {ext[0]} (pid {ext[1]})",
                 )
 
-            cur = self._read_state_unlocked()
             recovered_stale = False
-            if cur is not None:
+            preempt = []
+            for path, cur in self._jobs():
                 cur_pid = int(cur.get("pid", 0) or 0)
-                cur_kind = str(cur.get("kind", "unknown"))
-                cur_prio = int(cur.get("priority", 0) or 0)
                 if cur_pid <= 0 or not self._pid_alive(cur_pid):
-                    # Владелец аварийно завершился - восстанавливаем замок
                     try:
-                        os.unlink(self._state_path)
+                        os.unlink(path)
                     except OSError:
                         pass
                     recovered_stale = True
-                else:
-                    if prio > cur_prio:
-                        # Более приоритетное задание запрашивает отмену текущего
-                        cur["cancel_requested"] = True
-                        cur["preempted_by"] = kind
-                        _atomic_write_json(self._state_path, cur)
-                        return AcquireResult(
-                            acquired=False,
-                            lease=None,
-                            blocked_by=cur_kind,
-                            preempt_requested=True,
-                            reason=f"Запрошена отмена {cur_kind} в пользу {kind}",
-                        )
+                    continue
+                cur_kind = str(cur.get("kind", "unknown"))
+                if {kind, cur_kind} == {"host_check", "monitoring_active"}:
+                    continue
+                cur_prio = int(cur.get("priority", 0) or 0)
+                if prio <= cur_prio:
                     return AcquireResult(
-                        acquired=False,
-                        lease=None,
-                        blocked_by=cur_kind,
-                        preempt_requested=False,
+                        acquired=False, lease=None, blocked_by=cur_kind,
                         reason=f"Занято заданием {cur_kind} (приоритет {cur_prio})",
                     )
+                preempt.append((path, cur))
+
+            # Сначала исключаем отказ из-за другой задачи равного приоритета.
+            if preempt:
+                for path, cur in preempt:
+                    cur["cancel_requested"] = True
+                    cur["preempted_by"] = kind
+                    _atomic_write_json(path, cur)
+                blocker = str(preempt[0][1]["kind"])
+                return AcquireResult(
+                    acquired=False, lease=None, blocked_by=blocker, preempt_requested=True,
+                    reason=f"Запрошена отмена {blocker} в пользу {kind}",
+                )
 
             job_id = uuid.uuid4().hex[:12]
             started_at = float(self._now())
@@ -243,7 +252,7 @@ class JobCoordinator:
                 "cancel_requested": False,
                 "preempted_by": None,
             }
-            _atomic_write_json(self._state_path, state)
+            _atomic_write_json(self._host_path if kind == "host_check" else self._state_path, state)
             return AcquireResult(
                 acquired=True,
                 lease=JobLease(
@@ -261,55 +270,46 @@ class JobCoordinator:
     def release(self, job_id: str) -> bool:
         """Освобождает замок, только если он принадлежит `job_id`."""
         def _op() -> bool:
-            cur = self._read_state_unlocked()
-            if cur is None or cur.get("job_id") != job_id:
-                return False
-            try:
-                os.unlink(self._state_path)
-            except OSError:
-                return False
-            return True
+            for path, cur in self._jobs():
+                if cur.get("job_id") == job_id:
+                    try:
+                        os.unlink(path)
+                    except OSError:
+                        return False
+                    return True
+            return False
 
         return self._with_meta_lock(_op)
 
     def request_cancel(self, job_id: Optional[str] = None, reason: str = "manual") -> bool:
         """Запрашивает отмену текущего (или указанного) активного задания."""
         def _op() -> bool:
-            cur = self._read_state_unlocked()
-            if cur is None:
-                return False
-            if job_id is not None and cur.get("job_id") != job_id:
-                return False
-            cur["cancel_requested"] = True
-            cur["preempted_by"] = reason
-            _atomic_write_json(self._state_path, cur)
-            return True
+            for path, cur in self._jobs():
+                if job_id is None or cur.get("job_id") == job_id:
+                    cur["cancel_requested"] = True
+                    cur["preempted_by"] = reason
+                    _atomic_write_json(path, cur)
+                    return True
+            return False
 
         return self._with_meta_lock(_op)
 
     def is_cancelled(self, job_id: str) -> bool:
-        cur = self._read_state_unlocked()
-        if cur is None or cur.get("job_id") != job_id:
-            return True
-        if bool(cur.get("cancel_requested", False)):
-            return True
-        # Если появился внешний высокоприоритетный замок - тоже отменяем
-        kind = str(cur.get("kind", "monitoring_active"))
-        if kind in JOB_PRIORITIES and self._external_blocker(kind) is not None:
-            return True
-        return False
+        for _, cur in self._jobs():
+            if cur.get("job_id") == job_id:
+                kind = str(cur.get("kind", "monitoring_active"))
+                return bool(cur.get("cancel_requested")) or (
+                    kind in JOB_PRIORITIES and self._external_blocker(kind) is not None
+                )
+        return True
 
     def current_status(self) -> Dict[str, object]:
         def _op() -> Dict[str, object]:
             ext = self._external_blocker("monitoring_active")
-            cur = self._read_state_unlocked()
-            active = None
-            if cur is not None:
-                cur_pid = int(cur.get("pid", 0) or 0)
-                if cur_pid > 0 and self._pid_alive(cur_pid):
-                    active = cur
+            active = [cur for _, cur in self._jobs() if self._pid_alive(int(cur.get("pid") or 0))]
             return {
-                "active_job": active,
+                "active_job": active[0] if active else None,
+                "active_jobs": active,
                 "external_blocker": ext[0] if ext else None,
             }
 

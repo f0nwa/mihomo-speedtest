@@ -19,6 +19,7 @@ import http.client
 import ipaddress
 import json
 import os
+import random
 import re
 import socket
 import struct
@@ -26,6 +27,7 @@ import tempfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Any, Callable, Deque, Dict, Iterator, List, Optional, Sequence, Set, Tuple
 
@@ -53,14 +55,26 @@ MAX_CONNECTIONS_BYTES = 1024 * 1024  # 1 МиБ
 MAX_CANDIDATES = 256
 MAX_SEEN_CONN_IDS = 512
 MAX_COOLDOWNS = 512
+MAX_HOST_COOLDOWNS = 512
 MAX_EVENTS_PER_CANDIDATE = 32
+MAX_SOURCE_IPS_PER_FINDING = 5
 CHUNK_SIZE = 16384
 
 DEFAULT_MIN_FAILURES = 3
 DEFAULT_WINDOW_S = 180.0
 DEFAULT_MIN_SPAN_S = 4.0
 DEFAULT_COOLDOWN_S = 1800.0
+DEFAULT_NXDOMAIN_COOLDOWN_S = 86400.0
 DEFAULT_STALL_AGE_S = 5.0
+
+DNS_TYPE_A = 1
+DNS_TYPE_AAAA = 28
+DNS_RCODE_NOERROR = 0
+DNS_RCODE_NXDOMAIN = 3
+DEFAULT_DOH_ENDPOINTS = (
+    "https://1.1.1.1/dns-query",
+    "https://8.8.8.8/resolve",
+)
 
 RADAR_PREFS_FILENAME = "radar_prefs.json"
 RADAR_FINDINGS_FILENAME = "radar_findings.json"
@@ -170,7 +184,7 @@ _DNS_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 _LOG_DIAL_ERR_RE = re.compile(
     r"^\[(?P<net>TCP|UDP)\]\s+dial\s+(?P<outbound>\S+)\s+"
     r"\(match\s+(?P<rule>[^/)]+)(?:/(?P<payload>[^)]*))?\)\s+"
-    r"\S+\s+-->\s+(?P<dst>\S+)\s+error:\s*(?P<err>.+)$",
+    r"(?P<src>\S+)\s+-->\s+(?P<dst>\S+)\s+error:\s*(?P<err>.+)$",
     re.IGNORECASE,
 )
 
@@ -192,6 +206,7 @@ class RadarSignal:
     ts_mono: float
     conn_id: str = ""
     source_group: str = ""
+    source_ip: str = ""
 
 
 @dataclass(frozen=True)
@@ -206,6 +221,7 @@ class RadarTrigger:
     trigger_kind: str  # "dial_error" | "tls_freeze" | "mixed"
     last_detail: str
     source_group: str = ""
+    source_ips: Tuple[str, ...] = ()
 
 
 @dataclass
@@ -213,9 +229,9 @@ class _CandidateWindow:
     base_domain: str
     sample_host: str
     source_group: str = ""
-    events: Deque[Tuple[float, str, str, str]] = field(
+    events: Deque[Tuple[float, str, str, str, str]] = field(
         default_factory=lambda: deque(maxlen=MAX_EVENTS_PER_CANDIDATE)
-    )  # (ts_mono, kind, host, detail)
+    )  # (ts_mono, kind, host, detail, source_ip)
     last_seen_mono: float = 0.0
 
 
@@ -237,6 +253,26 @@ def _split_host_port(raw: str) -> Tuple[str, Optional[int]]:
         if port_s.isdigit():
             return host, int(port_s)
     return text, None
+
+
+def _normalize_source_ip(raw: Any) -> str:
+    """Извлекает и валидирует IP устройства-источника (без порта); пусто для невалидных."""
+    if not isinstance(raw, str):
+        return ""
+    text = raw.strip()
+    if not text:
+        return ""
+    host, _ = _split_host_port(text)
+    host = host.strip().split("%", 1)[0]
+    if not host:
+        return ""
+    try:
+        ip_obj = ipaddress.ip_address(host)
+    except ValueError:
+        return ""
+    if ip_obj.is_unspecified:
+        return ""
+    return str(ip_obj)
 
 
 def normalize_domain(raw: Any) -> Optional[str]:
@@ -496,6 +532,7 @@ def parse_mihomo_warning_log_line(
     detail = m.group("err").strip()[:160]
     ts = time.monotonic() if now_mono is None else float(now_mono)
     src_grp = "" if rule_name == "match" else (rule_payload or rule_name)
+    src_ip = _normalize_source_ip(m.group("src"))
     return RadarSignal(
         host=host,
         port=dst_port,
@@ -503,6 +540,7 @@ def parse_mihomo_warning_log_line(
         detail=detail or "dial DIRECT error",
         ts_mono=ts,
         source_group=src_grp,
+        source_ip=src_ip,
     )
 
 
@@ -606,6 +644,7 @@ def extract_stalled_connections(
         # (ограниченный 120 с, чтобы долго висящие сессии не выпадали из окна).
         rel_ts = mono - min(max(0.0, age_s), 120.0)
         conn_id = str(item.get("id") or "")
+        src_ip = _normalize_source_ip(meta.get("sourceIP"))
         staged.append((
             start_ts,
             RadarSignal(
@@ -616,6 +655,7 @@ def extract_stalled_connections(
                 ts_mono=rel_ts,
                 conn_id=conn_id,
                 source_group=source_group,
+                source_ip=src_ip,
             ),
         ))
     staged.sort(key=lambda pair: pair[0])
@@ -941,6 +981,7 @@ class RadarDetector:
         self._seen_conn_order: Deque[str] = deque()
         self._seen_conn_set: Set[str] = set()
         self._cooldowns: Dict[str, float] = {}
+        self._host_cooldowns: Dict[str, float] = {}
 
         self._filtered_counts: Dict[str, int] = {}
         self._triggers_count: int = 0
@@ -981,12 +1022,55 @@ class RadarDetector:
         if len(self._cooldowns) > MAX_COOLDOWNS:
             self._prune_cooldowns(now)
 
+    def clear_cooldown(self, base_domain: str) -> None:
+        """Снимает базовый кулдаун (например, если сбой был вызван NXDOMAIN одного поддомена)."""
+        norm = extract_base_domain(base_domain)
+        if norm:
+            self._cooldowns.pop(norm, None)
+
+    def mark_host_cooldown(
+        self,
+        host: str,
+        duration_s: float = DEFAULT_NXDOMAIN_COOLDOWN_S,
+        *,
+        now_mono: Optional[float] = None,
+    ) -> None:
+        """Откладывает повторную проверку только конкретного хоста (не затрагивая базовый домен)."""
+        norm = normalize_domain(host)
+        if not norm:
+            return
+        now = time.monotonic() if now_mono is None else float(now_mono)
+        dur = max(1.0, float(duration_s))
+        self._host_cooldowns[norm] = now + dur
+        if len(self._host_cooldowns) > MAX_HOST_COOLDOWNS:
+            self._prune_host_cooldowns(now)
+
+    def is_host_in_cooldown(self, host: str, *, now_mono: Optional[float] = None) -> bool:
+        norm = normalize_domain(host)
+        if not norm:
+            return False
+        until = self._host_cooldowns.get(norm)
+        if until is None:
+            return False
+        now = time.monotonic() if now_mono is None else float(now_mono)
+        if until > now:
+            return True
+        del self._host_cooldowns[norm]
+        return False
+
     def _prune_cooldowns(self, now: float) -> None:
         for k in [k for k, until in self._cooldowns.items() if until <= now]:
             del self._cooldowns[k]
         while len(self._cooldowns) > MAX_COOLDOWNS:
             oldest = min(self._cooldowns, key=lambda k: self._cooldowns[k])
             del self._cooldowns[oldest]
+
+    def _prune_host_cooldowns(self, now: float) -> None:
+        for k in [k for k, until in self._host_cooldowns.items() if until <= now]:
+            del self._host_cooldowns[k]
+        while len(self._host_cooldowns) > MAX_HOST_COOLDOWNS:
+            oldest = min(self._host_cooldowns, key=lambda k: self._host_cooldowns[k])
+            del self._host_cooldowns[oldest]
 
     def _remember_conn_id(self, conn_id: str) -> bool:
         """Возвращает True, если conn_id новый, и False при дубле."""
@@ -1051,6 +1135,13 @@ class RadarDetector:
                 return None
 
         now = signal.ts_mono if now_mono is None else float(now_mono)
+        host_until = self._host_cooldowns.get(host)
+        if host_until is not None:
+            if host_until > now:
+                self._bump_filtered("nxdomain_host")
+                return None
+            del self._host_cooldowns[host]
+
         until = self._cooldowns.get(base)
         if until is not None:
             if until > now:
@@ -1080,7 +1171,7 @@ class RadarDetector:
         while cand.events and cand.events[0][0] < cutoff:
             cand.events.popleft()
 
-        cand.events.append((now, signal.kind, host, signal.detail))
+        cand.events.append((now, signal.kind, host, signal.detail, _normalize_source_ip(signal.source_ip)))
         cand.sample_host = host
         if signal.source_group:
             cand.source_group = signal.source_group
@@ -1096,6 +1187,15 @@ class RadarDetector:
 
         kinds = {ev[1] for ev in cand.events}
         trigger_kind = "mixed" if len(kinds) > 1 else next(iter(kinds))
+        src_ips: List[str] = []
+        seen_ips: Set[str] = set()
+        for ev in reversed(cand.events):
+            sip = ev[4]
+            if sip and sip not in seen_ips:
+                seen_ips.add(sip)
+                src_ips.append(sip)
+                if len(src_ips) >= MAX_SOURCE_IPS_PER_FINDING:
+                    break
         trigger = RadarTrigger(
             base_domain=base,
             sample_host=cand.sample_host,
@@ -1105,6 +1205,7 @@ class RadarDetector:
             trigger_kind=trigger_kind,
             last_detail=cand.events[-1][3],
             source_group=cand.source_group,
+            source_ips=tuple(src_ips),
         )
         self._triggers_count += 1
         self.mark_cooldown(base, self.cooldown_s, now_mono=now)
@@ -1114,6 +1215,7 @@ class RadarDetector:
         return {
             "active_candidates": len(self._candidates),
             "cooldowns": len(self._cooldowns),
+            "host_cooldowns": len(self._host_cooldowns),
             "seen_conn_ids": len(self._seen_conn_set),
             "triggers": self._triggers_count,
             "filtered": dict(self._filtered_counts),
@@ -1253,6 +1355,232 @@ def is_radar_http_code_ok(code: Optional[int]) -> bool:
     return 200 <= code <= 499 and code not in RADAR_BLOCKED_HTTP_CODES
 
 
+def _read_system_dns_servers(resolv_conf: str = "/etc/resolv.conf") -> List[str]:
+    servers: List[str] = []
+    seen: Set[str] = set()
+    try:
+        with open(resolv_conf, "r", encoding="utf-8", errors="replace") as fh:
+            for raw in fh:
+                line = raw.strip()
+                if not line or line.startswith(("#", ";")):
+                    continue
+                parts = line.split()
+                if len(parts) >= 2 and parts[0].lower() == "nameserver":
+                    cand = parts[1].split("%", 1)[0]
+                    try:
+                        ipaddress.ip_address(cand)
+                    except ValueError:
+                        continue
+                    if cand not in seen:
+                        seen.add(cand)
+                        servers.append(cand)
+                        if len(servers) >= 2:
+                            break
+    except OSError:
+        pass
+    return servers or ["127.0.0.1"]
+
+
+def _build_dns_query_packet(host: str, qtype: int, txid: int) -> Optional[bytes]:
+    norm = normalize_domain(host)
+    if not norm:
+        return None
+    qname = bytearray()
+    for lbl in norm.split("."):
+        b = lbl.encode("ascii")
+        if not b or len(b) > 63:
+            return None
+        qname.append(len(b))
+        qname.extend(b)
+    qname.append(0)
+    header = struct.pack("!HHHHHH", txid & 0xFFFF, 0x0100, 1, 0, 0, 0)
+    question = bytes(qname) + struct.pack("!HH", int(qtype) & 0xFFFF, 1)
+    return header + question
+
+
+def _parse_dns_response_packet(data: bytes, expected_txid: int) -> Optional[str]:
+    if not isinstance(data, (bytes, bytearray)) or len(data) < 12:
+        return None
+    txid, flags, _qd, ancount, _ns, _ar = struct.unpack("!HHHHHH", data[:12])
+    if txid != (expected_txid & 0xFFFF):
+        return None
+    if (flags & 0x8000) == 0:
+        return None
+    rcode = flags & 0x0F
+    if rcode == DNS_RCODE_NXDOMAIN:
+        return "nxdomain"
+    if rcode == DNS_RCODE_NOERROR:
+        return "resolved" if ancount > 0 else "nodata"
+    return "error"
+
+
+def _query_udp_dns_single(
+    server_ip: str,
+    host: str,
+    qtype: int,
+    *,
+    timeout_s: float = 6.0,
+    port: int = 53,
+) -> str:
+    txid = random.randint(1, 65534)
+    pkt = _build_dns_query_packet(host, qtype, txid)
+    if pkt is None:
+        return "error"
+    family = socket.AF_INET6 if ":" in server_ip else socket.AF_INET
+    deadline = time.monotonic() + max(0.2, float(timeout_s))
+    sock: Optional[socket.socket] = None
+    try:
+        sock = socket.socket(family, socket.SOCK_DGRAM)
+        sock.sendto(pkt, (server_ip, int(port)))
+        while True:
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                return "error"
+            sock.settimeout(rem)
+            data, _ = sock.recvfrom(4096)
+            parsed = _parse_dns_response_packet(data, txid)
+            if parsed is not None:
+                return parsed
+    except OSError:
+        return "error"
+    finally:
+        if sock is not None:
+            try:
+                sock.close()
+            except OSError:
+                pass
+
+
+def _resolve_host_a_aaaa(
+    query_fn: Callable[[str, int], str],
+    host: str,
+    *,
+    strict: bool = False,
+) -> str:
+    """Различает resolved, nodata (пустой ответ для типа записи), nxdomain и error."""
+    a_st = query_fn(host, DNS_TYPE_A)
+    if a_st == "resolved":
+        return "resolved"
+    if a_st == "error":
+        return "error"
+    aaaa_st = query_fn(host, DNS_TYPE_AAAA)
+    if aaaa_st == "resolved":
+        return "resolved"
+    if a_st == "nodata":
+        # A вернул NOERROR без записей -> имя существует, просто нет A/AAAA (не NXDOMAIN)
+        return "nodata"
+    # Здесь a_st == "nxdomain"
+    if aaaa_st in ("nxdomain", "nodata"):
+        return "nxdomain"
+    return "error" if strict else "nxdomain"
+
+
+def query_local_dns_status(
+    host: str,
+    *,
+    servers: Optional[Sequence[str]] = None,
+    timeout_s: float = 6.0,
+) -> str:
+    """Проверяет статус хоста через локальный системный DNS (UDP RFC 1035)."""
+    norm = normalize_domain(host)
+    if not norm:
+        return "error"
+    srv_list = list(servers) if servers else _read_system_dns_servers()
+    for srv in srv_list[:2]:
+        res = _resolve_host_a_aaaa(
+            lambda h, qt, _s=srv: _query_udp_dns_single(_s, h, qt, timeout_s=timeout_s),
+            norm,
+            strict=False,
+        )
+        if res != "error":
+            return res
+    return "error"
+
+
+def _query_doh_single(
+    endpoint: str,
+    host: str,
+    qtype: int,
+    *,
+    timeout_s: float = 3.0,
+) -> str:
+    qtype_name = "AAAA" if int(qtype) == DNS_TYPE_AAAA else "A"
+    qs = urllib.parse.urlencode({"name": host, "type": qtype_name})
+    sep = "&" if "?" in endpoint else "?"
+    url = f"{endpoint}{sep}{qs}"
+    req = urllib.request.Request(
+        url,
+        method="GET",
+        headers={
+            "Accept": "application/dns-json",
+            "User-Agent": "mihomo-speedtest-radar/1",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=max(0.5, float(timeout_s))) as resp:
+            if getattr(resp, "status", 200) != 200:
+                return "error"
+            raw = resp.read(65536)
+        parsed = json.loads(raw.decode("utf-8", errors="replace"))
+        if not isinstance(parsed, dict):
+            return "error"
+        status = parsed.get("Status")
+        if not isinstance(status, int) or isinstance(status, bool):
+            return "error"
+        if status == DNS_RCODE_NXDOMAIN:
+            return "nxdomain"
+        if status == DNS_RCODE_NOERROR:
+            ans = parsed.get("Answer")
+            return "resolved" if (isinstance(ans, list) and len(ans) > 0) else "nodata"
+        return "error"
+    except (OSError, urllib.error.URLError, ValueError):
+        return "error"
+
+
+def query_independent_dns_status(
+    host: str,
+    *,
+    endpoints: Sequence[str] = DEFAULT_DOH_ENDPOINTS,
+    timeout_s: float = 3.0,
+) -> str:
+    """Перепроверяет хост через независимый DoH-резолвер (1.1.1.1 / 8.8.8.8)."""
+    norm = normalize_domain(host)
+    if not norm:
+        return "error"
+    for ep in endpoints:
+        res = _resolve_host_a_aaaa(
+            lambda h, qt, _ep=ep: _query_doh_single(_ep, h, qt, timeout_s=timeout_s),
+            norm,
+            strict=True,
+        )
+        if res != "error":
+            return res
+    return "error"
+
+
+def check_host_dns_for_radar(
+    host: str,
+    *,
+    local_dns_fn: Optional[Callable[[str], str]] = None,
+    independent_dns_fn: Optional[Callable[[str], str]] = None,
+) -> Dict[str, Any]:
+    """Различает подтверждённый NXDOMAIN, блокировку NXDOMAIN провайдером и NODATA."""
+    norm = normalize_domain(host)
+    if not norm:
+        return {"status": "error", "local": "error", "independent": None}
+    loc_fn = local_dns_fn or query_local_dns_status
+    ind_fn = independent_dns_fn or query_independent_dns_status
+    local_st = loc_fn(norm)
+    if local_st != "nxdomain":
+        return {"status": local_st, "local": local_st, "independent": None}
+    indep_st = ind_fn(norm)
+    if indep_st == "nxdomain":
+        return {"status": "confirmed_nxdomain", "local": local_st, "independent": indep_st}
+    if indep_st == "resolved":
+        return {"status": "local_nxdomain_blocked", "local": local_st, "independent": indep_st}
+    return {"status": "unconfirmed_nxdomain", "local": local_st, "independent": indep_st}
+
+
 def probe_direct_radar(url: str, *, timeout_s: float = 4.0) -> Dict[str, Any]:
     """Прямая HTTP HEAD-проверка с роутера по критерию кодов радара."""
     started = time.monotonic()
@@ -1334,6 +1662,7 @@ class RadarFinding:
     checked_nodes: int = 0
     probe_note: str = ""
     source_group: str = ""
+    source_ips: Tuple[str, ...] = ()
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -1356,6 +1685,7 @@ class RadarFinding:
             "checked_nodes": self.checked_nodes,
             "probe_note": self.probe_note,
             "source_group": self.source_group,
+            "source_ips": list(self.source_ips),
         }
 
 
@@ -1366,6 +1696,7 @@ def verify_radar_trigger(
     providers_payload: Dict[str, Any],
     rating_by_name: Optional[Dict[str, int]] = None,
     direct_fn: Callable[[str], Dict[str, Any]] = probe_direct_radar,
+    dns_check_fn: Optional[Callable[[str], Dict[str, Any]]] = None,
     probe_fn: Optional[Callable[[str, Optional[str], str, Optional[str]], Tuple[Optional[bool], Optional[int]]]] = None,
     ctrl_cfg: Optional[ControllerConfig] = None,
     cancel_fn: Optional[Callable[[], bool]] = None,
@@ -1380,7 +1711,8 @@ def verify_radar_trigger(
 
     Возвращает:
     - None, если сайт доступен напрямую (`DIRECT` вернул ok) или проверка отменена;
-    - RadarFinding со статусом `group_ok` (Ступень 1 - 1 запрос), `node_ok`
+    - RadarFinding со статусом `nxdomain` (подтверждённое отсутствие имени в DNS,
+      перебор нод не запускается), `group_ok` (Ступень 1 - 1 запрос), `node_ok`
       (Ступень 2 - топ живых нод) или `unresolved` (не ответил нигде).
     """
     if cancel_fn and cancel_fn():
@@ -1393,6 +1725,43 @@ def verify_radar_trigger(
 
     if cancel_fn and cancel_fn():
         return None
+
+    wall = int(time.time() if now_wall is None else now_wall)
+    mono = time.monotonic() if now_mono is None else float(now_mono)
+    first_ts = max(0, wall - max(0, int(round(mono - trigger.first_seen_mono))))
+    last_ts = max(first_ts, wall - max(0, int(round(mono - trigger.last_seen_mono))))
+    direct_status = str(direct_res.get("status") or "fail")
+    direct_detail = str(direct_res.get("detail") or "Недоступен напрямую")
+
+    # До перебора нод отличаем подтверждённый NXDOMAIN от недоступности сервера.
+    # Если сервер уже вернул HTTP-код (http_code is not None), имя точно резолвится.
+    eff_dns_fn = dns_check_fn
+    if eff_dns_fn is None and direct_fn is probe_direct_radar:
+        eff_dns_fn = check_host_dns_for_radar
+    if eff_dns_fn is not None and direct_status == "fail" and direct_res.get("http_code") is None:
+        dns_res = eff_dns_fn(trigger.sample_host)
+        if cancel_fn and cancel_fn():
+            return None
+        dns_status = str(dns_res.get("status") or "") if isinstance(dns_res, dict) else ""
+        if dns_status == "confirmed_nxdomain":
+            return RadarFinding(
+                base_domain=trigger.base_domain,
+                sample_host=trigger.sample_host,
+                first_seen_ts=first_ts,
+                last_seen_ts=last_ts,
+                fail_count=trigger.fail_count,
+                trigger_kind=trigger.trigger_kind,
+                trigger_detail=trigger.last_detail,
+                direct_status="nxdomain",
+                direct_detail="NXDOMAIN подтверждён локальным и независимым DNS",
+                verdict="nxdomain",
+                checked_nodes=0,
+                probe_note="Хост не существует в DNS (перебор нод пропущен)",
+                source_group=trigger.source_group,
+                source_ips=trigger.source_ips,
+            )
+        if dns_status == "local_nxdomain_blocked":
+            direct_detail = f"{direct_detail} (локальный NXDOMAIN, независимый DNS вернул IP)"
 
     if probe_fn is None:
         if ctrl_cfg is None:
@@ -1415,13 +1784,6 @@ def verify_radar_trigger(
             )
 
         probe_fn = _default_probe
-
-    wall = int(time.time() if now_wall is None else now_wall)
-    mono = time.monotonic() if now_mono is None else float(now_mono)
-    first_ts = max(0, wall - max(0, int(round(mono - trigger.first_seen_mono))))
-    last_ts = max(first_ts, wall - max(0, int(round(mono - trigger.last_seen_mono))))
-    direct_status = str(direct_res.get("status") or "fail")
-    direct_detail = str(direct_res.get("detail") or "Недоступен напрямую")
 
     # Ступень 1: 1 запрос через основную группу общего обхода
     bypass_group, bypass_chain = resolve_bypass_group(proxies_map)
@@ -1448,6 +1810,7 @@ def verify_radar_trigger(
                 checked_nodes=checked,
                 probe_note="Ступень 1: подтверждено за 1 запрос к общему обходу",
                 source_group=trigger.source_group,
+                source_ips=trigger.source_ips,
             )
 
     if cancel_fn and cancel_fn():
@@ -1518,6 +1881,7 @@ def verify_radar_trigger(
             checked_nodes=total_checked,
             probe_note=f"Ступень 2: общий обход не подошёл, найдена рабочая нода за {stage2_checked} проб",
             source_group=trigger.source_group,
+            source_ips=trigger.source_ips,
         )
 
     return RadarFinding(
@@ -1535,6 +1899,7 @@ def verify_radar_trigger(
         checked_nodes=total_checked,
         probe_note=f"Не ответил ни напрямую, ни через {stage2_checked} живых нод - вероятно, сервер недоступен сам по себе",
         source_group=trigger.source_group,
+        source_ips=trigger.source_ips,
     )
 
 
@@ -1874,6 +2239,7 @@ class RadarRuntime:
         log_fn: Optional[Callable[[str, str], None]] = None,
         conns_fn: Optional[Callable[[], Optional[Dict[str, Any]]]] = None,
         direct_fn: Callable[[str], Dict[str, Any]] = probe_direct_radar,
+        dns_check_fn: Optional[Callable[[str], Dict[str, Any]]] = None,
         probe_fn: Optional[Callable[[str, Optional[str], str, Optional[str]], Tuple[Optional[bool], Optional[int]]]] = None,
         check_provider_fn: Optional[Callable[[], bool]] = None,
         reload_provider_fn: Optional[Callable[[], bool]] = None,
@@ -1881,6 +2247,7 @@ class RadarRuntime:
         connections_poll_s: float = DEFAULT_CONNECTIONS_POLL_S,
         verify_interval_s: float = DEFAULT_VERIFY_INTERVAL_S,
         min_span_s: float = DEFAULT_MIN_SPAN_S,
+        nxdomain_cooldown_s: float = DEFAULT_NXDOMAIN_COOLDOWN_S,
     ) -> None:
         self.ctrl_cfg = ctrl_cfg
         self.data_dir = data_dir
@@ -1891,10 +2258,12 @@ class RadarRuntime:
         self._log = log_fn or (lambda _lvl, _msg: None)
         self._conns_fn = conns_fn or (lambda: fetch_connections_snapshot(self.ctrl_cfg))
         self._direct_fn = direct_fn
+        self._dns_check_fn = dns_check_fn
         self._probe_fn = probe_fn
         self._enable_log_stream = bool(enable_log_stream)
         self._connections_poll_s = max(1.0, float(connections_poll_s))
         self._verify_interval_s = max(0.0, float(verify_interval_s))
+        self._nxdomain_cooldown_s = max(60.0, float(nxdomain_cooldown_s))
 
         self._lock = threading.Lock()
         self._configured = ConfiguredDomainIndex(config_yaml, config_state_dir)
@@ -2123,6 +2492,15 @@ class RadarRuntime:
                 if not base:
                     continue
                 prev = self._findings.get(base) or {}
+                prev_ips: List[str] = []
+                raw_ips = prev.get("source_ips")
+                if isinstance(raw_ips, list):
+                    for ip_item in raw_ips:
+                        nip = _normalize_source_ip(ip_item)
+                        if nip and nip not in prev_ips:
+                            prev_ips.append(nip)
+                            if len(prev_ips) >= MAX_SOURCE_IPS_PER_FINDING:
+                                break
                 trig = RadarTrigger(
                     base_domain=base,
                     sample_host=sample,
@@ -2131,6 +2509,8 @@ class RadarRuntime:
                     last_seen_mono=mono_s,
                     trigger_kind=str(prev.get("trigger_kind") or "dial_error"),
                     last_detail=str(prev.get("trigger_detail") or "Ручная перепроверка"),
+                    source_group=str(prev.get("source_group") or ""),
+                    source_ips=tuple(prev_ips),
                 )
                 self._enqueue_trigger_unlocked(trig, front=True)
 
@@ -2243,6 +2623,7 @@ class RadarRuntime:
                 providers_payload=providers_payload,
                 rating_by_name=rating_by_name,
                 direct_fn=self._direct_fn,
+                dns_check_fn=self._dns_check_fn,
                 probe_fn=self._probe_fn,
                 ctrl_cfg=self.ctrl_cfg,
                 cancel_fn=_is_cancelled,
@@ -2254,7 +2635,27 @@ class RadarRuntime:
                 if self._verify_queue and self._verify_queue[0].base_domain == trigger.base_domain:
                     self._verify_queue.popleft()
                 self._queued_bases.discard(trigger.base_domain)
-                if finding is not None:
+                if finding is not None and finding.verdict == "nxdomain":
+                    # Подтверждённый NXDOMAIN конкретного хоста: откладываем только этот хост
+                    # на 24 часа и не переносим сбой на весь базовый домен.
+                    prev_f = self._findings.get(trigger.base_domain)
+                    if (
+                        isinstance(prev_f, dict)
+                        and prev_f.get("verdict") == "unresolved"
+                        and prev_f.get("sample_host") == trigger.sample_host
+                    ):
+                        del self._findings[trigger.base_domain]
+                    self.detector.clear_cooldown(trigger.base_domain)
+                    self.detector.mark_host_cooldown(
+                        trigger.sample_host,
+                        self._nxdomain_cooldown_s,
+                        now_mono=self._mono(),
+                    )
+                    self._log(
+                        "info",
+                        f"Радар: {trigger.sample_host} -> nxdomain (подтверждено, пауза 24 ч только для хоста)",
+                    )
+                elif finding is not None:
                     self._findings[finding.base_domain] = finding.to_dict()
                     if len(self._findings) > MAX_FINDINGS:
                         oldest_key = min(

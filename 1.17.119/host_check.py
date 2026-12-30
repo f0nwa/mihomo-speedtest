@@ -33,16 +33,12 @@ from monitoring.mihomo_client import (
     MihomoClient,
     load_controller_config,
 )
-from monitoring.services import probe_proxy_delay, provider_by_node
+from monitoring.services import is_builtin_route, probe_proxy_delay, provider_by_node
 
 
 VALID_SCOPES = ("group", "fast", "provider", "all_alive", "node")
 FAST_POOL_NAME = "⚡ Быстрый пул"
 DEFAULT_CONTROL_URL = "https://cp.cloudflare.com/generate_204"
-NON_PROXY_GROUPS = frozenset({
-    "DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE",
-    "Selector", "URLTest", "Fallback", "LoadBalance", "Relay", "Direct", "Reject",
-})
 GROUP_TYPES = frozenset({"Selector", "URLTest", "Fallback", "LoadBalance", "Relay"})
 
 DEFAULT_LIMIT = 30
@@ -181,7 +177,7 @@ def collect_host_check_meta(
                     "current_now": str(obj.get("now") or ""),
                     "count": len(all_raw),
                 })
-            elif gtype not in NON_PROXY_GROUPS and name.upper() not in ("DIRECT", "REJECT", "REJECT-DROP", "PASS"):
+            elif not is_builtin_route(name, gtype):
                 seen_nodes.add(("", name))
                 nodes_list.append({
                     "name": name,
@@ -197,6 +193,7 @@ def collect_host_check_meta(
     for pname, plist in sorted(prov_nodes.items(), key=lambda kv: kv[0].lower()):
         if pname == "fast":
             continue
+        plist = [item for item in plist if not is_builtin_route(item["name"], str(item.get("type") or ""))]
         providers.append({"name": pname, "count": len(plist)})
         for item in plist:
             nname = str(item.get("name") or "")
@@ -288,7 +285,7 @@ def select_candidates(
         seen: Set[str] = set()
         for cname in all_raw:
             s = str(cname or "")
-            if not s or s.upper() in ("DIRECT", "REJECT", "REJECT-DROP", "PASS") or s in seen:
+            if not s or s in seen:
                 continue
             seen.add(s)
             raw_cands.append(_make_cand(s, is_current=(s == now)))
@@ -304,7 +301,7 @@ def select_candidates(
         seen = set()
         for cname in all_raw:
             s = str(cname or "")
-            if not s or s.upper() in ("DIRECT", "REJECT", "REJECT-DROP", "PASS") or s in seen:
+            if not s or s in seen:
                 continue
             seen.add(s)
             raw_cands.append(_make_cand(s, is_current=(s == now)))
@@ -327,7 +324,7 @@ def select_candidates(
                 if not isinstance(obj, dict) or not isinstance(name, str) or not name:
                     continue
                 gtype = str(obj.get("type") or "")
-                if gtype in GROUP_TYPES or gtype in NON_PROXY_GROUPS or name.upper() in ("DIRECT", "REJECT", "REJECT-DROP", "PASS"):
+                if gtype in GROUP_TYPES:
                     continue
                 if not obj.get("alive", True):
                     continue
@@ -365,6 +362,8 @@ def select_candidates(
         raw_cands.append(_make_cand(nname, provider=prov_opt))
         lim = 1
 
+    # Общий фильтр для всех областей до подсчёта, сортировки и ограничения списка.
+    raw_cands = [c for c in raw_cands if not is_builtin_route(c.name, c.node_type)]
     meta["all_candidates_count"] = len(raw_cands)
     if not raw_cands:
         return [], meta, "В выбранной области нет подходящих нод для проверки."
@@ -634,7 +633,7 @@ class HostCheckManager:
             return 400, {"ok": False, "error": sel_err}
 
         coord = JobCoordinator(runtime_dir)
-        acq = coord.acquire("manual_diag")
+        acq = coord.acquire("host_check")
         if not acq.acquired or acq.lease is None:
             return 409, {
                 "ok": False,
@@ -727,8 +726,8 @@ class HostCheckManager:
             except Exception as exc:
                 err_msg = str(exc)[:200]
             finally:
-                coord.release(lease.job_id)
                 with self._lock:
+                    coord.release(lease.job_id)
                     self._state["running"] = False
                     self._state["current_candidate"] = ""
                     self._state["finished_ts"] = int(time.time())
@@ -747,7 +746,17 @@ class HostCheckManager:
         th = threading.Thread(target=_worker, name=f"host-check-{job_id}", daemon=True)
         with self._lock:
             self._thread = th
-        th.start()
+        try:
+            th.start()
+        except RuntimeError:
+            with self._lock:
+                coord.release(lease.job_id)
+                self._thread = None
+                self._cancel_event = None
+                self._state["running"] = False
+                self._state["finished_ts"] = int(time.time())
+                self._state["error"] = "Не удалось запустить поток проверки хоста."
+                return 503, {"ok": False, "error": self._state["error"]}
         return 200, {"ok": True, "started": True, "state": self.get_status()}
 
 
