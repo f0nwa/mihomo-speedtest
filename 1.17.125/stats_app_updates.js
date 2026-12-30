@@ -212,24 +212,107 @@ function renderUpdatesProgress(action) {
   });
 }
 
-// Карточка «Настройки обновлений»: канал и частота проверки. Раньше жила в
-// «Настройках», перенесена сюда, к кнопкам проверки и обновления.
+var UPDATE_CHANNEL_CARDS = [
+  { value: 'stable', title: 'Стабильный', sub: 'Проверенные релизы', hint: 'Только стабильные релизы. Возврат на стабильный безопасен.' },
+  { value: 'dev', title: 'Разработка', sub: 'Новое раньше, возможны баги', hint: 'В канале «Разработка» выходят тестовые сборки. В них возможны ошибки.' }
+];
+
+var UPDATE_GUIDE_STEPS = [
+  ['Проверка без установки.', 'По расписанию роутер только проверяет GitHub и показывает точку в меню.'],
+  ['Атомарная замена.', 'Файлы скачиваются в /tmp, сверяются по SHA-256 и заменяются одной транзакцией.'],
+  ['Конфиг не трогается.', 'Рабочий config.yaml остаётся нетронутым; миграция шаблона всегда запускается отдельно.'],
+  ['Автооткат ядра.', 'Если новое ядро mihomo не поднимется, прежняя версия вернётся автоматически.']
+];
+
+function buildUpdateGuideSteps() {
+  var list = el('ol', 'settings-steps');
+  UPDATE_GUIDE_STEPS.forEach(function (item, idx) {
+    var li = el('li');
+    li.appendChild(el('span', 'settings-step-n', String(idx + 1)));
+    var body = el('div');
+    body.appendChild(el('strong', null, item[0]));
+    body.appendChild(document.createTextNode(' ' + item[1]));
+    li.appendChild(body);
+    list.appendChild(li);
+  });
+  return list;
+}
+
+function buildUpdateGuideCards() {
+  var desktop = el('section', 'card settings-desktop-guide');
+  var h = el('h2', null, 'Как устроены обновления');
+  h.style.fontSize = '15px';
+  desktop.appendChild(h);
+  desktop.appendChild(buildUpdateGuideSteps());
+
+  var mobile = el('details', 'card settings-fold settings-mobile-guide');
+  var sum = el('summary');
+  var left = el('span', 'sum-left');
+  left.appendChild(el('span', null, 'Как устроены обновления'));
+  sum.appendChild(left);
+  sum.appendChild(el('span', 'sum-meta', '4 шага'));
+  mobile.appendChild(sum);
+  var body = el('div', 'settings-adv-body');
+  body.appendChild(buildUpdateGuideSteps());
+  mobile.appendChild(body);
+  return { desktop: desktop, mobile: mobile };
+}
+
+// Карточка «Настройки обновлений»: канал и частота проверки. Живёт в
+// боковой колонке рядом с кнопками проверки и обновления.
 // Сохраняет отдельным действием save_updates (save_update_settings() в
 // stats_cgi.sh) - остальные настройки не трогает.
 function buildUpdateSettingsCard(values) {
   var form = document.createElement('form');
-  form.className = 'card';
+  form.className = 'card upd-settings-card';
   form.appendChild(el('h2', null, 'Настройки обновлений'));
-  var fields = el('div', 'update-fields');
-  ['update_channel', 'update_check_hours'].forEach(function (name) {
-    fields.appendChild(buildField(name, values[name]));
-  });
+  var fields = el('div', 'upd-aside-fields');
+
+  var chanField = buildField('update_channel', values.update_channel);
+  var chanSelect = chanField.querySelector('select[name="update_channel"]');
+  var chanHint = chanField.querySelector('.hint');
+  if (chanSelect) {
+    chanSelect.hidden = true;
+    var chanGrid = el('div', 'upd-chan-grid');
+    chanGrid.setAttribute('role', 'group');
+    chanGrid.setAttribute('aria-label', 'Канал обновлений');
+    var chanButtons = [];
+    UPDATE_CHANNEL_CARDS.forEach(function (item) {
+      var btn = el('button', 'upd-chan-btn');
+      btn.type = 'button';
+      btn.setAttribute('data-channel', item.value);
+      btn.appendChild(el('span', 'upd-chan-title', item.title));
+      btn.appendChild(el('span', 'upd-chan-sub', item.sub));
+      btn.addEventListener('click', function () {
+        if (chanSelect.value === item.value) { return; }
+        chanSelect.value = item.value;
+        syncChannelButtons();
+        chanSelect.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+      chanButtons.push({ btn: btn, item: item });
+      chanGrid.appendChild(btn);
+    });
+    function syncChannelButtons() {
+      var cur = chanSelect.value || 'stable';
+      chanButtons.forEach(function (entry) {
+        var active = entry.item.value === cur;
+        entry.btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+        if (active && chanHint) { chanHint.textContent = entry.item.hint; }
+      });
+    }
+    chanSelect.parentNode.insertBefore(chanGrid, chanSelect);
+    syncChannelButtons();
+  }
+  fields.appendChild(chanField);
+  fields.appendChild(buildField('update_check_hours', values.update_check_hours));
   form.appendChild(fields);
-  var row = el('div', 'btn-row');
-  var saveBtn = el('button', 'submit', 'Сохранить');
+
+  var actWrap = el('div', 'settings-aside-actions upd-aside-save');
+  var saveBtn = el('button', 'submit', 'Сохранить настройки');
   saveBtn.type = 'submit';
-  row.appendChild(saveBtn);
-  form.appendChild(row);
+  actWrap.appendChild(saveBtn);
+  form.appendChild(actWrap);
+
   function snapshot() { return new URLSearchParams(new FormData(form)).toString(); }
   var saved = snapshot();
   var saving = false;
@@ -285,11 +368,17 @@ function buildUpdateSettingsCard(values) {
 function buildConfigSchemaCard(cs) {
   if (!(cs && cs.template && cs.available !== null && cs.available > cs.applied)) { return null; }
   var c = card('Доступно обновление конфига');
-  c.appendChild(el('p', 'hint', 'Шаблон конфига обновился (схема ' + cs.applied + ' → ' + cs.available + '). ' +
-    'Группы, правила и служебные настройки из нового шаблона попадут в ваш конфиг; подписки, прокси, ' +
-    'DNS и локальные настройки сохранятся. Перед применением вы увидите все изменения в редакторе, ' +
-    'бэкап создаётся автоматически.'));
-  var row = el('div', 'btn-row');
+  c.classList.add('upd-schema-card');
+  var h = c.querySelector('h2');
+  if (h) {
+    var badge = el('span', 'mon-pill mon-pill-warn upd-schema-pill', 'схема ' + cs.applied + ' → ' + cs.available);
+    h.appendChild(badge);
+  }
+  var copy = el('div', 'upd-schema-copy');
+  if (h) { copy.appendChild(h); }
+  copy.appendChild(el('p', 'hint', 'Подписки, прокси, DNS и локальные настройки сохранятся. Перед применением вы увидите все изменения в редакторе, бэкап создаётся автоматически.'));
+  c.appendChild(copy);
+  var row = el('div', 'upd-schema-act');
   var go = el('a', 'submit secondary', 'Обновить конфиг');
   go.setAttribute('href', '/config');
   go.setAttribute('data-link', '');
@@ -299,6 +388,34 @@ function buildConfigSchemaCard(cs) {
   row.appendChild(go);
   c.appendChild(row);
   return c;
+}
+
+function buildReleaseNotesSection(lc, available) {
+  if (!(lc && lc.ok && lc.notes && lc.notes.length)) { return null; }
+  var title = available ? 'Что нового' : 'Что нового в установленной версии';
+  if (!available) {
+    var fold = el('details', 'card settings-fold upd-notes-fold');
+    var sum = el('summary');
+    var left = el('span', 'sum-left');
+    left.appendChild(el('span', null, title));
+    sum.appendChild(left);
+    var firstTag = lc.notes[0] && lc.notes[0].tag ? String(lc.notes[0].tag) : '';
+    if (firstTag) { sum.appendChild(el('span', 'sum-meta upd-mono', firstTag)); }
+    fold.appendChild(sum);
+    var body = el('div', 'settings-adv-body upd-notes-body');
+    lc.notes.forEach(function (n) {
+      if (lc.notes.length > 1) { body.appendChild(el('h3', 'upd-note-tag', 'Релиз ' + n.tag)); }
+      body.appendChild(el('pre', 'release-notes', n.body || '(описание не указано)'));
+    });
+    fold.appendChild(body);
+    return fold;
+  }
+  var notesCard = card(title);
+  lc.notes.forEach(function (n) {
+    notesCard.appendChild(el('h3', 'upd-note-tag', 'Релиз ' + n.tag));
+    notesCard.appendChild(el('pre', 'release-notes', n.body || '(описание не указано)'));
+  });
+  return notesCard;
 }
 
 export function renderUpdates() {
@@ -327,41 +444,49 @@ export function renderUpdates() {
       lc.plan.files.some(function (f) {
         return f.state === 'new' || f.state === 'modified' || f.state === 'changed' || f.state === 'missing';
       }));
-    // Одна карточка сверху с обеими кнопками рядом (п.1 задачи редизайна:
-    // "кнопка обновить должна быть вверху, там же где и проверка
-    // обновлений") вместо прежних двух отдельных карточек.
+    var releaseLabel = lc && lc.ok && lc.plan ? (lc.plan.release_tag || lc.plan.release_version || '') : '';
+    var channelVal = settings && settings.values && settings.values.update_channel ? String(settings.values.update_channel) : '';
+    var cs = data.config_schema;
+
+    var layout = el('div', 'settings-layout upd-settings-layout');
+    var mainCol = el('div', 'settings-main');
+    var asideCol = el('aside', 'settings-aside');
+
+    // Одна карточка сверху с обеими кнопками рядом в шапке.
     var summary = card('Обновления');
-    // Итог последнего применения (job.json живёт в /tmp до следующей
-    // операции или перезагрузки роутера): после автоматической
-    // перезагрузки страницы по окончании обновления пользователь сразу
-    // видит, что оно встало, или почему не встало.
-    if (job && job.action === 'apply' && job.state === 'done') {
-      summary.appendChild(el('p', 'msg-ok', 'Последнее обновление применено' +
-        (job.finished_at ? ' ' + job.finished_at : '') + '.'));
-    } else if (job && job.action === 'apply' && job.state === 'error') {
-      summary.appendChild(el('p', 'msg-err', 'Последнее обновление не применено' +
-        (job.finished_at ? ' (' + job.finished_at + ')' : '') + ': ' + (job.error || 'неизвестная ошибка')));
+    summary.classList.add('upd-hero-card');
+    var head = el('div', 'upd-card-head');
+    var headText = el('div', 'upd-card-head-text');
+    var titleEl = summary.querySelector('h2');
+    if (titleEl) {
+      var statusPill = null;
+      if (lc && lc.ok) {
+        statusPill = el('span', 'mon-pill ' + (available ? 'mon-pill-warn' : 'mon-pill-ok'),
+          available ? ('Доступна ' + releaseLabel) : 'Актуально');
+      } else if (lc) {
+        statusPill = el('span', 'mon-pill mon-pill-err', 'Ошибка проверки');
+      } else {
+        statusPill = el('span', 'mon-pill mon-pill-muted', 'Нет данных');
+      }
+      titleEl.appendChild(statusPill);
+      headText.appendChild(titleEl);
     }
     if (lc && lc.ok) {
       // Одна короткая фраза по available (та же проверка, что показывает
       // кнопку "Обновить"): либо доступна новая версия N, либо N уже
-      // установлена. Прежний двойной текст (версия релиза + отдельная
-      // пометка статуса) владелец счёл избыточным.
+      // установлена.
       var versionMsg = 'Последняя проверка: ' + lc.checked_at + '. ' +
         (available ? 'Доступна новая версия: ' : 'Установлена актуальная версия: ') +
-        (lc.plan.release_tag || lc.plan.release_version) + '.';
-      summary.appendChild(el('p', 'hint', versionMsg));
+        releaseLabel + '.';
+      headText.appendChild(el('p', 'hint', versionMsg));
     } else if (lc) {
-      summary.appendChild(el('p', 'msg-err', 'Последняя проверка не удалась: ' + (lc.error || '')));
-      if (lc.diag) {
-        var diagBox = el('pre', 'hint', String(lc.diag));
-        diagBox.style.whiteSpace = 'pre-wrap';
-        summary.appendChild(diagBox);
-      }
+      headText.appendChild(el('p', 'msg-err', 'Последняя проверка не удалась: ' + (lc.error || '')));
     } else {
-      summary.appendChild(el('p', 'hint', 'Проверок ещё не было.'));
+      headText.appendChild(el('p', 'hint', 'Проверок ещё не было.'));
     }
-    var row = el('div', 'btn-row');
+    head.appendChild(headText);
+
+    var row = el('div', 'upd-card-act');
     var checkBtn = el('button', available ? 'submit secondary' : 'submit', 'Проверить сейчас');
     checkBtn.type = 'button';
     var updateBtn = el('button', 'submit', 'Обновить');
@@ -378,9 +503,8 @@ export function renderUpdates() {
     });
     updateBtn.addEventListener('click', function () {
       // Клик "Обновить" сразу запускает операцию, без отдельного экрана
-      // подтверждения (п.2 задачи редизайна) - подготовка (prepare)
-      // сама переходит в применение (apply), если план не требует
-      // подтверждения (см. handlePrepareDone).
+      // подтверждения - подготовка (prepare) сама переходит в применение
+      // (apply), если план не требует подтверждения (см. handlePrepareDone).
       checkBtn.disabled = true; updateBtn.disabled = true;
       fetchJson('/api/updates/prepare', { method: 'POST' }).then(function (resp) {
         if (!alive()) { return; }
@@ -397,24 +521,68 @@ export function renderUpdates() {
       });
     });
     row.appendChild(checkBtn); if (available) { row.appendChild(updateBtn); }
-    summary.appendChild(row);
-    app.appendChild(summary);
-    app.appendChild(buildComponentsCard(function () { refreshUpdatesBadge(true); }));
-    var configCard = buildConfigSchemaCard(data.config_schema);
-    if (configCard) { app.appendChild(configCard); }
-    if (settings && settings.values) { app.appendChild(buildUpdateSettingsCard(settings.values)); }
-    // Вместо полного списка файлов - текст последнего релиза "что
-    // нового" (п.4 задачи редизайна). lc.notes заполняет cmd_check() на
-    // backend: и для доступного обновления, и для уже установленной
-    // версии.
-    if (lc && lc.ok && lc.notes && lc.notes.length) {
-      var notesCard = card(available ? 'Что нового' : 'Что нового в установленной версии');
-      lc.notes.forEach(function (n) {
-        notesCard.appendChild(el('h2', null, 'Релиз ' + n.tag));
-        notesCard.appendChild(el('pre', 'release-notes', n.body || '(описание не указано)'));
-      });
-      app.appendChild(notesCard);
+    head.appendChild(row);
+    summary.appendChild(head);
+
+    if (lc && !lc.ok && lc.diag) {
+      var diagBox = el('pre', 'hint', String(lc.diag));
+      diagBox.style.whiteSpace = 'pre-wrap';
+      summary.appendChild(diagBox);
     }
+
+    if (lc && lc.ok && releaseLabel) {
+      var meta = el('div', 'upd-meta-strip');
+      var verBlock = el('span', 'upd-meta-item');
+      verBlock.appendChild(document.createTextNode(available ? 'Релиз: ' : 'Версия: '));
+      verBlock.appendChild(el('strong', available ? 'upd-meta-warn' : null, String(releaseLabel)));
+      meta.appendChild(verBlock);
+      if (channelVal) {
+        meta.appendChild(el('span', 'upd-meta-sep', '·'));
+        var chItem = el('span', 'upd-meta-item');
+        chItem.appendChild(document.createTextNode('Канал: '));
+        chItem.appendChild(el('strong', null, channelVal));
+        meta.appendChild(chItem);
+      }
+      if (cs && cs.template && cs.applied !== null && cs.applied !== undefined) {
+        meta.appendChild(el('span', 'upd-meta-sep', '·'));
+        var scItem = el('span', 'upd-meta-item');
+        scItem.appendChild(document.createTextNode('Схема конфига: '));
+        var scText = cs.available !== null && cs.available > cs.applied
+          ? (cs.applied + ' → ' + cs.available)
+          : String(cs.applied);
+        scItem.appendChild(el('strong', cs.available !== null && cs.available > cs.applied ? 'upd-meta-warn' : null, scText));
+        meta.appendChild(scItem);
+      }
+      summary.appendChild(meta);
+    }
+
+    // Итог последнего применения (job.json живёт в /tmp до следующей
+    // операции или перезагрузки роутера): после автоматической
+    // перезагрузки страницы по окончании обновления пользователь сразу
+    // видит, что оно встало, или почему не встало.
+    if (job && job.action === 'apply' && job.state === 'done') {
+      summary.appendChild(el('p', 'msg-ok', 'Последнее обновление применено' +
+        (job.finished_at ? ' ' + job.finished_at : '') + '.'));
+    } else if (job && job.action === 'apply' && job.state === 'error') {
+      summary.appendChild(el('p', 'msg-err', 'Последнее обновление не применено' +
+        (job.finished_at ? ' (' + job.finished_at + ')' : '') + ': ' + (job.error || 'неизвестная ошибка')));
+    }
+
+    mainCol.appendChild(summary);
+    var configCard = buildConfigSchemaCard(cs);
+    if (configCard) { mainCol.appendChild(configCard); }
+    mainCol.appendChild(buildComponentsCard(function () { refreshUpdatesBadge(true); }));
+    var notesSection = buildReleaseNotesSection(lc, available);
+    if (notesSection) { mainCol.appendChild(notesSection); }
+
+    if (settings && settings.values) { asideCol.appendChild(buildUpdateSettingsCard(settings.values)); }
+    var guides = buildUpdateGuideCards();
+    asideCol.appendChild(guides.desktop);
+
+    layout.appendChild(mainCol);
+    layout.appendChild(asideCol);
+    app.appendChild(layout);
+    app.appendChild(guides.mobile);
   }
 
   var prevSig = '';
