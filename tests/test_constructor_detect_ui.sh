@@ -10,8 +10,7 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 
 grep -q '/api/constructor/detect-ua' "$MOD" || fail "UI не вызывает /api/constructor/detect-ua"
 grep -q '"api/constructor/detect-ua": ("stats_constructor.sh"' "$ROOT/web/stats_httpd.py" || fail "нет маршрута detect-ua в stats_httpd.py"
-grep -q 'uaField(s.ua, function' "$MOD" || fail "в редакторе подписки нет кнопки «Определить»"
-grep -q 'uaField(UA_PRESETS\[0\], function' "$MOD" || fail "в форме новой подписки нет кнопки «Определить»"
+grep -qF 'uaField(s ? s.ua : UA_PRESETS[0], function' "$MOD" || fail "нет подбора User-Agent в общем диалоге"
 # адрес уходит телом, а не строкой запроса: ключ доступа не попадает в журналы
 grep -q "post('/api/constructor/detect-ua', url)" "$MOD" || fail "адрес подписки должен уходить телом POST"
 grep -q "detect-ua?" "$MOD" && fail "адрес подписки не должен попадать в строку запроса"

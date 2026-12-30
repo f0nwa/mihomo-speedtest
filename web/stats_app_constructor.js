@@ -352,7 +352,7 @@ export function renderConstructor(modeBar, opts) {
     // конструктора, а после него страница перечитывается.
     var devBlk = layout.add(0, 'Устройство');
     buildDevice(devBlk.body, {
-      summary: devBlk.summary,
+      summary: devBlk.summary, heading: devBlk.heading,
       canSave: function () {
         return v.dirty ? 'Сначала примените или отмените изменения конструктора: сохранение устройства тоже применяет конфиг.' : '';
       },
@@ -400,8 +400,11 @@ export function renderConstructor(modeBar, opts) {
     }
     function clear(n) { while (n.firstChild) { n.removeChild(n.firstChild); } }
     function busy(on) { [diffBtn, applyBtn, resetBtn].forEach(function (b) { b.disabled = on; }); }
-    function edit(fn) {
-      try { fn(); msg(''); } catch (e) { msg(e.message, 'err'); return; }
+    function edit(fn, onError) {
+      try { fn(); msg(''); } catch (e) {
+        if (onError) { onError(e.message); } else { msg(e.message, 'err'); }
+        return;
+      }
       draw();
     }
 

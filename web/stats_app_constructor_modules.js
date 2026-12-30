@@ -379,7 +379,7 @@ export function createLayout(activeNum) {
     });
   }
 
-  function add(num, title) {
+  function add(num, title, titleHost) {
     var btn = el('button', 'cx-nitem');
     btn.type = 'button';
     var text = el('span', 'cx-ntext');
@@ -390,7 +390,8 @@ export function createLayout(activeNum) {
     btn.appendChild(text); btn.appendChild(chg);
     var panel = el('section', 'cx-panel');
     panel.setAttribute('aria-label', title);
-    panel.appendChild(el('h2', null, title));
+    var heading = el('h2', null, title);
+    (titleHost || panel).appendChild(heading);
     var body = el('div', 'cx-bbody');
     panel.appendChild(body);
     var it = { num: num, btn: btn, panel: panel };
@@ -404,7 +405,7 @@ export function createLayout(activeNum) {
     btn.addEventListener('click', select);
     show();
     return {
-      body: body,
+      body: body, heading: heading,
       summary: function (t) { sum.textContent = t; },
       changed: function (on) { chg.hidden = !on; },
       select: select
@@ -423,7 +424,7 @@ function errText(err) {
 // Адрес подписки содержит ключ доступа - в списке только домен.
 function hostOf(url) {
   var m = /^https?:\/\/([^\/?#]+)/.exec(url || '');
-  return m ? m[1] : '...';
+  return m ? m[1].replace(/^.*@/, '') : '...';
 }
 
 var CUSTOM_UA = '__custom__';
@@ -470,7 +471,7 @@ export function hwidCheck(checked) {
   var box = el('input'); box.type = 'checkbox'; box.checked = !!checked;
   lab.title = 'Отправлять панели подписки HWID и данные устройства роутера. Нужно только провайдерам с лимитом устройств: ' +
     'без HWID они отдают заглушку вместо нод. «Определить» включает это само, когда нужно.';
-  lab.appendChild(box); lab.appendChild(document.createTextNode(' HWID устройства'));
+  lab.appendChild(box); lab.appendChild(document.createTextNode(' Отправлять HWID устройства'));
   lab.box = box;
   return lab;
 }
@@ -571,7 +572,9 @@ function addDetect(wrap, getUrl, setUa, hwidBox, opts) {
     var found = null;
     btn.disabled = true; btn.textContent = 'Проверяю...';
     say('Перебираю User-Agent, это может занять до нескольких минут.', '');
+    function current() { return !opts.active || opts.active(); }
     post('/api/constructor/detect-ua', url).then(function (d) {
+      if (!current()) { return; }
       found = d;
       var tried = d.tried || [];
       if (!d.ua) {
@@ -586,7 +589,10 @@ function addDetect(wrap, getUrl, setUa, hwidBox, opts) {
       setUa(d.ua);
       // Подбор только включает HWID, когда панель его требует; отметку,
       // поставленную вручную, не снимает.
-      if (hwidBox && d.hwid) { hwidBox.box.checked = true; }
+      if (hwidBox && d.hwid && !hwidBox.box.checked) {
+        hwidBox.box.checked = true;
+        if (opts.onAutoHwid) { opts.onAutoHwid(); }
+      }
       var hw = d.hwid ? ' Панель требует HWID устройства - включён.' : '';
       say((d.quality === 'short'
         ? 'Выбран ' + d.ua + ': панель отдаёт только укороченный YAML, после применения сверьте набор нод.'
@@ -602,7 +608,7 @@ function addDetect(wrap, getUrl, setUa, hwidBox, opts) {
     }).then(function () {
       btn.disabled = false;
       if (own) { btn.textContent = btnText; }
-      done(found);
+      if (current()) { done(found); }
     });
   }
   if (own) { btn.addEventListener('click', run); }
@@ -648,9 +654,14 @@ export function buildDevice(host, opts) {
   opts = opts || {};
   var c = el('div', 'device-body');
   host.appendChild(c);
-  c.appendChild(el('p', 'hint', 'Идентификатор HWID для подписок с лимитом устройств (например, Remnawave). Отправляется только подпискам с флажком «HWID устройства».'));
-  var status = el('p', 'device-status', 'Загружаю...');
-  c.appendChild(status);
+  c.appendChild(el('p', 'hint', 'Роутер отправляет идентификатор только подпискам с флажком «HWID устройства».'));
+  var status = el('span', 'device-status mon-pill mon-pill-ok', 'Загружаю...');
+  if (opts.heading) { opts.heading.className = 'device-head'; opts.heading.appendChild(status); }
+  else { c.appendChild(status); }
+  var profile = el('div', 'device-profile');
+  var fields = el('div', 'device-fields');
+  profile.appendChild(fields);
+  c.appendChild(profile);
 
   var gChips = el('div', 'device-group');
   gChips.appendChild(el('span', 'device-label', 'Представляться как'));
@@ -658,7 +669,7 @@ export function buildDevice(host, opts) {
   chips.setAttribute('role', 'group');
   chips.setAttribute('aria-label', 'Пресет устройства');
   gChips.appendChild(chips);
-  c.appendChild(gChips);
+  fields.appendChild(gChips);
 
   var gFields = el('div', 'device-group');
   var grid = el('div', 'device-grid');
@@ -675,13 +686,13 @@ export function buildDevice(host, opts) {
     grid.appendChild(wrap);
   });
   gFields.appendChild(grid);
-  gFields.appendChild(el('p', 'hint', 'Правка любого поля переключает выбор на «Свой».'));
-  c.appendChild(gFields);
+  gFields.appendChild(el('p', 'hint', 'Если изменить поле вручную, выберется профиль «Свой».'));
+  fields.appendChild(gFields);
 
   var preview = el('div', 'device-preview');
-  c.appendChild(preview);
+  profile.appendChild(preview);
 
-  var gHw = el('div', 'device-group');
+  var gHw = el('div', 'device-group device-ident');
   var hwLabel = el('label', null, 'HWID');
   hwLabel.setAttribute('for', 'device_hwid');
   gHw.appendChild(hwLabel);
@@ -725,19 +736,19 @@ export function buildDevice(host, opts) {
     });
   }
   function line(name, value) {
-    var d = el('div');
-    d.appendChild(el('b', null, name + ': '));
-    d.appendChild(document.createTextNode(value || '-'));
+    var d = el('div', 'device-preview-line');
+    d.appendChild(el('span', null, name));
+    d.appendChild(el('b', null, value || '-'));
     return d;
   }
   function drawPreview() {
     clear(preview);
     var v = cur();
-    preview.appendChild(el('div', 'device-preview-title', 'Так провайдер увидит роутер'));
-    preview.appendChild(line('Платформа', v.os));
-    preview.appendChild(line('Модель', v.model));
+    preview.appendChild(el('div', 'device-preview-title', 'Что увидит провайдер'));
+    preview.appendChild(line('ОС', v.os));
     preview.appendChild(line('Версия ОС', v.os_ver));
-    preview.appendChild(el('div', 'hint', 'Приложение провайдер берёт из User-Agent подписки (его подбирает «Определить» в блоке «Подписки»).'));
+    preview.appendChild(line('Модель', v.model));
+    preview.appendChild(el('div', 'hint', 'Приложение зависит от User-Agent в настройках подписки.'));
   }
   function setManual(on) {
     manualOn = on;
@@ -758,15 +769,16 @@ export function buildDevice(host, opts) {
     picked = devicePresetOf(cur());
     setManual(false);
     drawChips(); drawPreview();
+    status.className = 'device-status mon-pill mon-pill-ok';
     status.textContent = subs.length
       ? 'HWID сейчас получают подписки: ' + subs.join(', ') + '.'
-      : 'Сейчас ни одна подписка не отправляет HWID.';
+      : 'HWID не используется';
     if (opts.summary) { opts.summary(subs.length ? plural(subs.length, 'подписка', 'подписки', 'подписок') : 'не используется'); }
   }
   function busy(on) { [save, cancel, manual, regen].forEach(function (b) { b.disabled = on; }); }
   function load() {
     return fetchJson('/api/constructor/device').then(function (d) { if (alive()) { show(d); } })['catch'](function (err) {
-      if (alive()) { status.textContent = 'Не удалось загрузить данные устройства: ' + deviceErrText(err); }
+      if (alive()) { status.className = 'device-status mon-pill mon-pill-err'; status.textContent = 'Не удалось загрузить данные устройства: ' + deviceErrText(err); }
     });
   }
   function send(hwMode) {
@@ -808,7 +820,7 @@ export function buildDevice(host, opts) {
   return c;
 }
 
-// ctx: {layout, mods, model, savedWords, edit(fn), msg(text, kind), redraw(), changed()}.
+// ctx: {layout, mods, model, savedWords, edit(fn, onError), msg(text, kind), redraw(), changed()}.
 // Возвращает {cards, blocks, render, markChanged}: блоки созданы один раз,
 // render() перерисовывает содержимое и сводки, markChanged(ch) - пометки
 // «изменён» ({subs, proxies, filter}).
@@ -816,15 +828,21 @@ export function createModuleCards(ctx) {
   var mods = ctx.mods, model = ctx.model;
 
   // ----- подписки -----
-  var subsBlk = ctx.layout.add(1, 'Подписки'), subsCard = subsBlk.body;
-  subsCard.appendChild(el('p', 'hint', 'Ссылки на подписки с нодами. В списке виден только домен (ключ скрыт); формат ответа можно определить автоматически.'));
-  var subsHost = el('div');
+  var subTitle = el('div');
+  var subsBlk = ctx.layout.add(1, 'Подписки', subTitle), subsCard = subsBlk.body;
+  var addSubBtn = button('+ Новая подписка', 'submit');
+  addSubBtn.setAttribute('aria-haspopup', 'dialog');
+  addSubBtn.addEventListener('click', function () { subDialog(null); });
+  var intro = el('div', 'cx-sub-intro');
+  subTitle.appendChild(el('p', 'hint', 'В списке виден только домен. Ключ подписки скрыт.'));
+  intro.appendChild(subTitle);
+  intro.appendChild(addSubBtn);
+  subsCard.appendChild(intro);
+  var subsHost = el('div', 'cx-subs');
   subsCard.appendChild(subsHost);
-  var editingSub = null;
 
   function subRow(s) {
-    if (editingSub === s.name) { return subEditor(s); }
-    var r = el('div', 'xk-row cx-row' + (s.removed ? ' cx-sub-removed' : ''));
+    var r = el('div', 'xk-row cx-row cx-sub-row' + (s.removed ? ' cx-sub-removed' : ''));
     // Имя правится прямо в строке, как у нод в «Прокси»: «Сохранить имя»
     // появляется, только когда имя изменено (Enter - сохранить, Esc - вернуть).
     // Адрес и User-Agent - по кнопке «Изменить».
@@ -838,99 +856,138 @@ export function createModuleCards(ctx) {
       if (e.key === 'Escape') { nm.value = s.name; save.hidden = true; }
     });
     save.addEventListener('click', function () { ctx.edit(function () { mods.editSub(s.name, { name: nm.value }); }); });
-    r.appendChild(nm); r.appendChild(save);
-    r.appendChild(el('span', 'geo-code', hostOf(s.url) + (s.ua ? ' · ' + s.ua : '') + (s.hwid ? ' · HWID' : '') + (s.prefix ? ' · [' + s.prefix + ']' : '')));
+    var names = el('div', 'btn-row');
+    names.appendChild(nm); names.appendChild(save);
+    r.appendChild(names);
+    r.appendChild(el('span', null, hostOf(s.url)));
+    r.appendChild(el('span', null, (s.ua || 'Без User-Agent') + (s.hwid ? ' · HWID' : '') + (s.prefix ? ' · [' + s.prefix + ']' : '')));
+    var actions = el('div', 'btn-row cx-sub-actions');
+    r.appendChild(actions);
     // Убранная подписка остаётся в списке красной до применения, как нода
     // в «Прокси»: её можно вернуть, но не править.
     if (s.removed) {
-      r.appendChild(el('span', 'cx-sub-removed-note', 'Убрана'));
+      actions.appendChild(el('span', 'cx-sub-removed-note', 'Убрана'));
     } else {
       var ed = button('Изменить', 'small muted');
-      ed.addEventListener('click', function () { editingSub = s.name; render(); });
-      r.appendChild(ed);
+      ed.addEventListener('click', function () { subDialog(s); });
+      actions.appendChild(ed);
     }
     var rm = button(s.removed ? 'Вернуть' : 'Убрать', 'small muted');
     rm.setAttribute('aria-label', (s.removed ? 'Вернуть ' : 'Убрать ') + s.name);
     rm.addEventListener('click', function () { ctx.edit(function () { if (s.removed) { mods.restoreSub(s.name); } else { mods.removeSub(s.name); } }); });
-    r.appendChild(rm);
-    return r;
-  }
-
-  function subEditor(s) {
-    var r = el('div', 'cx-editor');
-    var url = el('input'); url.type = 'text'; url.value = s.url; url.setAttribute('aria-label', 'Адрес подписки');
-    var hw = hwidCheck(s.hwid);
-    var pref = prefixField(s.prefix, function () { return s.name; });
-    var ua = uaField(s.ua, function () { return url.value; }, hw);
-    var row = el('div', 'xk-add');
-    var ok = button('Сохранить', 'submit'), cancel = button('Отмена', 'submit secondary');
-    ok.addEventListener('click', function () {
-      ctx.edit(function () { mods.editSub(s.name, { url: url.value, ua: ua.value(), hwid: hw.box.checked, prefix: pref.value(s.name) }); editingSub = null; });
-    });
-    cancel.addEventListener('click', function () { editingSub = null; render(); });
-    r.appendChild(el('label', null, 'Адрес')); r.appendChild(url);
-    r.appendChild(el('label', null, 'User-Agent')); r.appendChild(ua);
-    r.appendChild(hw);
-    r.appendChild(pref);
-    row.appendChild(ok); row.appendChild(cancel);
-    r.appendChild(row);
+    actions.appendChild(rm);
     return r;
   }
 
   function renderSubs() {
     clear(subsHost);
-    var rows = el('div', 'xk-rows');
     var list = mods.subRows();
-    list.forEach(function (s) { rows.appendChild(subRow(s)); });
-    if (!list.length) { rows.appendChild(el('div', 'xk-empty', 'Подписок нет.')); }
-    subsHost.appendChild(rows);
-    // Новая подписка: сначала «Определить» (основная кнопка), после
-    // подбора - успешного или нет - она становится «Добавить подписку»;
-    // новый адрес снова требует подбора, но добавить можно и без него
-    // («Добавить без проверки»).
-    var add = el('div', 'cx-editor cx-sub-add');
-    var url = el('input'); url.type = 'text'; url.placeholder = 'https://...'; url.setAttribute('aria-label', 'Адрес новой подписки');
-    var name = el('input'); name.type = 'text'; name.placeholder = 'имя (необязательно)'; name.setAttribute('aria-label', 'Имя подписки');
-    var hw = hwidCheck(false);
-    var pref = prefixField('', function () { return name.value.trim(); });
+    if (!list.length) { subsHost.appendChild(el('div', 'xk-empty', 'Подписок нет.')); return; }
+    var head = el('div', 'cx-sub-row cx-sub-labels');
+    ['Имя', 'Домен', 'User-Agent'].forEach(function (t) { head.appendChild(el('span', null, t)); });
+    subsHost.appendChild(head);
+    list.forEach(function (s) { subsHost.appendChild(subRow(s)); });
+  }
+
+  function subDialog(s) {
+    var dialog = el('dialog', 'xk-dialog cx-sub-dialog');
+    dialog.setAttribute('aria-labelledby', 'cx-sub-title');
+    var head = el('div', 'cx-sub-head');
+    var title = el('h2', null, s ? 'Изменить подписку' : 'Новая подписка');
+    title.id = 'cx-sub-title';
+    var close = button('×', 'small');
+    close.setAttribute('aria-label', 'Закрыть');
+    head.appendChild(title); head.appendChild(close);
+    dialog.appendChild(head);
+    var body = el('div', 'cx-sub-form');
+    var url = el('input'); url.type = 'text'; url.value = s ? s.url : ''; url.placeholder = 'https://...';
+    url.autocomplete = 'off'; url.spellcheck = false;
+    url.setAttribute('aria-label', s ? 'Адрес подписки' : 'Адрес новой подписки');
+    var name = el('input'); name.type = 'text'; name.value = s ? s.name : ''; name.placeholder = s ? '' : 'Необязательно';
+    name.setAttribute('aria-label', 'Имя подписки');
+    var hw = hwidCheck(s && s.hwid);
+    var pref = prefixField(s ? s.prefix : '', function () { return name.value.trim(); });
     name.addEventListener('input', pref.sync);
-    var main = button('Определить', 'submit');
-    var skip = button('Добавить без проверки', 'small muted');
-    var notes = el('div', 'cx-sub-add-notes');
+    var main = button(s ? 'Сохранить' : 'Определить', 'submit');
+    var skip = button('Добавить без проверки', 'small muted cx-sub-skip');
+    var cancel = button('Отмена', 'submit secondary');
+    var notes = el('div', 'cx-sub-notes');
+    notes.setAttribute('aria-live', 'polite');
+    var error = el('div', 'msg-err-text');
+    error.setAttribute('role', 'alert');
     var detected = false;
-    function stage(isDetected) {
-      detected = isDetected;
-      main.textContent = detected ? 'Добавить подписку' : 'Определить';
-      main.title = detected ? '' : 'Роутер проверит адрес под разными User-Agent, выберет подходящий и проверит, отвечают ли ноды';
-      skip.hidden = detected;
+    var autoHwid = false;
+    hw.box.addEventListener('change', function () { autoHwid = false; });
+    function stage(ready) {
+      detected = ready;
+      main.textContent = ready ? 'Добавить подписку' : 'Определить';
+      skip.hidden = ready;
     }
-    var ua = uaField(UA_PRESETS[0], function () { return url.value; }, hw, {
-      button: main, noteHost: notes, onDone: function () { stage(true); }
+    // Пока роутер подбирает UA, ответ относится только к исходному адресу.
+    var detect = s ? button('Определить', 'small') : main;
+    var ua = uaField(s ? s.ua : UA_PRESETS[0], function () { return url.value; }, hw, {
+      button: detect, noteHost: notes,
+      active: function () { return dialog.open && dialog.isConnected; },
+      onAutoHwid: function () { autoHwid = true; },
+      onDone: function () {
+        url.readOnly = false;
+        main.disabled = false;
+        if (s) { detect.textContent = 'Определить'; } else { stage(true); }
+      }
     });
-    function doAdd() {
-      ctx.edit(function () {
-        var addedName = mods.addSub(url.value, ua.value(), name.value, hw.box.checked, '');
-        if (pref.box.checked) {
-          mods.editSub(addedName, { prefix: pref.value(addedName) });
-        }
-      });
+    function check() {
+      error.textContent = '';
+      ua.detect();
+      url.readOnly = detect.disabled;
+      main.disabled = detect.disabled;
     }
-    main.addEventListener('click', function () { if (detected) { doAdd(); } else { ua.detect(); } });
-    skip.addEventListener('click', doAdd);
-    url.addEventListener('input', function () { if (detected) { stage(false); } });
-    url.addEventListener('keydown', function (e) { if (e.key === 'Enter') { main.click(); } });
-    add.appendChild(el('div', 'geo-group-title', 'Новая подписка'));
-    add.appendChild(url);
-    var row = el('div', 'xk-add cx-sub-add-row');
-    row.appendChild(name); row.appendChild(ua); row.appendChild(hw);
-    add.appendChild(row);
-    add.appendChild(pref);
-    add.appendChild(notes);
-    var acts = el('div', 'xk-add cx-sub-add-acts');
-    acts.appendChild(main); acts.appendChild(skip);
-    add.appendChild(acts);
-    stage(false);
-    subsHost.appendChild(add);
+    function save() {
+      ctx.edit(function () {
+        if (s) {
+          mods.editSub(s.name, { url: url.value, name: name.value, ua: ua.value(), hwid: hw.box.checked, prefix: pref.value(name.value.trim()) });
+        } else {
+          var prefix = pref.box.checked ? (pref.input.value.trim() || true) : '';
+          mods.addSub(url.value, ua.value(), name.value, hw.box.checked, prefix);
+        }
+        dialog.close();
+      }, function (message) { error.textContent = message; });
+    }
+    main.addEventListener('click', function () { if (s || detected) { save(); } else { check(); } });
+    if (s) { detect.addEventListener('click', check); } else { skip.addEventListener('click', save); }
+    url.addEventListener('input', function () {
+      if (!s) { stage(false); }
+      // Подбор для прежнего провайдера не даёт согласия передать HWID другому.
+      if (autoHwid) { hw.box.checked = false; autoHwid = false; }
+      error.textContent = '';
+      Array.prototype.forEach.call(notes.children, function (n) { n.hidden = true; });
+    });
+    url.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); main.click(); } });
+    function field(label, input) {
+      var box = el('div', 'cx-sub-field');
+      var caption = el('label', null, label);
+      var control = input === ua ? ua.firstChild : input;
+      control.id = input === ua ? 'cx-sub-ua' : (input === url ? 'cx-sub-url' : 'cx-sub-name');
+      caption.htmlFor = control.id;
+      box.appendChild(caption); box.appendChild(input);
+      return box;
+    }
+    body.appendChild(field('Ссылка на подписку', url));
+    var pair = el('div', 'cx-sub-pair');
+    pair.appendChild(field('Имя', name)); pair.appendChild(field('User-Agent', ua));
+    body.appendChild(pair);
+    var flags = el('div', 'cx-sub-flags');
+    flags.appendChild(hw); flags.appendChild(pref);
+    body.appendChild(flags); body.appendChild(notes); body.appendChild(error);
+    dialog.appendChild(body);
+    var acts = el('div', 'btn-row cx-sub-footer');
+    acts.appendChild(s ? detect : skip); acts.appendChild(cancel); acts.appendChild(main);
+    dialog.appendChild(acts);
+    close.addEventListener('click', function () { dialog.close(); });
+    cancel.addEventListener('click', function () { dialog.close(); });
+    dialog.addEventListener('close', function () { subsCard.removeChild(dialog); });
+    subsCard.appendChild(dialog);
+    dialog.showModal();
+    url.focus();
   }
 
   // ----- прокси (ноды, добавленные вручную, не из подписок) -----

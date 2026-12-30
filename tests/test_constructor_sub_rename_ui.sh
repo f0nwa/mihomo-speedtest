@@ -19,6 +19,9 @@ class Element {
     this.className = ''; this.value = ''; this.hidden = false; this.disabled = false; this._text = '';
     this.classList = { toggle: (name, on) => { this.className = this.className.replace(new RegExp('(?:^| )' + name + '(?= |$)', 'g'), '').trim() + (on ? ' ' + name : ''); } };
   }
+  showModal() { this.open = true; }
+  close() { this.open = false; fire(this, 'close'); }
+  focus() { document.activeElement = this; }
   get firstChild() { return this.children[0] || null; }
   appendChild(child) { this.children.push(child); return child; }
   removeChild(child) { this.children.splice(this.children.indexOf(child), 1); return child; }
@@ -43,7 +46,7 @@ let cards;
 const ctx = {
   mods, model: { ownScope: () => false, baseGroups: () => [], routes: () => [] }, savedWords: [],
   layout: { add(num) { const body = new Element('div'); bodies[num] = body; return { body, summary() {}, changed() {} }; } },
-  edit(fn) { fn(); cards.render(); }, msg() {}, redraw() {}, changed() {},
+  edit(fn, onError) { try { fn(); } catch (e) { if (!onError) throw e; onError(e.message); return; } cards.render(); }, msg() {}, redraw() {}, changed() {},
 };
 cards = createModuleCards(ctx);
 cards.render();
@@ -70,7 +73,27 @@ fire(inp, 'keydown', { key: 'Enter', preventDefault() {} });
 assert(mods.subs().map(s => s.name).join(',') === 'alpha2,beta2', 'Enter сохранил новое имя');
 assert(nameInput(rows()[1]).value === 'beta2', 'строка перерисована с новым именем');
 findAll(rows()[0], n => n.tag === 'button' && n.textContent === 'Изменить')[0].click();
-const editor = findAll(bodies[1], n => n.className === 'cx-editor')[0];
-assert(editor && !findAll(editor, n => n.attrs['aria-label'] === 'Имя подписки').length, 'в «Изменить» имени больше нет - только адрес и UA');
+function dialog() { return findAll(bodies[1], n => n.tag === 'dialog' && n.open)[0]; }
+function action(text) { return findAll(bodies[1], n => n.tag === 'button' && n.textContent === text)[0]; }
+function field(label) { return findAll(dialog(), n => n.attrs['aria-label'] === label)[0]; }
+assert(dialog() && field('Адрес подписки').value === 'https://a.example/T1', 'изменение в диалоге');
+action('Отмена').click();
+assert(!dialog() && !bodies[1].textContent.includes('T1'), 'диалог закрыт, ключ не виден');
+assert(!findAll(bodies[1], n => n.attrs['aria-label'] === 'Адрес новой подписки').length, 'форма до открытия не встроена в список');
+action('+ Новая подписка').click();
+const address = field('Адрес новой подписки');
+address.value = 'https://c.example/SECRET';
+const prefix = findAll(dialog(), n => n.className === 'cx-prefix')[0];
+prefix.box.checked = true;
+prefix.input.value = '[bad]';
+action('Добавить без проверки').click();
+assert(dialog().textContent.includes('Тег префикса') && mods.subs().length === 2, 'ошибка в диалоге не меняет черновик');
+prefix.input.value = '';
+action('Добавить без проверки').click();
+assert(!dialog() && mods.subs()[2].prefix === 'c', 'префикс по имени, закрытие после добавления');
+assert(!bodies[1].textContent.includes('SECRET'), 'ключ не попал в список');
+action('+ Новая подписка').click();
+assert(!field('Адрес новой подписки').value, 'новый диалог пуст');
+action('Отмена').click();
 console.log('OK test_constructor_sub_rename_ui');
 JS

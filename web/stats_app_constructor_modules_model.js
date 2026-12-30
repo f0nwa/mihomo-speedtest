@@ -918,7 +918,8 @@ export function createModules(data) {
       checkSubUrl(url); checkUa(ua);
       name = String(name || '').trim() || suggestSubName(url, reservedSubNames());
       checkSubName(name, reservedSubNames());
-      prefix = String(prefix || '').trim();
+      // true означает префикс по итоговому имени, включая автоматически подобранное.
+      prefix = prefix === true ? name : String(prefix || '').trim();
       checkSubPrefix(prefix);
       subs.push({ url: url, ua: ua, name: name, hwid: !!hwid, prefix: prefix });
       return name;
