@@ -38,11 +38,37 @@ write(os.path.join(proc, "42", "comm"), "mihomo\n")
 def second_sample(_delay):
     write(os.path.join(proc, "stat"), "cpu  112 0 0 888 0 0 0 0 0 0\n")
 
-st = mod.system_status(proc=proc, manifest=manifest, cpu_delay=0, sleep=second_sample)
+st = mod.system_status(proc=proc, manifest=manifest, cpu_delay=0, sleep=second_sample,
+                       config_path=os.path.join(tmp, "no-config.yaml"), data_dir=tmp)
 expected = {"release_version": "9", "uptime_seconds": 1234, "cpu_percent": 12,
-            "mem_percent": 38, "mihomo_active": True}
+            "mem_percent": 38, "mihomo_active": True, "zashboard": None}
 if st != expected:
     fail("system_status: %r != %r" % (st, expected))
+
+# Zashboard: читается порт external-controller + external-ui из config.yaml,
+# локальное имя mi.home.arpa из маркера .local-dns-mihomo-state.
+cfg = os.path.join(tmp, "config.yaml")
+write(cfg, "external-controller: 0.0.0.0:9090\nexternal-ui: ./zash\n")
+z = mod.system_status(proc=proc, manifest=manifest, cpu_delay=0, sleep=lambda d: None,
+                      config_path=cfg, data_dir=tmp)["zashboard"]
+if z != {"port": 9090, "path": "/ui/", "local_host": None}:
+    fail("zashboard default: %r" % (z,))
+
+# Кавычки, комментарий, нестандартный порт и включённый локальный DNS
+write(cfg, "external-controller: \"[::]:9191\" # api\nexternal-ui: './zash'\n")
+write(os.path.join(tmp, ".local-dns-mihomo-state"), "192.168.10.1\n")
+z = mod.system_status(proc=proc, manifest=manifest, cpu_delay=0, sleep=lambda d: None,
+                      config_path=cfg, data_dir=tmp)["zashboard"]
+if z != {"port": 9191, "path": "/ui/", "local_host": "mi.home.arpa"}:
+    fail("zashboard custom port + local dns: %r" % (z,))
+
+# Только loopback (127.0.0.1 / localhost / ::1) или нет external-ui -> null
+write(cfg, "external-controller: 127.0.0.1:9090\nexternal-ui: ./zash\n")
+if mod._zashboard_info(config_path=cfg, data_dir=tmp) is not None:
+    fail("zashboard на 127.0.0.1 должен скрываться")
+write(cfg, "external-controller: 0.0.0.0:9090\n")
+if mod._zashboard_info(config_path=cfg, data_dir=tmp) is not None:
+    fail("zashboard без external-ui должен скрываться")
 
 # RELEASE_TAG важнее RELEASE_VERSION, ведущая "v" срезается
 write(manifest, "RELEASE_VERSION=9\nRELEASE_TAG=v26.10.2\n")

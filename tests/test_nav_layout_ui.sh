@@ -31,6 +31,8 @@ grep -q 'data-badge="updates"' "$ROOT/web/stats_app_updates.js" || fail "stats_a
 grep -q '\.nav-shell{' "$CSS" || fail "нет стилей .nav-shell"
 grep -q '\.topbar{' "$CSS" || fail "нет стилей .topbar"
 grep -q 'class="brand-logo"' "$HTML" || fail "в шапке должен быть логотип .brand-logo вместо квадрата"
+grep -q 'class="zash-top-btn" id="zashTopBtn"' "$HTML" || fail "нет ссылки на Zashboard в шапке"
+grep -q '\.zash-top-btn{' "$CSS" || fail "нет стилей .zash-top-btn"
 grep -q 'class="github-top-btn" href="https://github.com/f0nwa/mihomo-speedtest"' "$HTML" || fail "нет ссылки на GitHub в шапке"
 grep -q '\.github-top-btn{' "$CSS" || fail "нет стилей .github-top-btn"
 grep -q '\.btn-ghost{' "$CSS" || fail "нет стилей .btn-ghost"
@@ -52,8 +54,8 @@ assert(start >= 0 && end > start, 'не найден блок NAV_LAYOUT в stat
 const code = src.slice(start, end)
   .replace(/export var /g, 'var ')
   .replace(/export function /g, 'function ');
-const fn = new Function(code + '\nreturn { NAV_LAYOUT, PATH_ALIASES, canonicalPath, findNavPage };');
-const { NAV_LAYOUT, PATH_ALIASES, canonicalPath, findNavPage } = fn();
+const fn = new Function(code + '\nreturn { NAV_LAYOUT, PATH_ALIASES, canonicalPath, findNavPage, buildZashboardUrl };');
+const { NAV_LAYOUT, PATH_ALIASES, canonicalPath, findNavPage, buildZashboardUrl } = fn();
 
 assert.strictEqual(NAV_LAYOUT.length, 7, 'должно быть 7 разделов');
 assert.strictEqual(PATH_ALIASES['/diag'], '/services/tools');
@@ -112,6 +114,13 @@ assert.strictEqual(findNavPage('/settings/notifications').section.id, 'system');
 assert.strictEqual(findNavPage('/settings/access').section.id, 'system');
 assert.strictEqual(NAV_LAYOUT.find((s) => s.id === 'system').pages.length, 6, 'в Системе должно быть 6 страниц');
 assert.strictEqual(findNavPage('/unknown').section.id, 'activity');
+
+assert.strictEqual(buildZashboardUrl({ port: 9090, path: '/ui/', local_host: null }, '192.168.10.1'), 'http://192.168.10.1:9090/ui/');
+assert.strictEqual(buildZashboardUrl({ port: 9191, path: '/ui/', local_host: 'mi.home.arpa' }, 'speedtest.home.arpa'), 'http://mi.home.arpa:9191/ui/');
+assert.strictEqual(buildZashboardUrl({ port: 9090, path: '/ui/', local_host: null }, 'speedtest.home.arpa'), 'http://speedtest.home.arpa:9090/ui/');
+assert.strictEqual(buildZashboardUrl({ port: 9090, path: '/ui/', local_host: null }, 'fd00::1'), 'http://[fd00::1]:9090/ui/');
+assert.strictEqual(buildZashboardUrl(null, '192.168.10.1'), null);
+assert.strictEqual(buildZashboardUrl({ port: 0, path: '/ui/' }, '192.168.10.1'), null);
 EOF
 fi
 
