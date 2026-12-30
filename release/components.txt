@@ -61,6 +61,7 @@ FILE|web|web/stats_app_files.js|/opt/etc/mihomo-speedtest/stats_app_files.js|064
 FILE|web|web/stats_app_xkeen.js|/opt/etc/mihomo-speedtest/stats_app_xkeen.js|0644|none
 FILE|web|web/stats_app_diag.js|/opt/etc/mihomo-speedtest/stats_app_diag.js|0644|none
 FILE|web|web/stats_app_monitoring.js|/opt/etc/mihomo-speedtest/stats_app_monitoring.js|0644|none
+FILE|web|web/stats_app_backups.js|/opt/etc/mihomo-speedtest/stats_app_backups.js|0644|none
 FILE|web|web/stats_app_components.js|/opt/etc/mihomo-speedtest/stats_app_components.js|0644|none
 FILE|web|web/stats_app_constructor.js|/opt/etc/mihomo-speedtest/stats_app_constructor.js|0644|none
 FILE|web|web/stats_app_constructor_model.js|/opt/etc/mihomo-speedtest/stats_app_constructor_model.js|0644|none
@@ -96,6 +97,13 @@ FILE|web|monitoring/pool_strategies.py|/opt/etc/mihomo-speedtest/monitoring/pool
 FILE|web|monitoring/host_check.py|/opt/etc/mihomo-speedtest/monitoring/host_check.py|0644|py
 FILE|web|monitoring/radar.py|/opt/etc/mihomo-speedtest/monitoring/radar.py|0644|py
 FILE|web|monitoring/monitoring_init.sh|/opt/etc/mihomo-speedtest/monitoring_init.sh|0755|sh
+FILE|web|backup/backup_archive.py|/opt/etc/mihomo-speedtest/backup/backup_archive.py|0644|py
+FILE|web|backup/backup_storage.py|/opt/etc/mihomo-speedtest/backup/backup_storage.py|0644|py
+FILE|web|backup/backup_scheduler.py|/opt/etc/mihomo-speedtest/backup/backup_scheduler.py|0644|py
+FILE|web|backup/backup_restore.py|/opt/etc/mihomo-speedtest/backup/backup_restore.py|0644|py
+FILE|web|backup/backup_cli.py|/opt/etc/mihomo-speedtest/backup/backup_cli.py|0644|py
+FILE|web|backup/backup_api.py|/opt/etc/mihomo-speedtest/backup/backup_api.py|0644|py
+FILE|web|backup/backup_restore.sh|/opt/etc/mihomo-speedtest/backup/backup_restore.sh|0755|sh
 
 FILE|installer|uninstall.sh|/opt/etc/mihomo-speedtest/uninstall.sh|0755|sh
 FILE|installer|install.sh|/opt/etc/mihomo-speedtest/install.sh|0755|sh

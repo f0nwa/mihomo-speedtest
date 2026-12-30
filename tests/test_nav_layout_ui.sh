@@ -111,9 +111,11 @@ assert.strictEqual(findNavPage('/updates').section.id, 'system');
 assert.strictEqual(findNavPage('/settings').section.id, 'system');
 assert.strictEqual(findNavPage('/settings/monitoring').section.id, 'system');
 assert.strictEqual(findNavPage('/settings/notifications').section.id, 'system');
+assert.strictEqual(findNavPage('/settings/backups').section.id, 'system');
+assert.strictEqual(findNavPage('/settings/backups').page.label, 'Бэкапы');
 assert.strictEqual(findNavPage('/settings/access').section.id, 'system');
 assert.strictEqual(findNavPage('/settings/access').page.label, 'Адреса');
-assert.strictEqual(NAV_LAYOUT.find((s) => s.id === 'system').pages.length, 6, 'в Системе должно быть 6 страниц');
+assert.strictEqual(NAV_LAYOUT.find((s) => s.id === 'system').pages.length, 7, 'в Системе должно быть 7 страниц');
 assert.strictEqual(findNavPage('/unknown').section.id, 'activity');
 
 assert.strictEqual(buildZashboardUrl({ port: 9090, path: '/ui/', local_host: null }, '192.168.10.1'), 'http://192.168.10.1:9090/ui/');
