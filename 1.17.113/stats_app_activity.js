@@ -46,7 +46,7 @@ function drawMonitoring(slots, snap) {
   var cards = [];
 
   function tile(path, label, number, sub, tone, ratio) {
-    var visible = fresh || (path === '/monitoring' && state.code === 'memory');
+    var visible = fresh || (path === '/settings/monitoring' && state.code === 'memory');
     var a = link(path, null, 'act-tile');
     a.append(el('span', 'kpi-label', label), visible ? number : value('Нет данных'),
       el('small', null, visible ? sub : state.label));
@@ -60,18 +60,18 @@ function drawMonitoring(slots, snap) {
     }
     cards.push(a);
   }
-  tile('/monitoring/nodes', 'Доступно нод', value(c.available, '/ ' + total),
+  tile('/nodes/online', 'Доступно нод', value(c.available, '/ ' + total),
     [failed && 'Не отвечают · ' + failed, unknown && 'Без данных · ' + unknown].filter(Boolean).join(' · ') ||
       (total ? 'Все отвечают' : 'Нет нод'),
     failed || unknown ? 'warn' : total ? 'ok' : '', c.available / total);
-  tile('/monitoring/services', 'Сервисы', value(c.ok, '/ ' + c.checked),
+  tile('/services', 'Сервисы', value(c.ok, '/ ' + c.checked),
     services.length ? 'Сбой · ' + services[0].group : !c.checked ? 'Нет активных проверок' :
       c.ok === c.checked ? 'Все доступны' : 'Ожидаем результаты',
     services.length ? 'bad' : c.ok !== c.checked ? 'warn' : c.checked ? 'ok' : '', c.ok / c.checked);
-  tile('/monitoring/radar', 'Новых в радаре', value(radar || (snap.radar_enabled ? 0 : 'Выкл')),
+  tile('/services/radar', 'Новых в радаре', value(radar || (snap.radar_enabled ? 0 : 'Выкл')),
     radar ? 'Маршруты найдены' : snap.radar_enabled ? 'Новых адресов нет' : 'Радар выключен', radar ? 'accent' : '');
   var ratio = st.rss_kib != null && st.max_rss_kib ? st.rss_kib / st.max_rss_kib : null;
-  tile('/monitoring', mem[0], ratio == null ? value(mem[1]) :
+  tile('/settings/monitoring', mem[0], ratio == null ? value(mem[1]) :
     value(Math.round(st.rss_kib / 1024), '/ ' + Math.round(st.max_rss_kib / 1024) + ' МиБ'),
     mem[3] ? mem[2] : ratio == null ? 'Нет данных' : 'Занято ' + Math.round(100 * ratio) + '%',
     mem[3] ? 'warn' : 'accent', ratio);
@@ -85,29 +85,29 @@ function drawMonitoring(slots, snap) {
     rows.push(a);
   }
   if (!fresh) {
-    issue('/monitoring', state.label, state.detail, 'warn');
+    issue('/settings/monitoring', state.label, state.detail, 'warn');
   } else {
     if (services.length) {
       var first = services[0];
-      issue('/monitoring/services', first.group + (first.status === 'partial' ? ' частично недоступен' : ' не открывается'),
+      issue('/services', first.group + (first.status === 'partial' ? ' частично недоступен' : ' не открывается'),
         services.length > 1 ? 'Сервисов со сбоями · ' + services.length :
           first.route ? 'Текущий маршрут · ' + first.route : 'Проверить маршрут', 'bad');
     }
-    if (failed) { issue('/monitoring/nodes', 'Не отвечают ноды · ' + failed, 'Открыть список нод', 'warn'); }
-    if (radar) { issue('/monitoring/radar', 'Новых адресов · ' + radar, 'Посмотреть доступные маршруты', 'accent'); }
+    if (failed) { issue('/nodes/online', 'Не отвечают ноды · ' + failed, 'Открыть список нод', 'warn'); }
+    if (radar) { issue('/services/radar', 'Новых адресов · ' + radar, 'Посмотреть доступные маршруты', 'accent'); }
     if (!rows.length && c.active.length) {
-      issue('/monitoring/incidents', 'Есть открытые инциденты', c.active[0].summary || 'Проверить подробности', 'warn');
+      issue('/services/incidents', 'Есть открытые инциденты', c.active[0].summary || 'Проверить подробности', 'warn');
     }
     if (!rows.length) {
       var pending = unknown || c.ok !== c.checked || (!total && !c.checked);
-      issue('/monitoring', pending ? 'Проверки ещё не завершены' : 'Всё работает штатно',
+      issue('/services', pending ? 'Проверки ещё не завершены' : 'Всё работает штатно',
         pending ? 'Нет результатов части проверок' : 'Сбоев и новых находок радара нет', pending ? 'warn' : 'ok');
     }
   }
   rows.unshift(row(el('h2', null, fresh && !failed && !services.length && !radar && !c.active.length ?
-    'Проверки' : 'Требует внимания'), link('/monitoring', 'Все подробности →')));
+    'Проверки' : 'Требует внимания'), link('/services', 'К сервисам →')));
   if (fresh) {
-    rows.push(row(el('small', null, 'Открытых инцидентов · ' + c.active.length), link('/monitoring/incidents', 'К инцидентам →')));
+    rows.push(row(el('small', null, 'Открытых инцидентов · ' + c.active.length), link('/services/incidents', 'К инцидентам →')));
   }
   replaceContent(slots.tiles, cards);
   replaceContent(slots.attention, rows);
@@ -127,9 +127,9 @@ function drawStats(box, data) {
   var last = data.last_run;
   var title = 'Последний замер';
   if (last && last.iso) { title += ' · ' + last.iso.replace(/^\d{4}-\d\d-\d\d[T ](\d\d:\d\d).*/, '$1'); }
-  var items = [row(el('h2', null, title), link('/stats', 'К статистике →'))];
+  var items = [row(el('h2', null, title), link('/nodes', 'К замерам →'))];
   if (last) {
-    var result = link('/stats', null, 'act-result');
+    var result = link('/nodes', null, 'act-result');
     function metric(label, val) {
       var cell = el('span');
       cell.append(el('span', 'kpi-label', label), val);
@@ -146,7 +146,7 @@ function drawStats(box, data) {
     items.push(el('p', 'hint', 'Замеров пока нет.'));
   }
   var runsCount = data.runs && typeof data.runs.count === 'number' ? data.runs.count : 0;
-  items.push(row(el('small', null, 'Прогонов в истории · ' + runsCount), link('/stats/nodes', 'К нодам →')));
+  items.push(row(el('small', null, 'Прогонов в истории · ' + runsCount), link('/nodes/summary', 'По провайдерам →')));
   replaceContent(box, items);
 }
 
@@ -190,7 +190,7 @@ function watch(url, interval, cached, save, paint, failed) {
 export function renderActivity() {
   clearApp();
   var root = el('div', 'activity');
-  var status = link('/monitoring', 'Загрузка мониторинга…');
+  var status = link('/settings/monitoring', 'Загрузка мониторинга…');
   var tiles = el('div', 'act-grid');
   var attention = el('section', 'act-panel', 'Загрузка проверок…');
   var stats = el('section', 'act-panel', 'Загрузка замеров…');

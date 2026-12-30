@@ -74,9 +74,15 @@ function suggestName(title) {
 }
 
 var activeDialogClose = null;
+var activeMenuClose = null;
 export function constructorDirty() { return !!(view && view.dirty); }
 export function leaveConstructor() {
   view = null;
+  if (activeMenuClose) {
+    var mfn = activeMenuClose;
+    activeMenuClose = null;
+    mfn();
+  }
   if (activeDialogClose) {
     var fn = activeDialogClose;
     activeDialogClose = null;
@@ -120,7 +126,7 @@ export function renderConstructor(modeBar, opts) {
   fetchJson('/api/constructor' + (opts.forceImport ? '?import=1' : '')).then(function (data) {
     if (!alive()) { return; }
     clearApp();
-    app.appendChild(modeBar);
+    if (modeBar) { app.appendChild(modeBar); }
     var model = createModel(data.defaults || '', data.services || '', data.user_rules || '', data.template_base || '');
     var mods = createModules({
       subscriptions: data.subscriptions, proxies: data.proxies, geofilter: data.geofilter,
@@ -233,9 +239,7 @@ export function renderConstructor(modeBar, opts) {
     }
 
     var head = card('Конструктор конфига');
-    head.appendChild(el('p', 'hint', 'Подписки, прокси, сервисы, домены, правила, исключения нод и базовые группы - ' +
-      'без правки YAML. dns, listeners и прочие настройки config.yaml переносятся при применении как есть. ' +
-      'Перед применением конфиг собирается на роутере и проверяется mihomo -t, текущая версия уходит в бэкап.'));
+    head.appendChild(el('p', 'hint', 'Правки собираются в черновик, перед применением конфиг проверяется mihomo -t, прежняя версия уходит в бэкап.'));
     var msgBox = el('div');
     head.appendChild(msgBox);
     if (radarAddedCount > 0) {
@@ -278,19 +282,59 @@ export function renderConstructor(modeBar, opts) {
     var diffBtn = button('Показать изменения', 'submit secondary');
     var resetBtn = button('Отменить', 'submit secondary');
     var applyBtn = button('Проверить и применить', 'submit');
+    diffBtn.hidden = true;
+    resetBtn.hidden = true;
     var bar = el('div', 'cx-topbar');
     bar.appendChild(chStatus); bar.appendChild(el('span', 'xk-grow'));
     bar.appendChild(diffBtn); bar.appendChild(resetBtn);
-    // Те же две кнопки, что на панели YAML-режима (app-config.js открывает YAML
-    // и запускает действие там).
+    // Те же две операции шаблона, что на панели YAML-режима, убраны в дропдаун
+    // под стандартной кнопкой «Шаблон ▾».
     if (opts.templateAction) {
-      var migrateBtn = button('Миграция к шаблону', 'submit secondary');
+      var menuWrap = el('div', 'cx-menu-wrap');
+      var tplBtn = button('Шаблон ▾', 'submit secondary');
+      tplBtn.setAttribute('aria-haspopup', 'menu');
+      tplBtn.setAttribute('aria-expanded', 'false');
+      var menuPop = el('div', 'cx-menu-pop');
+      menuPop.setAttribute('role', 'menu');
+      menuPop.hidden = true;
+      var migrateBtn = el('button', 'cx-menu-item', 'Миграция к шаблону');
+      migrateBtn.type = 'button';
+      migrateBtn.setAttribute('role', 'menuitem');
       migrateBtn.title = 'Служебные разделы из шаблона, подписки и локальные настройки сохраняются; результат - в редакторе YAML';
-      migrateBtn.addEventListener('click', function () { opts.templateAction('migrate'); });
-      var replaceBtn = button('Заменить шаблоном…', 'submit secondary danger');
+      var replaceBtn = el('button', 'cx-menu-item danger', 'Заменить шаблоном…');
+      replaceBtn.type = 'button';
+      replaceBtn.setAttribute('role', 'menuitem');
       replaceBtn.title = 'Оставляет только подписки и прокси, всё остальное берётся из шаблона; старый конфиг уходит в бэкап';
-      replaceBtn.addEventListener('click', function () { opts.templateAction('reset'); });
-      bar.appendChild(migrateBtn); bar.appendChild(replaceBtn);
+      function closeTplMenu() {
+        menuPop.hidden = true;
+        tplBtn.setAttribute('aria-expanded', 'false');
+      }
+      function onDocClick(ev) {
+        if (!menuWrap.contains(ev.target)) { closeTplMenu(); }
+      }
+      function onDocKey(ev) {
+        if (ev.key === 'Escape' && !menuPop.hidden) { closeTplMenu(); tplBtn.focus(); }
+      }
+      tplBtn.addEventListener('click', function (ev) {
+        ev.stopPropagation();
+        var nextOpen = menuPop.hidden;
+        menuPop.hidden = !nextOpen;
+        tplBtn.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
+      });
+      migrateBtn.addEventListener('click', function () { closeTplMenu(); opts.templateAction('migrate'); });
+      replaceBtn.addEventListener('click', function () { closeTplMenu(); opts.templateAction('reset'); });
+      document.addEventListener('click', onDocClick);
+      document.addEventListener('keydown', onDocKey);
+      if (activeMenuClose) { activeMenuClose(); }
+      activeMenuClose = function () {
+        document.removeEventListener('click', onDocClick);
+        document.removeEventListener('keydown', onDocKey);
+      };
+      menuPop.appendChild(migrateBtn);
+      menuPop.appendChild(replaceBtn);
+      menuWrap.appendChild(tplBtn);
+      menuWrap.appendChild(menuPop);
+      bar.appendChild(menuWrap);
     }
     bar.appendChild(applyBtn);
     var chOut = el('div');
@@ -321,8 +365,7 @@ export function renderConstructor(modeBar, opts) {
       redraw: draw, changed: refreshChanges });
 
     var svcBlk = layout.add(3, 'Сервисы'), svcCard = svcBlk.body;
-    svcCard.appendChild(el('p', 'hint', 'Сервис - группа в Mihomo и правила, по которым в неё попадает трафик. ' +
-      'Куда направить группу (прокси, напрямую), выбирается как обычно в панели Mihomo.'));
+    svcCard.appendChild(el('p', 'hint', 'Группы сервисов в Mihomo и правила, по которым в них попадает трафик.'));
     var svcHost = el('div');
     svcCard.appendChild(svcHost);
 
@@ -382,7 +425,9 @@ export function renderConstructor(modeBar, opts) {
       chStatus.textContent = list.length ? ('Не применено изменений: ' + list.length) : 'Изменений нет.';
       chStatus.className = 'cx-status hint config-status' + (pending ? ' config-dirty' : '');
       applyBtn.disabled = !list.length || !!rulesErr.textContent || problems.length > 0;
-      diffBtn.disabled = !!rulesErr.textContent || svcErrs.length > 0;
+      diffBtn.hidden = !list.length;
+      resetBtn.hidden = !list.length;
+      diffBtn.disabled = !list.length || !!rulesErr.textContent || svcErrs.length > 0;
       // пометки «изменён» и сводки свёрнутых блоков
       var ch = model.changes(initial);
       var modCh = mods.changes(initialMods);
@@ -1539,6 +1584,6 @@ export function renderConstructor(modeBar, opts) {
   })['catch'](function (err) {
     if (!alive()) { return; }
     showError('Не удалось загрузить конструктор: ', { message: errText(err) });
-    app.insertBefore(modeBar, app.firstChild);
+    if (modeBar) { app.insertBefore(modeBar, app.firstChild); }
   });
 }
