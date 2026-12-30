@@ -897,269 +897,353 @@ export function renderSettingsMonitoring() {
   var hasCached = !!(readings.status && readings.monSettings);
   if (!hasCached) { setLoading(); }
 
+  var MON_STEPS = [
+    ['Пассивный сбор', 'Воркер читает штатные health-check Mihomo по локальному API без лишней нагрузки на ноды.'],
+    ['Проверка сервисов', 'По расписанию выбранного профиля проверяет доступность сервисов и фиксирует инциденты.'],
+    ['Фоновый радар', 'Отслеживает сбои и зависания TLS на MATCH -> DIRECT, отсеивает NXDOMAIN и ищет рабочий обход.'],
+    ['Бережное хранение', 'Данные буферизуются в RAM и пишутся сжатыми блоками, чтобы не изнашивать USB-флешку роутера.']
+  ];
+
+  function buildMonStepsList() {
+    var ol = el('ol', 'settings-steps');
+    MON_STEPS.forEach(function (st, idx) {
+      var li = el('li');
+      li.appendChild(el('span', 'settings-step-n', String(idx + 1)));
+      var body = el('div');
+      body.appendChild(el('strong', null, st[0] + '. '));
+      body.appendChild(document.createTextNode(st[1]));
+      li.appendChild(body);
+      ol.appendChild(li);
+    });
+    return ol;
+  }
+
   function draw(st, cfg, radarCfg, savedMsg) {
     clearApp();
     cfg = cfg || {};
     radarCfg = radarCfg || { enabled: false, min_failures: 3, window_s: 180 };
+    var abCfg = (radarCfg && radarCfg.auto_bypass) || { enabled: false, ttl_h: 24, provider_ready: false };
 
-    // 1. Состояние службы и управление
-    var info = describeState(st);
-      var svcCard = card();
-      var head = el('div', 'mon-head-row');
-      var left = el('div', 'mon-head-left');
-      var titleRow = el('div', 'mon-title-row');
-      titleRow.appendChild(el('h2', null, 'Служба мониторинга'));
-      titleRow.appendChild(el('span', 'mon-pill ' + info.cls, info.label));
-      left.appendChild(titleRow);
-      left.appendChild(el('p', 'hint', info.detail));
-      if (st && st.running) {
-        var parts = [];
-        if (st.last_success_ts != null) { parts.push('снимок ' + snapshotAge(st, 0)); }
-        if (st.rss_kib != null) {
-          var mem = memoryCard(st);
-          parts.push('память ' + mem[1] + (mem[3] ? (' · ' + mem[2]) : ''));
-        }
-        if (st.poll_interval_s) { parts.push('опрос раз в ' + Math.round(st.poll_interval_s) + ' с'); }
-        if (parts.length) { left.appendChild(el('p', 'hint mon-status-meta', parts.join(' · '))); }
-      }
-      head.appendChild(left);
+    var layout = el('div', 'settings-layout mon-settings-layout');
+    var mainCol = el('div', 'settings-main');
+    var asideCol = el('aside', 'settings-aside mon-settings-aside');
 
-      var actions = el('div', 'mon-actions');
-      function postControl(action) {
-        if (busyControl) { return; }
-        busyControl = true;
-        fetchJson('/api/v1/monitoring/control', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ action: action })
-        }).then(function () {
-          busyControl = false;
-          if (alive()) { loadAndRender(); }
-        })['catch'](function (err) {
-          busyControl = false;
-          if (alive()) { showError('Не удалось выполнить действие мониторинга: ', err); }
-        });
-      }
+    var curProf = cfg.profile || 'balanced';
+    var profList = (cfg.profiles && cfg.profiles.length) ? cfg.profiles : [
+      { id: 'eco', label: 'Эко', poll_s: 120, service_s: 900 },
+      { id: 'balanced', label: 'Сбалансированный', poll_s: 60, service_s: 300 },
+      { id: 'intensive', label: 'Интенсивный', poll_s: 30, service_s: 60 }
+    ];
+    var activeProfObj = profList.find(function (p) { return p.id === curProf; }) || profList[1];
 
-      if (!st || !st.running) {
-        var startBtn = el('button', 'submit', 'Включить мониторинг');
-        startBtn.type = 'button';
-        startBtn.addEventListener('click', function () { postControl('start'); });
-        actions.appendChild(startBtn);
-      } else {
-        var pauseBtn = el('button', 'theme-btn', st.paused ? 'Продолжить' : 'Пауза');
-        pauseBtn.type = 'button';
-        pauseBtn.addEventListener('click', function () { postControl(st.paused ? 'resume' : 'pause'); });
-        actions.appendChild(pauseBtn);
-
-        var restartBtn = el('button', 'theme-btn', 'Перезапустить');
-        restartBtn.type = 'button';
-        restartBtn.addEventListener('click', function () { postControl('restart'); });
-        actions.appendChild(restartBtn);
-
-        var stopBtn = el('button', 'theme-btn danger', 'Остановить');
-        stopBtn.type = 'button';
-        stopBtn.addEventListener('click', function () { postControl('stop'); });
-        actions.appendChild(stopBtn);
-      }
-      head.appendChild(actions);
-      svcCard.appendChild(head);
-      app.appendChild(svcCard);
-
-      // 2. Профиль нагрузки воркера
-      var profCard = card('Профиль нагрузки воркера');
-      var curProf = cfg.profile || 'balanced';
-      var profList = (cfg.profiles && cfg.profiles.length) ? cfg.profiles : [
-        { id: 'eco', label: 'Эко', poll_s: 120, service_s: 900 },
-        { id: 'balanced', label: 'Сбалансированный', poll_s: 60, service_s: 300 },
-        { id: 'intensive', label: 'Интенсивный', poll_s: 30, service_s: 60 }
-      ];
-      var profMode = el('div', 'xk-mode');
-      var msg = el('p', savedMsg ? 'msg-ok' : 'hint', savedMsg || '');
-      profList.forEach(function (pr) {
-        var b = el('button', curProf === pr.id ? 'active' : '', pr.label);
-        b.type = 'button';
-        b.setAttribute('aria-pressed', curProf === pr.id ? 'true' : 'false');
-        b.title = 'Опрос API каждые ' + pr.poll_s + ' с · проверка сервисов каждые ' + Math.max(1, Math.round(pr.service_s / 60)) + ' мин';
-        b.addEventListener('click', function () {
-          if (curProf === pr.id || busyProfile) { return; }
-          busyProfile = true;
-          msg.className = 'hint';
-          msg.textContent = 'Сохранение…';
-          fetchJson('/api/v1/monitoring/settings', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ profile: pr.id })
-          }).then(function () {
-            busyProfile = false;
-            if (alive()) { loadAndRender('Профиль сохранён и подхвачен воркером.'); }
-          })['catch'](function (err) {
-            busyProfile = false;
-            if (alive()) {
-              msg.className = 'msg-err';
-              msg.textContent = 'Не удалось сохранить профиль: ' + (err && err.message ? err.message : err);
-            }
-          });
-        });
-        profMode.appendChild(b);
-      });
-      profCard.appendChild(profMode);
-      var activeProfObj = profList.find(function (p) { return p.id === curProf; }) || profList[1];
-      profCard.appendChild(el(
-        'p',
-        'hint',
-        'Опрос API каждые ' + activeProfObj.poll_s + ' с · проверка сервисов раз в ' +
-        Math.max(1, Math.round(activeProfObj.service_s / 60)) + ' мин · применяется воркером на лету.'
-      ));
-
-      var directSwitchLbl = el('label', 'cx-check-row radar-switch-lbl');
-      var directToggle = el('input');
-      directToggle.id = 'sys-mon-check-direct';
-      directToggle.type = 'checkbox';
-      directToggle.checked = !!cfg.check_direct;
-      directToggle.addEventListener('change', function () {
-        if (busyProfile) { return; }
+    // 1. Профиль нагрузки воркера + DIRECT
+    var profCard = card('Профиль нагрузки воркера');
+    var profGrid = el('div', 'preset-grid');
+    var msg = el('p', savedMsg ? 'msg-ok' : 'hint', savedMsg || '');
+    if (!savedMsg) { msg.hidden = true; }
+    profList.forEach(function (pr) {
+      var b = el('button', 'preset-btn');
+      b.type = 'button';
+      b.setAttribute('aria-pressed', curProf === pr.id ? 'true' : 'false');
+      var top = el('div', 'preset-top');
+      top.appendChild(el('span', null, pr.label));
+      if (pr.id === 'balanced') { top.appendChild(el('span', 'preset-rec', 'рекомендуется')); }
+      b.appendChild(top);
+      var subText = 'API ' + pr.poll_s + ' с · сервисы ' + Math.max(1, Math.round(pr.service_s / 60)) + ' мин';
+      b.appendChild(el('div', 'preset-sub', subText));
+      b.title = 'Опрос API каждые ' + pr.poll_s + ' с · проверка сервисов каждые ' + Math.max(1, Math.round(pr.service_s / 60)) + ' мин';
+      b.addEventListener('click', function () {
+        if (curProf === pr.id || busyProfile) { return; }
         busyProfile = true;
-        directToggle.disabled = true;
+        msg.hidden = false;
         msg.className = 'hint';
         msg.textContent = 'Сохранение…';
-        var nextVal = !!directToggle.checked;
         fetchJson('/api/v1/monitoring/settings', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ check_direct: nextVal })
+          body: JSON.stringify({ profile: pr.id })
         }).then(function () {
           busyProfile = false;
-          directToggle.disabled = false;
-          if (alive()) {
-            loadAndRender(nextVal
-              ? 'Проверка DIRECT-сервисов включена и подхвачена воркером.'
-              : 'Проверка DIRECT-сервисов выключена.');
-          }
+          if (alive()) { loadAndRender('Профиль сохранён и подхвачен воркером.'); }
         })['catch'](function (err) {
           busyProfile = false;
-          directToggle.disabled = false;
-          directToggle.checked = !nextVal;
           if (alive()) {
+            msg.hidden = false;
             msg.className = 'msg-err';
-            msg.textContent = 'Не удалось сохранить настройку: ' + (err && err.message ? err.message : err);
+            msg.textContent = 'Не удалось сохранить профиль: ' + (err && err.message ? err.message : err);
           }
         });
       });
-      directSwitchLbl.appendChild(directToggle);
-      directSwitchLbl.appendChild(el('span', null, 'Проверять сервисы на маршруте DIRECT'));
-      profCard.appendChild(directSwitchLbl);
-      profCard.appendChild(el(
-        'p',
-        'hint',
-        'Прямые HTTP-запросы с роутера по интервалу проверки сервисов (при сбое фиксируются инциденты). REJECT не проверяется.'
-      ));
-      profCard.appendChild(msg);
-      app.appendChild(profCard);
+      profGrid.appendChild(b);
+    });
+    profCard.appendChild(profGrid);
+    profCard.appendChild(el(
+      'p',
+      'hint',
+      'Применяется воркером на лету без перезапуска. Чем чаще опрос, тем быстрее видны сбои и чуть выше нагрузка на CPU.'
+    ));
 
-      // 3. Радар новых недоступных адресов (Этап А + Этап Б)
-      var abCfg = (radarCfg && radarCfg.auto_bypass) || { enabled: false, ttl_h: 24, provider_ready: false };
-      var radCard = card();
-      var radHead = el('div', 'radar-head');
-      radHead.appendChild(el('h2', null, 'Радар новых недоступных адресов'));
-      radHead.appendChild(el(
-        'span',
-        'mon-pill ' + (abCfg.provider_ready ? 'mon-pill-ok' : 'mon-pill-warn'),
-        abCfg.provider_ready ? 'mst_auto_bypass подключён' : 'Нет правила в config.yaml (схема 17)'
-      ));
-      radCard.appendChild(radHead);
-      var groups = el('div', 'radar-sys-groups');
-      radCard.appendChild(groups);
-
-      function radarGroup(title, hint, enabled) {
-        var group = el('div', 'radar-sys-group');
-        var label = el('label', 'cx-check-row radar-switch-lbl');
-        var toggle = el('input');
-        toggle.type = 'checkbox';
-        toggle.checked = !!enabled;
-        label.appendChild(toggle);
-        var text = el('span', null, title);
-        text.appendChild(el('span', 'hint', hint));
-        label.appendChild(text);
-        group.appendChild(label);
-        var fields = el('div', 'radar-sys-fields');
-        group.appendChild(fields);
-        groups.appendChild(group);
-        return { toggle: toggle, fields: fields };
-      }
-
-      function radarSelect(group, id, label, choices, current) {
-        var field = el('div', 'radar-sys-field');
-        var caption = el('label', null, label);
-        caption.htmlFor = id;
-        var select = el('select');
-        select.id = id;
-        choices.forEach(function (it) {
-          var option = el('option', null, it[1]);
-          option.value = String(it[0]);
-          option.selected = Number(current) === it[0];
-          select.appendChild(option);
-        });
-        field.appendChild(caption);
-        field.appendChild(select);
-        group.fields.appendChild(field);
-        return select;
-      }
-
-      var radar = radarGroup('Включить фоновый радар',
-        'При сбоях или зависании TLS радар проверяет новые адреса из MATCH → DIRECT и ищет обход в памяти. Не меняет config.yaml и не пишет на USB. Пропускает локальные адреса и домены .ru, .рф, .su, .by и .kz.',
-        radarCfg.enabled);
-      var bypass = radarGroup('Временно направлять найденные домены в «Заблок. сервисы»',
-        'Только для новых доменов с вердиктом «Общий обход». Правила, которые вы вручную направили в DIRECT, сохранятся.',
-        abCfg.enabled);
-      bypass.toggle.id = 'sys-radar-ab-toggle';
-      var failures = radarSelect(radar, 'sys-radar-minfail', 'Ошибок подряд',
-        [[2, '2 сбоя'], [3, '3 сбоя (рекомендуется)'], [5, '5 сбоев (строже)']], radarCfg.min_failures || 3);
-      var windowSize = radarSelect(radar, 'sys-radar-win', 'Окно наблюдения',
-        [[120, '2 минуты'], [180, '3 минуты (рекомендуется)'], [300, '5 минут']], radarCfg.window_s || 180);
-      var ttl = radarSelect(bypass, 'sys-radar-ttl', 'Срок правила (TTL)',
-        [[6, '6 часов'], [24, '24 часа (рекомендуется)'], [72, '72 часа (3 дня)']], abCfg.ttl_h || 24);
-
-      var radAct = el('div', 'mon-actions');
-      var radSaveBtn = el('button', 'submit', 'Сохранить настройки радара');
-      radSaveBtn.type = 'button';
-      var radMsg = el('span', 'hint', '');
-      radSaveBtn.addEventListener('click', function () {
-        if (busyRadar) { return; }
-        busyRadar = true;
-        radSaveBtn.disabled = true;
-        radMsg.className = 'hint';
-        radMsg.textContent = 'Сохранение…';
-        fetchJson('/api/v1/monitoring/radar/config', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            enabled: radar.toggle.checked,
-            min_failures: Number(failures.value || 3),
-            window_s: Number(windowSize.value || 180),
-            auto_bypass_enabled: bypass.toggle.checked,
-            auto_bypass_ttl_h: Number(ttl.value || 24)
-          })
-        }).then(function (resp) {
-          busyRadar = false;
-          radSaveBtn.disabled = false;
-          if (!alive()) { return; }
-          if (resp && resp.radar) { readings.radarSnap = resp.radar; }
-          radMsg.className = 'msg-ok';
-          radMsg.textContent = 'Настройки радара сохранены и подхвачены воркером.';
-        })['catch'](function (err) {
-          busyRadar = false;
-          radSaveBtn.disabled = false;
-          if (alive()) {
-            radMsg.className = 'msg-err';
-            radMsg.textContent = 'Ошибка сохранения: ' + (err && err.message ? err.message : err);
-          }
-        });
+    var directSwitchLbl = el('label', 'mon-switch-block');
+    var directToggle = el('input');
+    directToggle.id = 'sys-mon-check-direct';
+    directToggle.type = 'checkbox';
+    directToggle.setAttribute('role', 'switch');
+    directToggle.checked = !!cfg.check_direct;
+    directToggle.addEventListener('change', function () {
+      if (busyProfile) { return; }
+      busyProfile = true;
+      directToggle.disabled = true;
+      msg.hidden = false;
+      msg.className = 'hint';
+      msg.textContent = 'Сохранение…';
+      var nextVal = !!directToggle.checked;
+      fetchJson('/api/v1/monitoring/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ check_direct: nextVal })
+      }).then(function () {
+        busyProfile = false;
+        directToggle.disabled = false;
+        if (alive()) {
+          loadAndRender(nextVal
+            ? 'Проверка DIRECT-сервисов включена и подхвачена воркером.'
+            : 'Проверка DIRECT-сервисов выключена.');
+        }
+      })['catch'](function (err) {
+        busyProfile = false;
+        directToggle.disabled = false;
+        directToggle.checked = !nextVal;
+        if (alive()) {
+          msg.hidden = false;
+          msg.className = 'msg-err';
+          msg.textContent = 'Не удалось сохранить настройку: ' + (err && err.message ? err.message : err);
+        }
       });
-      radAct.appendChild(radSaveBtn);
-      radAct.appendChild(radMsg);
-      radCard.appendChild(radAct);
-      app.appendChild(radCard);
+    });
+    var directCopy = el('div', 'mon-switch-copy');
+    directCopy.appendChild(el('span', 'mon-switch-title', 'Проверять сервисы на маршруте DIRECT'));
+    directCopy.appendChild(el(
+      'p',
+      'hint',
+      'Прямые HTTP-запросы с роутера по интервалу проверки сервисов (при сбое фиксируются инциденты). REJECT не проверяется.'
+    ));
+    directSwitchLbl.appendChild(directToggle);
+    directSwitchLbl.appendChild(directCopy);
+    profCard.appendChild(directSwitchLbl);
+    profCard.appendChild(msg);
+    mainCol.appendChild(profCard);
+
+    // 2. Радар новых недоступных адресов (Этап А + Этап Б)
+    var radCard = card();
+    var radHead = el('div', 'radar-head');
+    radHead.appendChild(el('h2', null, 'Радар новых недоступных адресов'));
+    radHead.appendChild(el(
+      'span',
+      'mon-pill ' + (abCfg.provider_ready ? 'mon-pill-ok' : 'mon-pill-warn'),
+      abCfg.provider_ready ? 'mst_auto_bypass подключён' : 'Нет правила в config.yaml (схема 17)'
+    ));
+    radCard.appendChild(radHead);
+    var panels = el('div', 'radar-panels');
+    radCard.appendChild(panels);
+
+    function radarPanel(title, hint, enabled, singleField) {
+      var panel = el('div', 'radar-panel');
+      var headLbl = el('label', 'radar-panel-head');
+      var toggle = el('input');
+      toggle.type = 'checkbox';
+      toggle.setAttribute('role', 'switch');
+      toggle.checked = !!enabled;
+      var copy = el('div', 'mon-switch-copy');
+      copy.appendChild(el('span', 'mon-switch-title', title));
+      copy.appendChild(el('p', 'hint', hint));
+      headLbl.appendChild(toggle);
+      headLbl.appendChild(copy);
+      panel.appendChild(headLbl);
+      var fields = el('div', singleField ? 'radar-panel-fields single' : 'radar-panel-fields');
+      panel.appendChild(fields);
+      panels.appendChild(panel);
+      return { toggle: toggle, fields: fields };
+    }
+
+    function radarSelect(group, id, label, choices, current) {
+      var field = el('div', 'radar-sys-field');
+      var caption = el('label', null, label);
+      caption.htmlFor = id;
+      var select = el('select');
+      select.id = id;
+      choices.forEach(function (it) {
+        var option = el('option', null, it[1]);
+        option.value = String(it[0]);
+        option.selected = Number(current) === it[0];
+        select.appendChild(option);
+      });
+      field.appendChild(caption);
+      field.appendChild(select);
+      group.fields.appendChild(field);
+      return select;
+    }
+
+    var radar = radarPanel('Фоновый радар',
+      'При сбоях или зависании TLS радар проверяет новые адреса из MATCH → DIRECT и ищет обход в памяти. Не меняет config.yaml и не пишет на USB. Пропускает локальные адреса и домены .ru, .рф, .su, .by и .kz.',
+      radarCfg.enabled, false);
+    var bypass = radarPanel('Временный обход в «Заблок. сервисы»',
+      'Только для новых доменов с вердиктом «Общий обход». Правила, которые вы вручную направили в DIRECT, сохранятся.',
+      abCfg.enabled, true);
+    bypass.toggle.id = 'sys-radar-ab-toggle';
+    var failures = radarSelect(radar, 'sys-radar-minfail', 'Ошибок подряд',
+      [[2, '2 сбоя'], [3, '3 сбоя (рекомендуется)'], [5, '5 сбоев (строже)']], radarCfg.min_failures || 3);
+    var windowSize = radarSelect(radar, 'sys-radar-win', 'Окно наблюдения',
+      [[120, '2 минуты'], [180, '3 минуты (рекомендуется)'], [300, '5 минут']], radarCfg.window_s || 180);
+    var ttl = radarSelect(bypass, 'sys-radar-ttl', 'Срок правила (TTL)',
+      [[6, '6 часов'], [24, '24 часа (рекомендуется)'], [72, '72 часа (3 дня)']], abCfg.ttl_h || 24);
+
+    var radAct = el('div', 'radar-card-foot');
+    var radSaveBtn = el('button', 'submit', 'Сохранить настройки радара');
+    radSaveBtn.type = 'button';
+    var radMsg = el('span', 'hint', '');
+    radSaveBtn.addEventListener('click', function () {
+      if (busyRadar) { return; }
+      busyRadar = true;
+      radSaveBtn.disabled = true;
+      radMsg.className = 'hint';
+      radMsg.textContent = 'Сохранение…';
+      fetchJson('/api/v1/monitoring/radar/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          enabled: radar.toggle.checked,
+          min_failures: Number(failures.value || 3),
+          window_s: Number(windowSize.value || 180),
+          auto_bypass_enabled: bypass.toggle.checked,
+          auto_bypass_ttl_h: Number(ttl.value || 24)
+        })
+      }).then(function (resp) {
+        busyRadar = false;
+        radSaveBtn.disabled = false;
+        if (!alive()) { return; }
+        if (resp && resp.radar) { readings.radarSnap = resp.radar; }
+        radMsg.className = 'msg-ok';
+        radMsg.textContent = 'Настройки радара сохранены и подхвачены воркером.';
+      })['catch'](function (err) {
+        busyRadar = false;
+        radSaveBtn.disabled = false;
+        if (alive()) {
+          radMsg.className = 'msg-err';
+          radMsg.textContent = 'Ошибка сохранения: ' + (err && err.message ? err.message : err);
+        }
+      });
+    });
+    radAct.appendChild(radSaveBtn);
+    radAct.appendChild(radMsg);
+    radCard.appendChild(radAct);
+    mainCol.appendChild(radCard);
+
+    // Мобильная свёрнутая памятка (<= 1080 px)
+    var mobGuide = el('details', 'card settings-fold settings-overview settings-mobile-guide');
+    var mobSum = el('summary');
+    var mobLeft = el('span', 'sum-left');
+    mobLeft.appendChild(makeFoldChevron());
+    mobLeft.appendChild(el('span', null, 'Как работает мониторинг'));
+    mobSum.appendChild(mobLeft);
+    mobSum.appendChild(el('span', 'sum-meta', '4 шага'));
+    mobGuide.appendChild(mobSum);
+    var mobBody = el('div', 'settings-adv-body');
+    mobBody.appendChild(buildMonStepsList());
+    mobGuide.appendChild(mobBody);
+    mainCol.appendChild(mobGuide);
+
+    // 3. Правая липкая колонка: Служба мониторинга + Как работает
+    var info = describeState(st);
+    var svcCard = card();
+    var titleRow = el('div', 'mon-title-row');
+    titleRow.appendChild(el('h2', null, 'Служба мониторинга'));
+    titleRow.appendChild(el('span', 'mon-pill ' + info.cls, info.label));
+    svcCard.appendChild(titleRow);
+    svcCard.appendChild(el('p', 'hint', info.detail));
+
+    var metaDl = el('dl', 'settings-summary-list mon-status-meta');
+    if (st && st.running) {
+      if (st.last_success_ts != null) {
+        metaDl.appendChild(el('dt', null, 'Снимок'));
+        metaDl.appendChild(el('dd', null, snapshotAge(st, 0)));
+      }
+      if (st.rss_kib != null) {
+        var mem = memoryCard(st);
+        metaDl.appendChild(el('dt', null, 'Память'));
+        metaDl.appendChild(el('dd', null, mem[1] + (mem[3] ? (' · ' + mem[2]) : '')));
+      }
+      if (st.poll_interval_s) {
+        metaDl.appendChild(el('dt', null, 'Опрос API'));
+        metaDl.appendChild(el('dd', null, 'раз в ' + Math.round(st.poll_interval_s) + ' с'));
+      }
+    }
+    metaDl.appendChild(el('dt', null, 'Профиль'));
+    metaDl.appendChild(el('dd', null, activeProfObj.label));
+    var ddRadar = el('dd');
+    function syncRadarMeta() {
+      ddRadar.textContent = radar.toggle.checked
+        ? (bypass.toggle.checked ? ('вкл · обход ' + (ttl.value || 24) + ' ч') : 'вкл · только поиск')
+        : 'выкл';
+    }
+    syncRadarMeta();
+    radar.toggle.addEventListener('change', syncRadarMeta);
+    bypass.toggle.addEventListener('change', syncRadarMeta);
+    ttl.addEventListener('change', syncRadarMeta);
+    metaDl.appendChild(el('dt', null, 'Радар'));
+    metaDl.appendChild(ddRadar);
+    svcCard.appendChild(metaDl);
+
+    function postControl(action) {
+      if (busyControl) { return; }
+      busyControl = true;
+      fetchJson('/api/v1/monitoring/control', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: action })
+      }).then(function () {
+        busyControl = false;
+        if (alive()) { loadAndRender(); }
+      })['catch'](function (err) {
+        busyControl = false;
+        if (alive()) { showError('Не удалось выполнить действие мониторинга: ', err); }
+      });
+    }
+
+    var svcBtns = el('div', 'mon-svc-btns');
+    if (!st || !st.running) {
+      var startBtn = el('button', 'submit', 'Включить мониторинг');
+      startBtn.type = 'button';
+      startBtn.addEventListener('click', function () { postControl('start'); });
+      svcBtns.appendChild(startBtn);
+    } else {
+      var btnRow = el('div', 'mon-svc-btns-row');
+      var pauseBtn = el('button', 'theme-btn', st.paused ? 'Продолжить' : 'Пауза');
+      pauseBtn.type = 'button';
+      pauseBtn.addEventListener('click', function () { postControl(st.paused ? 'resume' : 'pause'); });
+      btnRow.appendChild(pauseBtn);
+
+      var restartBtn = el('button', 'theme-btn', 'Перезапустить');
+      restartBtn.type = 'button';
+      restartBtn.addEventListener('click', function () { postControl('restart'); });
+      btnRow.appendChild(restartBtn);
+      svcBtns.appendChild(btnRow);
+
+      var stopBtn = el('button', 'theme-btn danger', 'Остановить');
+      stopBtn.type = 'button';
+      stopBtn.addEventListener('click', function () { postControl('stop'); });
+      svcBtns.appendChild(stopBtn);
+    }
+    svcCard.appendChild(svcBtns);
+    asideCol.appendChild(svcCard);
+
+    var guideCard = card('Как работает мониторинг');
+    guideCard.className = 'card settings-overview settings-desktop-guide';
+    guideCard.appendChild(buildMonStepsList());
+    asideCol.appendChild(guideCard);
+
+    layout.appendChild(mainCol);
+    layout.appendChild(asideCol);
+    app.appendChild(layout);
   }
 
   var prevSig = '';
