@@ -105,6 +105,20 @@ function all(node, match) { return (match(node) ? [node] : []).concat(node.child
 function one(node, match, message) { const found = all(node, match)[0]; if (!found) { throw new Error(message); } return found; }
 function assert(cond, msg) { if (!cond) { throw new Error(msg); } }
 
+const bar = app.querySelector('.cx-topbar');
+const help = bar.querySelector('.help-q');
+assert(help && help.attrs['aria-controls'], 'нет кнопки справки о применении');
+const hint = one(app, n => n.id === help.attrs['aria-controls'], 'нет пояснения к применению');
+const edits = bar.querySelector('.cx-edits');
+for (const title of ['Показать изменения', 'Отменить']) {
+  one(edits, n => n.tag === 'button' && n.textContent === title, 'нет действия черновика «' + title + '»');
+}
+assert(hint.hidden && edits.hidden && bar.querySelector('.cx-status').textContent === 'Изменений нет', 'шапка без правок должна быть компактной');
+help.click();
+assert(!hint.hidden && help.attrs['aria-expanded'] === 'true' && hint.textContent.includes('mihomo -t'), 'справка не открылась');
+help.fire('keydown', { key: 'Escape' });
+assert(hint.hidden && help.attrs['aria-expanded'] === 'false', 'Escape должен закрыть справку');
+
 // 1. В YouTube меняем адрес проверки, переключаемся на Twitch, включаем QUIC, возвращаемся в YouTube
 const ytRow = one(app, n => n.attrs['data-service'] === 'youtube', 'нет строки YouTube');
 const twRow = one(app, n => n.attrs['data-service'] === 'twitch', 'нет строки Twitch');
@@ -112,6 +126,7 @@ ytRow.click();
 let checkIn = one(app, n => n.id === 'cx-check-url', 'нет поля адреса проверки YouTube');
 checkIn.value = 'https://m.youtube.com/robots.txt';
 checkIn.fire('input');
+assert(!edits.hidden && bar.querySelector('.cx-status').textContent === '1 изменение', 'нет действий или счётчика черновика');
 
 twRow.click();
 const quicCb = one(app, n => n.id === 'cx-quic', 'нет чекбокса QUIC Twitch');
