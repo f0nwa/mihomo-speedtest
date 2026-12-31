@@ -3,6 +3,7 @@ set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 SCRIPT=$ROOT/web/stats_update.sh
 TEST_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/stats-update-test.XXXXXX")
+TEST_ROOT=$(cd "$TEST_ROOT" && pwd -P)
 # Не трогаем общие /tmp/mihomo-speedtest-*.
 export STATS_AUTH_RUNTIME_DIR="$TEST_ROOT/auth-runtime" STATS_UPDATE_RUNTIME_DIR="$TEST_ROOT/update-runtime"
 trap 'rm -rf "$TEST_ROOT"' EXIT INT TERM
@@ -45,9 +46,14 @@ NOTE|updater|заметка
 FILE|updater|update.sh|/opt/etc/mihomo-speedtest/update.sh|10|$SHA_X|0755|sh
 ACTION|updater|restart-mihomo
 EOF
-command -v busybox >/dev/null 2>&1 || { echo "test_stats_update.sh: busybox недоступен, сетевая часть пропущена"; echo "test_stats_update.sh: OK (частично)"; exit 0; }
+serve_fixture() {
+  if command -v busybox >/dev/null 2>&1; then
+    exec busybox httpd -f -p "127.0.0.1:$1" -h "$2"
+  fi
+  exec python3 -m http.server "$1" --bind 127.0.0.1 --directory "$2"
+}
 PORT=$((23500 + ($$ % 2000)))
-busybox httpd -f -p "127.0.0.1:$PORT" -h "$SRV" >/dev/null 2>&1 &
+serve_fixture "$PORT" "$SRV" >/dev/null 2>&1 &
 HTTPD_PID=$!
 trap 'kill "$HTTPD_PID" 2>/dev/null || true; rm -rf "$TEST_ROOT"' EXIT INT TERM
 i=0; while [ $i -lt 30 ]; do curl -s -m 1 -o /dev/null "http://127.0.0.1:$PORT/manifest.txt" && break; sleep 0.2; i=$((i+1)); done
@@ -309,7 +315,7 @@ gen_manifest_row() {
 } > "$SRV2/releases/latest/download/manifest.txt"
 
 PORT2=$((PORT + 1))
-busybox httpd -f -p "127.0.0.1:$PORT2" -h "$SRV2" >/dev/null 2>&1 &
+serve_fixture "$PORT2" "$SRV2" >/dev/null 2>&1 &
 HTTPD_PID2=$!
 trap 'kill "$HTTPD_PID" 2>/dev/null || true; kill "$HTTPD_PID2" 2>/dev/null || true; rm -rf "$TEST_ROOT"' EXIT INT TERM
 i=0; while [ $i -lt 30 ]; do curl -s -m 1 -o /dev/null "http://127.0.0.1:$PORT2/releases/latest/download/manifest.txt" && break; sleep 0.2; i=$((i+1)); done
@@ -460,6 +466,9 @@ assert_contains '"already_running"' "$OUT_APPLY_BUSY" "сценарий 24: пр
 kill "$FAKE_LOCK_PID2" 2>/dev/null || true
 rm -rf "$LOCKDIR5"
 
+# Чужой план должен пережить применение выбранного.
+OTHER_PLAN=$TEST_ROOT/tmp2/mst-update-plans/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+mkdir "$OTHER_PLAN"
 # --- реальный apply: блокировка свободна - запускается фоновый воркер ---
 OUT_APPLY=$(printf '%s' "$BODY_APPLY" | DIR="$W2" TMPROOT="$TEST_ROOT/tmp2" UPDATE_SCRIPT="$W2/update.sh" \
   UPDATE_RELEASE_BASE="http://127.0.0.1:$PORT2/releases/latest/download" UPDATE_STATE_DIR="$STATE2" \
@@ -480,6 +489,8 @@ while [ $i -lt 150 ]; do
   sleep 0.1; i=$((i+1))
 done
 grep -q '"state":"done"' "$RUNDIR5/job.json" || fail "apply не завершился за 15с"
+[ -d "$OTHER_PLAN" ] || fail "Удалён посторонний план"
+[ ! -d "$TEST_ROOT/tmp2/mst-update-plans/$PLAN_ID2" ] || fail "После apply остался использованный план"
 grep -q '"status":"applied"' "$RUNDIR5/job.json" || fail "job.json.result не applied"
 [ -f "$TARGET2/opt/etc/mihomo-speedtest/prep.awk" ] || fail "apply не опубликовал файл релиза в целевой каталог"
 
@@ -496,6 +507,10 @@ grep -q 'Обновление установлено, финальные шаг�
 # читается из уже подготовленного плана на диске, заново не скачивается, а
 # сам job.log усекается заново в начале apply (см. stats_update.sh).
 grep -q 'Запись файла: /opt/etc/mihomo-speedtest/prep.awk' "$RUNDIR5/job.log" || fail "job.log (apply) не содержит построчный прогресс записи prep.awk"
+OUT_INSTALLED=$(UPDATE_STATE_DIR="$STATE2" STATS_UPDATE_RUNTIME_DIR="$RUNDIR5" MST_UPDATE_ACTION=status REQUEST_METHOD=GET DIR="$W2" "$W2/stats_update.sh")
+TAG_INSTALLED=$(sed -n 's/^RELEASE_TAG=//p' "$STATE2/installed-manifest.txt")
+[ -n "$TAG_INSTALLED" ] || fail "Нет тега в установленном манифесте"
+assert_contains '"installed_tag":"'"$TAG_INSTALLED"'"' "$OUT_INSTALLED" "status должен сообщать установленный тег"
 OUT_STATUS_LOG2=$(STATS_UPDATE_RUNTIME_DIR="$RUNDIR5" MST_UPDATE_ACTION=status REQUEST_METHOD=GET DIR="$W2" "$W2/stats_update.sh")
 assert_contains '"log":"' "$OUT_STATUS_LOG2" "status после apply: поле log присутствует"
 assert_contains 'Применение обновления' "$OUT_STATUS_LOG2" "status после apply: log содержит прогресс применения"

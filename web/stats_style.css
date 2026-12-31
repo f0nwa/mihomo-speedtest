@@ -398,36 +398,6 @@ body.auth-mode .wrap{padding:0}
 .nav-badge{display:inline-block;width:7px;height:7px;margin-left:6px;border-radius:50%;background:var(--accent);vertical-align:middle;animation:nav-badge-blink 1.4s ease-in-out infinite}
 @media(prefers-reduced-motion:reduce){.nav-badge{animation:none}}
 @keyframes nav-badge-blink{0%,100%{opacity:1}50%{opacity:.25}}
-/* Компоненты на вкладке «Обновления». */
-.component-table-wrap{margin-top:12px}
-.component-table{overflow-wrap:anywhere;font-size:13px}
-.component-table th,.component-table td{padding:10px 12px;vertical-align:middle}
-.component-label{font-size:11px;font-weight:500;letter-spacing:.04em;text-transform:uppercase;color:var(--muted)}
-.component-table td:last-child{text-align:right}
-.component-table button.submit{margin:0;min-height:32px;padding:4px 10px;font-size:13px}
-.component-name{font-weight:600}
-.component-name .hint{margin-top:2px;font-size:12px;font-weight:400}
-.component-version{font:12px/1.45 var(--font-mono);font-variant-numeric:tabular-nums}
-.component-label{display:none;font-family:var(--font-sans)}
-.component-state{display:inline-flex;max-width:100%;align-items:center;gap:6px;padding:2px 8px;border:1px solid var(--line);border-radius:4px;background:var(--chip);font-size:12px;font-weight:500;line-height:1.35}
-.component-state::before{content:"";flex:none;width:7px;height:7px;border-radius:50%;background:currentColor}
-.component-state.ok{background:var(--ok-bg);border-color:var(--ok-line);color:var(--ok)}
-.component-state.warn{background:var(--warn-bg);border-color:var(--warn-line);color:var(--warn)}
-.component-state.err{background:var(--bad-bg);border-color:var(--bad-line);color:var(--error)}
-.component-state.muted{background:var(--chip);border-color:var(--line);color:var(--muted)}
-@media(max-width:760px){
-  .component-table-wrap{border:0;border-radius:0;background:transparent}
-  .component-table,.component-table tbody{display:block}
-  .component-table thead{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
-  .component-table tbody tr{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 12px;padding:12px 0;border-block-end:1px solid var(--line)}
-  .component-table tbody tr:first-child{border-top:1px solid var(--line)}
-  .component-table tbody tr:hover td{background:transparent}
-  .component-table td{padding:0;border:0;min-width:0}
-  .component-name,.component-status,.component-table td:last-child{grid-column:1/-1}
-  .component-table td:empty{display:none}
-  .component-table button.submit{width:100%;min-height:44px}
-  .component-label{display:block;margin-bottom:2px}
-}
 .update-console{max-height:280px;overflow:auto;overflow-wrap:anywhere;background:#11151c;color:#d7dee6;font-family:var(--font-mono);font-size:12.5px;line-height:1.5;padding:12px;border-radius:var(--radius);border:1px solid var(--card-border);margin:10px 0}
 .msg-err-text{color:var(--danger)}
 .update-console .log-line{white-space:pre-wrap}
@@ -1265,7 +1235,7 @@ button.small.cx-svc-back,.cx-svc-back{display:none;margin-bottom:12px}
 }
 @media (max-width:660px),(pointer:coarse){
   .help-q{width:36px;height:36px}
-  #mainNav a,#subNav a,.btn-ghost,.xk-gtab,.xk-mode button,.device-chip,.cx-chip,.log-auto,.switch-row,.component-table button.submit{min-height:44px}
+  #mainNav a,#subNav a,.btn-ghost,.xk-gtab,.xk-mode button,.device-chip,.cx-chip,.log-auto,.switch-row{min-height:44px}
   .zash-top-btn{min-height:40px}
   .github-top-btn{width:40px;height:40px}
   select,.fm-sort,.fm-find input,.config-backup-filters input,.config-backup-filters .theme-btn{min-height:44px}
@@ -1590,18 +1560,42 @@ button.small.ghost:hover{color:var(--text);border-color:var(--control-hover);bac
 .quiet-badge.on{border-color:var(--accent-line);background:var(--accent-bg);color:var(--accent)}
 .notif-settings-layout .settings-aside .settings-summary-list{margin-top:12px}
 .notif-settings-layout .settings-aside .msg-ok,.notif-settings-layout .settings-aside .msg-err{margin:10px 0 0}
-.upd-card-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px 16px;flex-wrap:wrap}
-.upd-card-head-text{min-width:0;flex:1 1 260px}
-.upd-card-head h2{margin:0;display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap}
-.upd-card-head .hint{margin:4px 0 0}
-.upd-card-act{display:flex;flex-wrap:wrap;gap:8px;align-items:center;flex:none}
-.upd-card-act .submit{margin-top:0}
-.upd-meta-strip{display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;margin-top:12px;padding:10px 12px;border-radius:7px;background:var(--control);border:1px solid var(--border);font-size:12.5px}
-.upd-meta-item{color:var(--muted)}
-.upd-meta-item strong{color:var(--text);font-family:var(--font-mono);font-variant-numeric:tabular-nums;font-weight:600}
-.upd-meta-item strong.upd-meta-warn{color:var(--warn)}
-.upd-meta-sep{color:var(--off)}
-.upd-hero-card .msg-ok,.upd-hero-card .msg-err{margin:12px 0 0}
+.upd-settings-layout{gap:12px}
+.upd-settings-layout .card{margin:0;min-width:0}
+.upd-settings-layout .settings-main{display:flex;flex-direction:column;gap:12px}
+.upd-settings-layout :is(.upd-hero-card,.upd-components,.upd-extras){padding:0 13px}
+.upd-line,.upd-fold>summary{display:flex;align-items:center;gap:8px;min-height:52px}
+.upd-line{justify-content:space-between}
+.upd-line h2,.upd-components summary{font-size:16px;font-weight:650;margin:0}
+.upd-line .hint,.upd-part .hint{margin:0;font-size:12px}
+.upd-hero-card button.upd-primary{width:100%;margin:0;min-height:44px}
+.upd-hero-card .msg-err{margin:0 0 10px}
+.upd-again,.upd-details,.upd-part-check{border:0;background:transparent;color:var(--accent);font:inherit;min-height:44px;padding:0;cursor:pointer}
+.upd-footer{min-height:46px;gap:4px}
+.upd-again{font-size:21px;width:44px;margin-left:-10px}
+.upd-details{font-size:12px;margin-left:auto}
+.upd-details:after,.upd-fold>summary:after{content:"⌄";display:inline-block;margin-left:6px;color:var(--muted)}
+.upd-details[aria-expanded=true]:after,.upd-fold[open]>summary:after{transform:rotate(180deg)}
+.upd-info,.upd-fold+.upd-fold,.upd-part{border-top:1px solid var(--line)}
+.upd-info{padding:10px 0}
+.upd-info .card{border:0;padding:6px 0}
+.upd-fold>summary{list-style:none;cursor:pointer}
+.upd-fold>summary::-webkit-details-marker{display:none}
+.upd-fold>summary:after{margin-left:auto}
+.upd-extras summary{font-size:13px;min-height:46px}
+.upd-extras form,.upd-extras .settings-steps{padding-bottom:14px}
+.upd-components{container-type:inline-size}
+.upd-part{display:grid;grid-template-columns:minmax(0,1fr) 92px;gap:4px 10px;align-items:center;min-height:58px;font-size:13px;overflow-wrap:anywhere}
+.upd-part-info{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:2px 5px}
+.upd-version,.upd-channel{color:var(--muted);font-size:12px;font-weight:400;font-variant-numeric:tabular-nums}
+.upd-part button,.upd-part-status{display:grid;place-items:center;width:100%;min-height:44px;text-align:center;font-size:13px;padding:0}
+.upd-part .upd-install{background:var(--accent-bg);border-color:var(--accent-line);color:var(--accent)}
+.upd-part-status.ok{color:var(--ok)}
+.upd-part-status.err,.upd-part-error{color:var(--error)}
+.upd-part-error{grid-column:1/-1;padding-bottom:8px}
+.upd-part-footer{min-height:52px}
+@container (max-width:450px){.upd-channel{display:none}}
+@container (max-width:328px){.upd-part-info{display:block}.upd-version{display:block}.upd-channel{display:inline}}
 .upd-schema-card{display:flex;align-items:center;justify-content:space-between;gap:14px 20px;flex-wrap:wrap;border-color:var(--warn-line);background:linear-gradient(90deg,rgba(244,193,128,.08),rgba(244,193,128,.02))}
 .upd-schema-copy{min-width:0;flex:1 1 320px}
 .upd-schema-copy h2{margin:0 0 4px;font-size:15px;display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap}
@@ -1650,8 +1644,6 @@ button.small.ghost:hover{color:var(--text);border-color:var(--control-hover);bac
 @media(max-width:740px){
   .radar-panels,.radar-panel-fields,.notif-channels,.quiet-grid,.addr-grid{grid-template-columns:minmax(0,1fr)}
   .radar-card-foot button.submit,.notif-panel-foot button,.upd-schema-act,.upd-schema-act .submit{width:100%}
-  .upd-card-act{width:100%}
-  .upd-card-act .submit{flex:1 1 auto}
   .upd-chan-btn{min-height:44px}
 }
 @media(max-width:530px){.radar-sys-groups+.mon-actions button.submit{width:100%}}

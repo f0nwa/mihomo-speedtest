@@ -5,11 +5,11 @@ FILE="$ROOT/web/stats_app_updates.js"
 CSS="$ROOT/web/stats_style.css"
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
-# Задача веб-редизайна раздела "Обновления" (см. CHANGELOG):
-# 1. кнопка "Обновить" - в той же карточке/строке, что и "Проверить сейчас".
-grep -q "row.appendChild(checkBtn); if (available) { row.appendChild(updateBtn); }" "$FILE" \
-  || fail "п.1: кнопки 'Проверить сейчас'/'Обновить' не в одной строке сверху"
-grep -q "card('Обновления')" "$FILE" || fail "п.1: нет единой карточки 'Обновления' сверху"
+# Основная кнопка перепроверяет релиз, отдельная стрелка только проверяет.
+grep -q "upd-primary" "$FILE" || fail "нет основной кнопки"
+grep -q "again.onclick = function () { check(false);" "$FILE" || fail "нет ручной проверки"
+grep -q "sameRelease(lc.plan, fresh.plan)" "$FILE" || fail "не проверен релиз перед prepare"
+grep -q "sameRelease(expected, plan)" "$FILE" || fail "не проверен релиз перед apply"
 grep -q "Настройки обновлений" "$FILE" || fail "нет карточки 'Настройки обновлений' на вкладке «Обновления»"
 grep -q "save_updates" "$FILE" || fail "карточка настроек обновлений должна сохранять через action=save_updates"
 SETTINGS_FILE=$(dirname "$FILE")/stats_app_settings.js
@@ -17,7 +17,7 @@ if grep -q "fields: \['update_channel'" "$SETTINGS_FILE"; then
   fail "настройки обновлений должны быть убраны из раздела «Настройки»"
 fi
 
-# 2. нет отдельного экрана подтверждения - клик "Обновить" сразу запускает
+# 2. нет отдельного экрана подтверждения - после повторной проверки запускается
 #    prepare, а после его завершения (без подтверждения) сам запускает apply.
 ! grep -q "buildUpdatesConfirmScreen" "$FILE" || fail "п.2: экран подтверждения не должен использоваться в обычном пути"
 grep -q "function handlePrepareDone" "$FILE" || fail "п.2: нет автоматического продолжения prepare->apply"
@@ -40,31 +40,19 @@ grep -q "lc.notes" "$FILE" || fail "п.4: раздел не показывает
 grep -q "available ? 'Что нового' : 'Что нового в установленной версии'" "$FILE" || fail "п.4: нет блока 'Что нового'"
 grep -q "settings-layout upd-settings-layout" "$FILE" || fail "раздел обновлений должен использовать двухколоночную сетку settings-layout"
 grep -q "upd-chan-grid" "$FILE" || fail "выбор канала обновлений должен использовать карточки upd-chan-grid"
-grep -q "settings-mobile-guide" "$FILE" || fail "нет мобильной памятки settings-mobile-guide"
+grep -q "updateFold('Справка'" "$FILE" || fail "нет мобильной памятки settings-mobile-guide"
 
 # 5. бейдж - синий, мигает (CSS), доступность обновления учитывает 'missing'.
 count=$(grep -c "f.state === 'missing'" "$FILE")
-[ "$count" = 2 ] || fail "5: ожидалось 2 проверки f.state === 'missing' (badge + доступность кнопки), найдено $count"
+[ "$count" = 1 ] || fail "5: проверка missing должна быть общей для бейджа и кнопки"
+grep -q "updatesBadgeOn = updateAvailable(lc)" "$FILE" || fail "бейдж не использует общую проверку"
 grep -q "nav-badge-blink" "$CSS" || fail "5: нет анимации мигания бейджа"
 grep -q "background:var(--accent)" "$CSS" || fail "5: бейдж должен быть синим (var(--accent)), не красным"
 ! grep -q "^\.nav-badge{.*#dc2626" "$CSS" || fail "5: в .nav-badge остался красный цвет"
 
 
-# 6. текст над кнопками - одна короткая фраза по available:
-#    "Доступна новая версия: N" либо "Установлена актуальная версия: N"
-#    (прежнее "Доступная версия релиза: N. Уже установлено, обновление не
-#    требуется." владелец счёл избыточным).
-grep -q "available ? 'Доступна новая версия: ' : 'Установлена актуальная версия: '" "$FILE" \
-  || fail "6: текст сводки не различает 'доступна новая' и 'установлена актуальная' по available"
-! grep -q "Уже установлено, обновление не требуется" "$FILE" \
-  || fail "6: осталась избыточная фраза 'Уже установлено, обновление не требуется'"
-! grep -q "Доступная версия релиза" "$FILE" \
-  || fail "6: осталась фраза 'Доступная версия релиза'"
-
-# 7. кнопка "Обновить" появляется только когда есть обновление (available) -
-#    ни неактивной при актуальной версии, ни после неудачной проверки.
-! grep -q "updateBtn.disabled = !available" "$FILE" \
-  || fail "7: кнопка 'Обновить' не должна показываться неактивной - только скрываться"
+grep -q "data.installed_tag" "$FILE" || fail "версия панели должна браться из установленного манифеста"
+grep -q "Обновить до " "$FILE" || fail "нет версии на кнопке"
 
 # После применения обновления страница сама перезагружается (иначе в
 # браузере остаётся старый app.js и непонятно, встало ли обновление),
