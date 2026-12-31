@@ -117,6 +117,7 @@ export function buildZashboardUrl(info, hostname) {
 var subNav = document.getElementById('subNav');
 var subNavWrap = document.getElementById('subNavWrap');
 var navShell = document.querySelector('.nav-shell');
+var navToggle = document.getElementById('navToggle');
 var brandLogo = document.getElementById('brandLogo');
 var faviconLink = document.querySelector('link[rel="icon"]');
 if (brandLogo && faviconLink) { brandLogo.src = faviconLink.href; }
@@ -125,6 +126,36 @@ function syncNavHeight() {
   if (!navShell) { return; }
   var h = Math.ceil(navShell.getBoundingClientRect().height);
   if (h > 0) { document.documentElement.style.setProperty('--nav-h', h + 'px'); }
+}
+function setMobileMenuOpen(open) {
+  if (!navShell || !navToggle) { return; }
+  var next = !!open && !navToggle.hidden;
+  navShell.classList.toggle('nav-open', next);
+  navToggle.setAttribute('aria-expanded', next ? 'true' : 'false');
+  navToggle.setAttribute('aria-label', next ? 'Закрыть меню разделов' : 'Открыть меню разделов');
+  syncNavHeight();
+}
+if (navToggle && navShell) {
+  navToggle.addEventListener('click', function () {
+    setMobileMenuOpen(!navShell.classList.contains('nav-open'));
+  });
+  document.addEventListener('click', function (e) {
+    if (navShell.classList.contains('nav-open') && !navShell.contains(e.target)) {
+      setMobileMenuOpen(false);
+    }
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && navShell.classList.contains('nav-open')) {
+      setMobileMenuOpen(false);
+      navToggle.focus();
+    }
+  });
+  if (typeof window.matchMedia === 'function') {
+    var mqMobileNav = window.matchMedia('(max-width: 760px)');
+    var onMqNav = function (ev) { if (!ev.matches) { setMobileMenuOpen(false); } };
+    if (typeof mqMobileNav.addEventListener === 'function') { mqMobileNav.addEventListener('change', onMqNav); }
+    else if (typeof mqMobileNav.addListener === 'function') { mqMobileNav.addListener(onMqNav); }
+  }
 }
 if (navShell) {
   syncNavHeight();
@@ -215,6 +246,7 @@ function showPath(path) {
   }
   render(canon);
   updateActiveNav(canon);
+  setMobileMenuOpen(false);
 }
 
 function navigate(path) {
@@ -234,6 +266,7 @@ function navigate(path) {
   history.pushState(null, '', canon + search);
   render(canon);
   updateActiveNav(canon);
+  setMobileMenuOpen(false);
 }
 
 document.addEventListener('click', function (e) {
@@ -387,7 +420,9 @@ function setAuthenticatedUi(authenticated) {
   // auth-mode (экран входа без шапки) включает только renderAuthForm().
   document.body.classList.remove('auth-mode');
   mainNav.hidden = !authenticated;
+  if (navToggle) { navToggle.hidden = !authenticated; }
   if (!authenticated) {
+    setMobileMenuOpen(false);
     resetReadings();
     resetStatsFilters();
     resetMonitoringFilters();
