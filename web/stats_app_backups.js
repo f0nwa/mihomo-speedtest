@@ -107,6 +107,12 @@ function openDestinationDialog(existing, onSave) {
 
   var fields = el('div', 'bak-dlg-fields');
   form.appendChild(fields);
+  // При переходе по Tab браузер иногда показывает только первую строку textarea.
+  fields.addEventListener('focusin', function (event) {
+    if (event.target.tagName === 'TEXTAREA') {
+      event.target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }
+  });
   var fieldIndex = 0;
   function addField(labelText, inputEl, hintText) {
     var wrap = el('div', 'bak-field');
