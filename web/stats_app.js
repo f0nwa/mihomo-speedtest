@@ -116,13 +116,27 @@ export function buildZashboardUrl(info, hostname) {
 
 var subNav = document.getElementById('subNav');
 var subNavWrap = document.getElementById('subNavWrap');
+var navShell = document.querySelector('.nav-shell');
 var brandLogo = document.getElementById('brandLogo');
 var faviconLink = document.querySelector('link[rel="icon"]');
 if (brandLogo && faviconLink) { brandLogo.src = faviconLink.href; }
 
+function syncNavHeight() {
+  if (!navShell) { return; }
+  var h = Math.ceil(navShell.getBoundingClientRect().height);
+  if (h > 0) { document.documentElement.style.setProperty('--nav-h', h + 'px'); }
+}
+if (navShell) {
+  syncNavHeight();
+  if (typeof ResizeObserver === 'function') {
+    new ResizeObserver(syncNavHeight).observe(navShell);
+  }
+}
+
 function setSubNavHidden(hide) {
   if (subNav) { subNav.hidden = hide; }
   if (subNavWrap) { subNavWrap.hidden = hide; }
+  syncNavHeight();
 }
 
 function renderSubNav(section, page) {
@@ -182,6 +196,7 @@ function revealNavLink(bar, link) {
 }
 
 window.addEventListener('resize', function () {
+  syncNavHeight();
   if (!mainNav.hidden) {
     revealNavLink(mainNav, mainNav.querySelector('[aria-current="page"]'));
     revealNavLink(subNav, subNav && subNav.querySelector('[aria-current="page"]'));

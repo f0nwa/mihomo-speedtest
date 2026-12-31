@@ -645,7 +645,9 @@ export function renderMonitoring() {
     var subStrip = el('div', 'mon-sub-strip');
     c.appendChild(subStrip);
 
-    var controls = el('div', 'mon-controls');
+    var expandedNodes = Object.create(null);
+    var filtersOpen = false;
+    var controls = el('div', 'mon-controls mon-nodes-controls');
     var search = el('input', 'mon-search');
     search.type = 'search';
     search.placeholder = 'Поиск нод и подписок';
@@ -659,6 +661,18 @@ export function renderMonitoring() {
     });
     controls.appendChild(search);
 
+    var toggleFiltersBtn = el('button', 'small mon-filter-toggle', 'Фильтры ▾');
+    toggleFiltersBtn.type = 'button';
+    toggleFiltersBtn.setAttribute('aria-expanded', 'false');
+    toggleFiltersBtn.addEventListener('click', function () {
+      filtersOpen = !filtersOpen;
+      controls.classList.toggle('is-open', filtersOpen);
+      toggleFiltersBtn.setAttribute('aria-expanded', String(filtersOpen));
+      toggleFiltersBtn.textContent = filtersOpen ? 'Фильтры ▴' : 'Фильтры ▾';
+    });
+    controls.appendChild(toggleFiltersBtn);
+
+    var moreControls = el('div', 'mon-controls-more');
     var provSel = el('select', 'mon-select');
     provSel.setAttribute('aria-label', 'Фильтр по подписке');
     provSel.addEventListener('change', function () {
@@ -666,7 +680,7 @@ export function renderMonitoring() {
       updateSubStrip();
       updateNodesTable();
     });
-    controls.appendChild(provSel);
+    moreControls.appendChild(provSel);
 
     var statusBtns = el('div', 'mon-status-btns');
     var statusBtnMap = {};
@@ -681,7 +695,8 @@ export function renderMonitoring() {
       statusBtnMap[item[0]] = b;
       statusBtns.appendChild(b);
     });
-    controls.appendChild(statusBtns);
+    moreControls.appendChild(statusBtns);
+    controls.appendChild(moreControls);
     c.appendChild(controls);
 
     var scroll = el('div', 'table-scroll');
@@ -837,7 +852,21 @@ export function renderMonitoring() {
       replaceChildren(state.chartSlot, sel ? renderNodeChartPanel(sel, function (f) { updateChart(!!f); updateNodesTable(); }) : null);
     }
 
-    function updateNodesTable() {
+    function updateNodesTable(preserveScroll) {
+      var anchorKey = null;
+      var anchorTop = 0;
+      if (preserveScroll && (window.scrollY || 0) > 120) {
+        var cBottom = controls.getBoundingClientRect().bottom;
+        var prevRows = state.tbody.querySelectorAll('tr[data-node-key]');
+        for (var ai = 0; ai < prevRows.length; ai++) {
+          var rect = prevRows[ai].getBoundingClientRect();
+          if (rect.height > 0 && rect.top >= cBottom - 2) {
+            anchorKey = prevRows[ai].getAttribute('data-node-key');
+            anchorTop = rect.top;
+            break;
+          }
+        }
+      }
       var okCount = 0;
       nodesData.forEach(function (n) { if (nodeStatusGroup(n) === 'ok') { okCount++; } });
       nodesCountEl.textContent = okCount + ' живых из ' + nodesData.length + (viewState.provider ? (' · ' + viewState.provider) : '');
@@ -855,7 +884,9 @@ export function renderMonitoring() {
         frag.appendChild(emptyRow);
       } else {
         filtered.forEach(function (n) {
+          var rowKey = String(n.series_id != null ? n.series_id : (n.record_id || n.node_name || ''));
           var tr = el('tr');
+          tr.setAttribute('data-node-key', rowKey);
           var tdName = el('td', 'node-cell');
           var nHead = el('div', 'mon-node-head');
           var starBtn = el('button', 'mon-star-btn' + (n.favorite ? ' on' : ''), n.favorite ? '★' : '☆');
@@ -864,19 +895,30 @@ export function renderMonitoring() {
           starBtn.addEventListener('click', function () {
             var nextFav = !n.favorite;
             n.favorite = nextFav;
-            updateNodesTable();
+            updateNodesTable(true);
             fetchJson('/api/v1/monitoring/node-prefs', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ record_id: n.record_id || (n.provider_name + ':' + n.node_name), favorite: nextFav })
             })['catch'](function (err) {
               n.favorite = !nextFav;
-              updateNodesTable();
+              updateNodesTable(true);
               showNotice('Не удалось обновить избранное: ' + (err && err.message ? err.message : err));
             });
           });
           nHead.appendChild(starBtn);
-          nHead.appendChild(el('div', 'node-name', n.node_name));
+          var isExp = !!expandedNodes[rowKey];
+          var nameBtn = el('button', 'node-name-btn' + (isExp ? ' is-expanded' : ''), n.node_name);
+          nameBtn.type = 'button';
+          nameBtn.title = n.node_name || '';
+          nameBtn.setAttribute('aria-expanded', String(isExp));
+          nameBtn.addEventListener('click', function () {
+            var next = !expandedNodes[rowKey];
+            if (next) { expandedNodes[rowKey] = true; } else { delete expandedNodes[rowKey]; }
+            nameBtn.classList.toggle('is-expanded', next);
+            nameBtn.setAttribute('aria-expanded', String(next));
+          });
+          nHead.appendChild(nameBtn);
           if (n.excluded) {
             nHead.appendChild(el('span', 'mon-pill mon-pill-muted', 'Исключена'));
           }
@@ -941,6 +983,16 @@ export function renderMonitoring() {
       }
       while (state.tbody.firstChild) { state.tbody.removeChild(state.tbody.firstChild); }
       state.tbody.appendChild(frag);
+      if (anchorKey !== null) {
+        var nextRows = state.tbody.querySelectorAll('tr[data-node-key]');
+        for (var ni = 0; ni < nextRows.length; ni++) {
+          if (nextRows[ni].getAttribute('data-node-key') === anchorKey) {
+            var delta = nextRows[ni].getBoundingClientRect().top - anchorTop;
+            if (Math.abs(delta) > 1) { window.scrollBy(0, delta); }
+            break;
+          }
+        }
+      }
     }
 
     state.refresh = function () {
@@ -948,7 +1000,7 @@ export function renderMonitoring() {
       updateStatusButtons();
       updateSortHeaders();
       updateChart(false);
-      updateNodesTable();
+      updateNodesTable(true);
     };
     state.refresh();
     return state;
