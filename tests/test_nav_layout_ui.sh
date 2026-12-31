@@ -39,6 +39,10 @@ grep -q '\.btn-ghost{' "$CSS" || fail "нет стилей .btn-ghost"
 grep -q '#mainNav a\[aria-current="page"\].*background:var(--chip)' "$CSS" || fail "активный раздел #mainNav должен выделяться плашкой var(--chip)"
 grep -q '#subNav{' "$CSS" || fail "нет стилей #subNav"
 grep -q '#subNav a\[aria-current="page"\].*border-bottom-color:var(--accent)' "$CSS" || fail "активная подвкладка #subNav должна выделяться нижней линией var(--accent)"
+grep -q 'id="navToggle"' "$HTML" || fail "в шапке должна быть кнопка сэндвич-меню #navToggle"
+grep -q 'nav-toggle-dot' "$HTML" || fail "на кнопке сэндвич-меню должна быть точка обновления"
+grep -q '@media (max-width:760px)' "$CSS" || fail "нет брейкпоинта <= 760px для мобильного сэндвич-меню"
+grep -q '\.nav-shell\.nav-open #mainNav' "$CSS" || fail "нет стилей раскрытого мобильного сэндвич-меню"
 
 # 5. Проверка чистой логики маршрутизации через node.
 if command -v node >/dev/null 2>&1; then
@@ -124,6 +128,7 @@ assert.strictEqual(buildZashboardUrl({ port: 9090, path: '/ui/', local_host: nul
 assert.strictEqual(buildZashboardUrl({ port: 9090, path: '/ui/', local_host: null }, 'fd00::1'), 'http://[fd00::1]:9090/ui/');
 assert.strictEqual(buildZashboardUrl(null, '192.168.10.1'), null);
 assert.strictEqual(buildZashboardUrl({ port: 0, path: '/ui/' }, '192.168.10.1'), null);
+assert(src.includes('function setMobileMenuOpen(') && src.includes("navShell.classList.toggle('nav-open'"), 'app.js должен управлять открытием и закрытием мобильного меню');
 EOF
 fi
 
