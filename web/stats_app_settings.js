@@ -1095,12 +1095,13 @@ export function renderSettingsMonitoring() {
     // 1. Профиль нагрузки воркера + DIRECT
     var profCard = card('Профиль нагрузки воркера');
     var profGrid = el('div', 'preset-grid');
-    var msg = el('p', savedMsg ? 'msg-ok' : 'hint', savedMsg || '');
-    if (!savedMsg) { msg.hidden = true; }
+    var selectedProf = curProf;
+    var profButtons = [];
+    var syncProfSave = function () {};
     profList.forEach(function (pr) {
       var b = el('button', 'preset-btn');
       b.type = 'button';
-      b.setAttribute('aria-pressed', curProf === pr.id ? 'true' : 'false');
+      b.setAttribute('aria-pressed', selectedProf === pr.id ? 'true' : 'false');
       var top = el('div', 'preset-top');
       top.appendChild(el('span', null, pr.label));
       if (pr.id === 'balanced') { top.appendChild(el('span', 'preset-rec', 'рекомендуется')); }
@@ -1108,27 +1109,14 @@ export function renderSettingsMonitoring() {
       var subText = 'API ' + pr.poll_s + ' с · сервисы ' + Math.max(1, Math.round(pr.service_s / 60)) + ' мин';
       b.appendChild(el('div', 'preset-sub', subText));
       b.title = 'Опрос API каждые ' + pr.poll_s + ' с · проверка сервисов каждые ' + Math.max(1, Math.round(pr.service_s / 60)) + ' мин';
+      profButtons.push({ id: pr.id, btn: b });
       b.addEventListener('click', function () {
-        if (curProf === pr.id || busyProfile) { return; }
-        busyProfile = true;
-        msg.hidden = false;
-        msg.className = 'hint';
-        msg.textContent = 'Сохранение…';
-        fetchJson('/api/v1/monitoring/settings', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ profile: pr.id })
-        }).then(function () {
-          busyProfile = false;
-          if (alive()) { loadAndRender('Профиль сохранён и подхвачен воркером.'); }
-        })['catch'](function (err) {
-          busyProfile = false;
-          if (alive()) {
-            msg.hidden = false;
-            msg.className = 'msg-err';
-            msg.textContent = 'Не удалось сохранить профиль: ' + (err && err.message ? err.message : err);
-          }
+        if (busyProfile || selectedProf === pr.id) { return; }
+        selectedProf = pr.id;
+        profButtons.forEach(function (entry) {
+          entry.btn.setAttribute('aria-pressed', entry.id === selectedProf ? 'true' : 'false');
         });
+        syncProfSave();
       });
       profGrid.appendChild(b);
     });
@@ -1145,37 +1133,7 @@ export function renderSettingsMonitoring() {
     directToggle.type = 'checkbox';
     directToggle.setAttribute('role', 'switch');
     directToggle.checked = !!cfg.check_direct;
-    directToggle.addEventListener('change', function () {
-      if (busyProfile) { return; }
-      busyProfile = true;
-      directToggle.disabled = true;
-      msg.hidden = false;
-      msg.className = 'hint';
-      msg.textContent = 'Сохранение…';
-      var nextVal = !!directToggle.checked;
-      fetchJson('/api/v1/monitoring/settings', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ check_direct: nextVal })
-      }).then(function () {
-        busyProfile = false;
-        directToggle.disabled = false;
-        if (alive()) {
-          loadAndRender(nextVal
-            ? 'Проверка DIRECT-сервисов включена и подхвачена воркером.'
-            : 'Проверка DIRECT-сервисов выключена.');
-        }
-      })['catch'](function (err) {
-        busyProfile = false;
-        directToggle.disabled = false;
-        directToggle.checked = !nextVal;
-        if (alive()) {
-          msg.hidden = false;
-          msg.className = 'msg-err';
-          msg.textContent = 'Не удалось сохранить настройку: ' + (err && err.message ? err.message : err);
-        }
-      });
-    });
+    directToggle.addEventListener('change', function () { syncProfSave(); });
     var directCopy = el('div', 'mon-switch-copy');
     directCopy.appendChild(el('span', 'mon-switch-title', 'Проверять сервисы на маршруте DIRECT'));
     directCopy.appendChild(el(
@@ -1186,7 +1144,40 @@ export function renderSettingsMonitoring() {
     directSwitchLbl.appendChild(directToggle);
     directSwitchLbl.appendChild(directCopy);
     profCard.appendChild(directSwitchLbl);
-    profCard.appendChild(msg);
+
+    var profAct = el('div', 'radar-card-foot');
+    var profSaveBtn = el('button', 'submit', 'Сохранить настройки');
+    profSaveBtn.type = 'button';
+    var msg = el('span', savedMsg ? 'msg-ok' : 'hint', savedMsg || '');
+    function profSnap() { return JSON.stringify([selectedProf, !!directToggle.checked]); }
+    var savedProf = profSnap();
+    syncProfSave = function () { profSaveBtn.disabled = busyProfile || profSnap() === savedProf; };
+    syncProfSave();
+    profSaveBtn.addEventListener('click', function () {
+      if (busyProfile || profSaveBtn.disabled) { return; }
+      busyProfile = true;
+      syncProfSave();
+      msg.className = 'hint';
+      msg.textContent = 'Сохранение…';
+      fetchJson('/api/v1/monitoring/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ profile: selectedProf, check_direct: !!directToggle.checked })
+      }).then(function () {
+        busyProfile = false;
+        if (alive()) { loadAndRender('Настройки мониторинга сохранены и подхвачены воркером.'); }
+      })['catch'](function (err) {
+        busyProfile = false;
+        syncProfSave();
+        if (alive()) {
+          msg.className = 'msg-err';
+          msg.textContent = 'Не удалось сохранить настройки: ' + (err && err.message ? err.message : err);
+        }
+      });
+    });
+    profAct.appendChild(profSaveBtn);
+    profAct.appendChild(msg);
+    profCard.appendChild(profAct);
     mainCol.appendChild(profCard);
 
     // 2. Радар новых недоступных адресов (Этап А + Этап Б)

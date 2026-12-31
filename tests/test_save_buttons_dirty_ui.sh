@@ -29,7 +29,9 @@ assert(settings.includes('saveBtn.disabled = dis;') && settings.includes('saveRu
 assert(settings.includes("form.addEventListener('change', updateSummary);"),
   'Быстрый пул: change обновляет состояние кнопок');
 
-// 2. Система -> Мониторинг: Сохранить настройки радара
+// 2. Система -> Мониторинг: Профиль/DIRECT и Радар
+assert(settings.includes('syncProfSave = function () { profSaveBtn.disabled = busyProfile || profSnap() === savedProf; };'),
+  'Мониторинг: кнопка профиля/DIRECT привязана к profSnap()');
 assert(settings.includes('function syncRadarSave() { radSaveBtn.disabled = busyRadar || radarSnap() === savedRadar; }'),
   'Мониторинг: кнопка радара привязана к radarSnap()');
 assert(settings.includes('savedRadar = submitted;'),
