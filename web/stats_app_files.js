@@ -230,11 +230,12 @@ function drawTree() {
   var col = fm.treeCol;
   var keep = col.scrollTop;
   while (col.firstChild) { col.removeChild(col.firstChild); }
+  col.appendChild(toolBtn('← К списку', 'fm-back', function () { setView('list'); }));
   col.appendChild(el('div', 'fm-head', 'ФАЙЛОВАЯ СИСТЕМА'));
   function walk(path, depth) {
     var node = fm.tree[path] || { open: false, dirs: null };
     var row = el('div', 'fm-trow' + (path === fm.cwd ? ' on' : ''));
-    row.style.paddingLeft = (8 + depth * 14) + 'px';
+    row.style.setProperty('--indent', (8 + depth * 14) + 'px');
     var tog = el('button', 'fm-tog', node.open ? '▾' : '▸');
     tog.type = 'button';
     tog.setAttribute('aria-label', node.open ? 'Свернуть' : 'Развернуть');
@@ -260,7 +261,7 @@ function drawTree() {
 
 // ----- список -----
 
-function openDir(path, silent) {
+function openDir(path, silent, repeatSearch) {
   if (!fm) { return Promise.resolve(); }
   if (fm.dirty && !silent && !window.confirm('Несохранённые правки файла пропадут. Перейти?')) { return Promise.resolve(); }
   var guard = fm.guard;
@@ -268,11 +269,13 @@ function openDir(path, silent) {
   return fetchJson('/api/fm/list?path=' + enc(path) + '&hidden=' + (fm.hidden ? '1' : '0')).then(function (data) {
     if (!guard() || !fm || fm.dirSeq !== seq) { return; }
     if (data.path !== fm.cwd) { fm.query = ''; fm.results = null; }
+    fm.searchSeq = (fm.searchSeq || 0) + 1;
     fm.cwd = data.path;
     fm.listing = data;
     try { sessionStorage.setItem('fm.cwd', data.path); } catch (e) { /* не страшно */ }
     drawList();
     setView('list');
+    if (repeatSearch && fm.query.trim() && !isLiveFilter()) { runSearch(); }
     return revealPath(data.path);
   }, function (err) {
     if (!guard() || !fm || fm.dirSeq !== seq) { return; }
@@ -281,8 +284,8 @@ function openDir(path, silent) {
   });
 }
 
-function sortedEntries() {
-  var list = fm.listing.entries.slice();
+function sortedEntries(entries) {
+  var list = entries.slice();
   var key = fm.sort;
   list.sort(function (a, b) {
     var ad = a.type === 'dir' || a.link_dir ? 0 : 1;
@@ -290,7 +293,9 @@ function sortedEntries() {
     if (ad !== bd) { return ad - bd; }
     if (key === 'size') { return (b.size || 0) - (a.size || 0); }
     if (key === 'mtime') { return (b.mtime || 0) - (a.mtime || 0); }
-    return a.name < b.name ? -1 : (a.name > b.name ? 1 : 0);
+    var left = a.name || a.path;
+    var right = b.name || b.path;
+    return left < right ? -1 : (left > right ? 1 : 0);
   });
   return list;
 }
@@ -320,17 +325,131 @@ function toolBtn(label, cls, fn) {
   return b;
 }
 
+function mobileButton(label, text, fn) {
+  var button = toolBtn(text, 'fm-mobile', fn);
+  button.setAttribute('aria-label', label);
+  button.title = label;
+  return button;
+}
+
+function iconButton(label, path, fn) {
+  var button = mobileButton(label, '', fn);
+  var ns = 'http://www.w3.org/2000/svg';
+  var svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('aria-hidden', 'true');
+  var shape = document.createElementNS(ns, 'path');
+  shape.setAttribute('d', path);
+  svg.appendChild(shape);
+  button.appendChild(svg);
+  return button;
+}
+
+// Диалог принадлежит текущей колонке и исчезает при её перерисовке.
+function showSheet(host, title, fill) {
+  var dlg = el('dialog', 'fm-sheet');
+  dlg.setAttribute('aria-label', title);
+  var head = el('div', 'fm-sheet-head');
+  head.appendChild(el('strong', null, title));
+  var close = toolBtn('×', '', function () { dlg.close(); });
+  close.setAttribute('aria-label', 'Закрыть');
+  head.appendChild(close);
+  dlg.appendChild(head);
+  function action(label, fn, cls) {
+    dlg.appendChild(toolBtn(label, cls, function () { dlg.close(); fn(); }));
+  }
+  fill(dlg, action);
+  dlg.addEventListener('close', function () { dlg.remove(); });
+  dlg.addEventListener('click', function (e) {
+    if (e.target !== dlg) { return; }
+    var box = dlg.getBoundingClientRect();
+    if (e.clientX < box.left || e.clientX > box.right || e.clientY < box.top || e.clientY > box.bottom) { dlg.close(); }
+  });
+  host.appendChild(dlg);
+  dlg.showModal();
+}
+
+function downloadLink(path) {
+  var dl = el('a', 'theme-btn fm-btn', 'Скачать');
+  dl.href = '/api/fm/download?path=' + enc(path);
+  dl.setAttribute('download', baseName(path));
+  return dl;
+}
+
+function fileMenu(path, dir, regular, editor) {
+  return mobileButton('Действия ' + baseName(path), editor ? 'Действия ⋯' : '•••', function () {
+    showSheet(editor ? fm.editCol : fm.listCol, baseName(path), function (dlg, action) {
+      if (!editor && (dir || regular)) {
+        action('Открыть', function () { if (dir) { openDir(path); } else { openFile(path); } });
+      }
+      if (regular) {
+        var dl = downloadLink(path);
+        dl.addEventListener('click', function () { dlg.close(); });
+        dlg.appendChild(dl);
+        action('Переименовать', function () { renamePath(path); });
+      }
+      action('Удалить…', function () { removePath(path, false); }, 'danger');
+    });
+  });
+}
+
+function filterSheet(scope, sort) {
+  showSheet(fm.listCol, 'Поиск и сортировка', function (dlg, action) {
+    function field(title, source) {
+      var label = el('label', null, title);
+      var select = source.cloneNode(true);
+      select.value = source.value;
+      label.appendChild(select);
+      dlg.appendChild(label);
+      return select;
+    }
+    var where = field('Где искать', scope);
+    var order = field('Сортировка', sort);
+    var hidden = el('input');
+    hidden.type = 'checkbox';
+    hidden.checked = fm.hidden;
+    var label = el('label', 'fm-hid');
+    label.appendChild(hidden);
+    label.appendChild(document.createTextNode('Показывать .bak и .part'));
+    dlg.appendChild(label);
+    action('Применить', function () {
+      var reload = fm.hidden !== hidden.checked;
+      fm.searchSeq = (fm.searchSeq || 0) + 1;
+      fm.scope = where.value;
+      fm.sort = order.value;
+      fm.hidden = hidden.checked;
+      fm.results = null;
+      if (reload) { openDir(fm.cwd, true, true); return; }
+      drawList();
+      if (fm.query.trim() && !isLiveFilter()) { runSearch(); }
+    }, 'fm-primary');
+  });
+}
+
 function drawList() {
   var col = fm.listCol;
   // Перерисовка того же каталога (открыли файл, загрузили) не сбрасывает прокрутку.
   var key = fm.results ? 'find:' + fm.results.path + '\n' + fm.results.query : fm.cwd;
   var keep = fm.rowsBox && fm.rowsKey === key ? fm.rowsBox.scrollTop : 0;
   while (col.firstChild) { col.removeChild(col.firstChild); }
-  var back = toolBtn('← Дерево', 'fm-back', function () { setView('tree'); });
-  col.appendChild(back);
+  var top = el('div', 'fm-location');
+  top.appendChild(iconButton('Дерево каталогов', 'M3 3H9V9H3Z M6 9V18H14 M14 15H21V21H14Z M6 12H11', function () { setView('tree'); }));
+  var up = iconButton('На уровень выше', 'M5 11L12 4L19 11 M12 4V20', function () { openDir(parentPath(fm.cwd)); });
+  up.disabled = fm.cwd === '/';
+  top.appendChild(up);
   var crumbs = el('div', 'fm-crumbs');
   drawCrumbs(crumbs);
-  col.appendChild(crumbs);
+  top.appendChild(crumbs);
+  var add = mobileButton('Добавить', '+', function () {
+    showSheet(col, 'Добавить в ' + fm.cwd, function (dlg, action) {
+      action('Загрузить', function () { input.click(); });
+      action('Новая папка', makeDir);
+      action('Новый файл', makeFile);
+    });
+  });
+  add.classList.add('fm-primary');
+  top.appendChild(add);
+  col.appendChild(top);
 
   var bar = el('div', 'fm-bar');
   var input = el('input');
@@ -362,10 +481,13 @@ function drawList() {
   var find = el('div', 'fm-find');
   var q = el('input');
   q.type = 'search';
-  q.placeholder = 'Имя, *.yaml или путь /opt/etc/';
+  q.placeholder = 'Имя, *.yaml или путь';
+  q.title = 'Имя, *.yaml или путь /opt/etc/';
+  q.enterKeyHint = 'search';
   q.setAttribute('aria-label', 'Поиск');
   q.value = fm.query;
   q.addEventListener('input', function () {
+    fm.searchSeq = (fm.searchSeq || 0) + 1;
     fm.query = q.value;
     if (fm.results) { fm.results = null; drawList(); focusFind(); return; }
     applyFilter();
@@ -374,6 +496,7 @@ function drawList() {
     if (e.key === 'Enter') { e.preventDefault(); runSearch(); }
     else if (e.key === 'Escape' && (q.value || fm.results)) {
       e.preventDefault();
+      fm.searchSeq = (fm.searchSeq || 0) + 1;
       fm.query = ''; fm.results = null; drawList(); focusFind();
     }
   });
@@ -388,6 +511,7 @@ function drawList() {
   scope.setAttribute('aria-label', 'Где искать');
   scope.title = 'В каталоге - фильтр текущего списка; вглубь - во всех подкаталогах текущего; от корня - по всему роутеру';
   scope.addEventListener('change', function () {
+    fm.searchSeq = (fm.searchSeq || 0) + 1;
     fm.scope = scope.value;
     fm.results = null;
     if (fm.query.trim() && !isLiveFilter()) { runSearch(); } else { drawList(); }
@@ -415,19 +539,28 @@ function drawList() {
   hid.appendChild(document.createTextNode(' .bak/.part'));
   viewOpts.appendChild(hid);
   controls.appendChild(viewOpts);
+  var filter = iconButton('Фильтры и сортировка', 'M3 7H7 M11 7H21 M3 17H13 M17 17H21 M7 7A2 2 0 1 0 11 7A2 2 0 1 0 7 7 M13 17A2 2 0 1 0 17 17A2 2 0 1 0 13 17', function () {
+    filterSheet(scope, sort);
+  });
+  find.appendChild(filter);
   col.appendChild(controls);
+  var options = [];
+  if (fm.scope !== 'here') { options.push(fm.scope === 'deep' ? 'С подпапками' : 'От корня'); }
+  if (fm.sort !== 'name') { options.push(sort.options[sort.selectedIndex].text); }
+  if (fm.hidden) { options.push('.bak/.part'); }
+  if (options.length) { col.appendChild(el('div', 'fm-option-summary hint', options.join(' · '))); }
   fm.findInfo = el('div', 'hint fm-found');
   col.appendChild(fm.findInfo);
   fm.findInput = q;
 
   var table = el('div', 'fm-rows');
   if (fm.results) {
-    fm.results.results.forEach(function (r) { table.appendChild(rowForResult(r, fm.results.path)); });
+    sortedEntries(fm.results.results).forEach(function (r) { table.appendChild(rowForResult(r, fm.results.path)); });
   } else {
     if (fm.cwd !== '/') {
       table.appendChild(rowFor({ name: '..', type: 'dir' }, parentPath(fm.cwd), true));
     }
-    sortedEntries().forEach(function (e) {
+    sortedEntries(fm.listing.entries).forEach(function (e) {
       var row = rowFor(e, joinPath(fm.cwd, e.name), false);
       row.setAttribute('data-name', e.name.toLowerCase());
       table.appendChild(row);
@@ -511,7 +644,8 @@ function rowFor(e, path, isUp) {
     del.setAttribute('aria-label', 'Удалить ' + e.name);
     del.addEventListener('click', function () { removePath(path, false); });
     row.appendChild(del);
-  }
+    row.appendChild(fileMenu(path, isDir, !isDir && (e.type === 'file' || e.type === 'link'), false));
+  } else { row.classList.add('fm-parent'); }
   return row;
 }
 
@@ -535,6 +669,7 @@ function rowForResult(r, base) {
     else if (r.type === 'file' || r.type === 'link') { openFile(r.path); }
   });
   row.appendChild(main);
+  row.appendChild(fileMenu(r.path, isDir, !isDir && (r.type === 'file' || r.type === 'link'), false));
   return row;
 }
 
@@ -556,9 +691,22 @@ function applyFilter() {
   }
   var q = isLiveFilter() ? fm.query.trim().toLowerCase() : '';
   var rows = fm.rowsBox.querySelectorAll('.fm-row[data-name]');
+  var parts = q.split('*');
+  function matches(name) {
+    if (parts.length === 1) { return name.indexOf(q) >= 0; }
+    var last = parts[parts.length - 1];
+    if (!name.startsWith(parts[0]) || !name.endsWith(last)) { return false; }
+    var pos = parts[0].length;
+    for (var i = 1; i < parts.length - 1; i++) {
+      var at = name.indexOf(parts[i], pos);
+      if (at < 0) { return false; }
+      pos = at + parts[i].length;
+    }
+    return pos <= name.length - last.length;
+  }
   var shown = 0;
   Array.prototype.forEach.call(rows, function (r) {
-    var ok = !q || r.getAttribute('data-name').indexOf(q) >= 0;
+    var ok = !q || matches(r.getAttribute('data-name'));
     r.hidden = !ok;
     if (ok) { shown++; }
   });
@@ -694,12 +842,10 @@ function drawFileHead(path, info, data) {
     fm.saveBtn = save;
     acts.appendChild(save);
   }
-  var dl = el('a', 'theme-btn fm-btn', 'Скачать');
-  dl.href = '/api/fm/download?path=' + enc(path);
-  dl.setAttribute('download', baseName(path));
-  acts.appendChild(dl);
-  acts.appendChild(toolBtn('Переименовать', '', renameFile));
+  acts.appendChild(downloadLink(path));
+  acts.appendChild(toolBtn('Переименовать', '', function () { renamePath(path); }));
   acts.appendChild(toolBtn('Удалить', 'danger', function () { removePath(path, false); }));
+  acts.appendChild(fileMenu(path, false, true, true));
   head.appendChild(acts);
   fm.editCol.appendChild(head);
 }
@@ -764,16 +910,21 @@ function saveFile() {
   });
 }
 
-function renameFile() {
-  if (!fm || !fm.file) { return; }
-  var f = fm.file;
-  var dst = window.prompt('Новый полный путь:', f.path);
-  if (!dst || dst === f.path) { return; }
+function refreshAfterChange() {
+  var repeat = !!fm.results;
+  fm.results = null;
+  return openDir(fm.cwd, true, repeat);
+}
+
+function renamePath(path) {
+  if (!fm) { return; }
+  var dst = window.prompt('Новый полный путь:', path);
+  if (!dst || dst === path) { return; }
   var guard = fm.guard;
-  fetchJson('/api/fm/rename', jsonBody({ src: f.path, dst: dst })).then(function () {
+  fetchJson('/api/fm/rename', jsonBody({ src: path, dst: dst })).then(function () {
     if (!guard() || !fm) { return; }
-    fm.file = null; fm.dirty = false; drawEditor();
-    return openDir(fm.cwd, true);
+    if (fm.file && fm.file.path === path) { fm.file = null; fm.dirty = false; drawEditor(); }
+    return refreshAfterChange();
   }, function (err) { if (guard() && fm) { fail(err); } });
 }
 
@@ -787,7 +938,7 @@ function removePath(path, recursive) {
   fetchJson('/api/fm/delete', jsonBody(body)).then(function () {
     if (!guard() || !fm) { return; }
     if (fm.file && fm.file.path === path) { fm.file = null; fm.dirty = false; drawEditor(); }
-    return openDir(fm.cwd, true);
+    return refreshAfterChange();
   }, function (err) {
     if (!guard() || !fm) { return; }
     if (err && err.message === 'not_empty' && !recursive) {
