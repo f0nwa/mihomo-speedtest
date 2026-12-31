@@ -7,6 +7,9 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 JS=$ROOT/web/stats_app_monitoring.js
 [ -f "$JS" ] || fail "нет web/stats_app_monitoring.js"
 
+grep -Fq "'mon-route-arrow', '→" "$JS" || fail "нужна цельная стрелка маршрута"
+grep -Fq "nodeLabel.appendChild(el('span', 'mon-route-arrow'" "$JS" || fail "стрелка переносится вместе с нодой"
+grep -Fq "isDirect && grp.status === 'direct'" "$JS" || fail "дублирование DIRECT в карточке"
 grep -q 'href="/services" data-link data-section="services">Сервисы</a>' "$ROOT/web/stats_index.html" || fail "нет раздела Сервисы в меню"
 grep -q 'href="/nodes" data-link data-section="nodes">Ноды</a>' "$ROOT/web/stats_index.html" || fail "нет раздела Ноды в меню"
 grep -q "'/diag': '/services/tools'" "$ROOT/web/stats_app.js" || fail "старый адрес /diag должен перенаправляться на /services/tools"

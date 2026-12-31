@@ -1722,12 +1722,14 @@ export function renderMonitoring() {
           chip.textContent = rLeaf || 'REJECT';
         } else if (rChain.length >= 2) {
           chip.appendChild(el('span', 'mon-route-group', rChain[0]));
-          chip.appendChild(el('span', 'mon-route-arrow', '->'));
-          chip.appendChild(document.createTextNode(rChain[rChain.length - 1]));
+          var nodeLabel = el('span', 'mon-route-node');
+          nodeLabel.appendChild(el('span', 'mon-route-arrow', '→\u00a0'));
+          nodeLabel.appendChild(document.createTextNode(rChain[rChain.length - 1]));
+          chip.appendChild(nodeLabel);
         } else {
           chip.textContent = rLeaf;
         }
-        sum.appendChild(chip);
+        if (!(isDirect && grp.status === 'direct')) sum.appendChild(chip);
       }
       details.appendChild(sum);
 
