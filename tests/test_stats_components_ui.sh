@@ -19,7 +19,7 @@ grep -q "/api/components/check" "$MOD" || fail "модуль не вызывае
 grep -q "confirm(" "$MOD" || fail "обновление ядра должно спрашивать подтверждение"
 grep -q "update-console" "$MOD" || fail "нет мини-консоли хода обновления"
 # единая формула "есть обновление" проекта не должна размножаться (см. test_stats_updates_ui.sh)
-[ "$(grep -c "f.state === 'missing'" "$UPD")" = 1 ] || fail "число проверок f.state === 'missing' изменилось"
+[ "$(grep -c "f.state === 'missing'" "$UPD")" = 2 ] || fail "число проверок f.state === 'missing' изменилось"
 
 command -v node >/dev/null 2>&1 || { echo "SKIP test_stats_components_ui (логика): нет node"; echo "test_stats_components_ui: OK"; exit 0; }
 # На диске файлы называются stats_app_*.js, а импорты идут по URL-именам

@@ -63,41 +63,54 @@ function renderConsole(pre, text) {
   pre.scrollTop = pre.scrollHeight;
 }
 
-function componentLine(r, onApply) {
-  var line = el('div', 'upd-part');
-  var info = el('div', 'upd-part-info');
-  var name = el('strong', null, r.key === 'mihomo' ? 'mihomo' : r.title);
-  if (r.channel) {
-    name.title = r.channel;
-    name.appendChild(el('small', 'upd-channel', ' ' + r.channel));
-  }
-  info.appendChild(name);
-  var version = r.installed;
-  if (r.latest !== '-' && r.latest !== r.installed) { version += ' → ' + r.latest; }
-  info.appendChild(el('span', 'upd-version', version));
-  line.appendChild(info);
-  var action;
-  if (r.key === 'xkeen' && r.tone === 'warn') {
-    action = el('button', 'theme-btn', 'По SSH');
-    action.title = r.note;
-    action.onclick = function () { window.alert(r.note); };
-  } else if (r.canApply && r.key !== 'xkeen') {
-    action = el('button', 'theme-btn upd-install', 'Обновить');
-    action.setAttribute('aria-label', 'Обновить ' + r.title);
-    action.onclick = function () { onApply(r.key); };
-  } else {
-    action = el('span', 'upd-part-status ' + r.tone, r.tone === 'err' ? 'Ошибка' : r.status);
-  }
-  line.appendChild(action);
-  if (r.tone === 'err') { line.appendChild(el('div', 'upd-part-error', r.status)); }
-  return line;
+function buildTable(rows, onApply, busy) {
+  var wrap = el('div', 'table-wrap component-table-wrap');
+  var table = el('table', 'component-table');
+  var columns = ['Компонент', 'Установлено', 'Последняя', 'Статус', ''];
+  var head = el('tr');
+  columns.forEach(function (t) {
+    var th = el('th', null, t);
+    th.setAttribute('scope', 'col');
+    head.appendChild(th);
+  });
+  table.createTHead().appendChild(head);
+  var body = table.createTBody();
+  rows.forEach(function (r) {
+    var tr = el('tr');
+    var name = el('td', 'component-name', r.title + (r.channel ? ' (' + r.channel + ')' : ''));
+    if (r.note) { name.appendChild(el('div', 'hint', r.note)); }
+    tr.appendChild(name);
+    [r.installed, r.latest].forEach(function (version, i) {
+      var cell = el('td', 'component-version');
+      var label = el('span', 'component-label', columns[i + 1]);
+      label.setAttribute('aria-hidden', 'true');
+      cell.appendChild(label);
+      cell.appendChild(document.createTextNode(version));
+      tr.appendChild(cell);
+    });
+    var status = el('td', 'component-status');
+    status.appendChild(el('span', 'component-state ' + r.tone, r.status));
+    tr.appendChild(status);
+    var act = el('td');
+    if (r.canApply) {
+      var b = el('button', 'submit secondary', 'Обновить');
+      b.setAttribute('aria-label', 'Обновить ' + r.title);
+      b.type = 'button';
+      b.disabled = !!busy;
+      b.addEventListener('click', function () { onApply(r.key); });
+      act.appendChild(b);
+    }
+    tr.appendChild(act);
+    body.appendChild(tr);
+  });
+  wrap.appendChild(table);
+  return wrap;
 }
 
 // onChanged - вызывается после проверки и после завершения обновления
 // (app-updates.js пересчитывает бейдж и плитку).
 export function buildComponentsCard(onChanged) {
-  var c = card();
-  c.classList.add('upd-components');
+  var c = card('Компоненты');
   var body = el('div');
   c.appendChild(body);
   var changed = function () { if (onChanged) { onChanged(); } };
@@ -148,20 +161,21 @@ export function buildComponentsCard(onChanged) {
     var rows = componentRows(comps);
     var availCount = rows.filter(function (r) { return r.tone === 'warn'; }).length;
 
-    var fold = el('details', 'upd-fold');
-    fold.open = true;
-    var title = el('summary', null, 'Компоненты');
-    if (availCount) { title.appendChild(el('span', 'mon-pill mon-pill-warn', String(availCount))); }
-    fold.appendChild(title);
-    body.appendChild(fold);
-    rows.forEach(function (row) { fold.appendChild(componentLine(row, apply)); });
-    var footer = el('div', 'upd-part upd-part-footer');
-    var checked = comps && comps.checked_at;
-    var stamp = el('span', 'hint', checked ? 'Проверено в ' + checked.slice(11, 16) : 'Ещё не проверяли');
-    stamp.title = checked || '';
-    footer.appendChild(stamp);
-    var checkBtn = el('button', 'upd-part-check', 'Проверить');
-    checkBtn.setAttribute('aria-label', 'Проверить компоненты');
+    var head = el('div', 'upd-card-head');
+    var headText = el('div', 'upd-card-head-text');
+    var title = el('h2', null, 'Компоненты');
+    if (availCount > 0) {
+      var suffix = availCount === 1 ? ' обновление' : ' обновления';
+      title.appendChild(el('span', 'mon-pill mon-pill-warn', availCount + suffix));
+    }
+    headText.appendChild(title);
+    headText.appendChild(el('p', 'hint', comps && comps.checked_at
+      ? 'Последняя проверка: ' + comps.checked_at + '.'
+      : 'Проверок ещё не было.'));
+    head.appendChild(headText);
+
+    var act = el('div', 'upd-card-act');
+    var checkBtn = el('button', 'submit secondary', 'Проверить компоненты');
     checkBtn.type = 'button';
     checkBtn.addEventListener('click', function () {
       checkBtn.disabled = true;
@@ -171,9 +185,12 @@ export function buildComponentsCard(onChanged) {
           checkBtn.disabled = false;
         });
     });
-    footer.appendChild(checkBtn);
-    fold.appendChild(footer);
+    act.appendChild(checkBtn);
+    head.appendChild(act);
+    body.appendChild(head);
+
     if (msg) { showFormMessage(body, msg, kind); }
+    body.appendChild(buildTable(rows, apply, false));
   }
 
   function load(msg, kind) {
@@ -189,6 +206,8 @@ export function buildComponentsCard(onChanged) {
     });
   }
 
+  var initialTitle = c.querySelector('h2');
+  if (initialTitle) { initialTitle.remove(); }
   body.appendChild(el('h2', null, 'Компоненты'));
   body.appendChild(el('p', 'hint', 'Загрузка...'));
   load();
