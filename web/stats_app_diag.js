@@ -336,19 +336,29 @@ export function renderDiag() {
   }
 
   var savedText = '';
+  var savingList = false;
+  function syncSaveList() { saveBtn.disabled = savingList || listTa.value === savedText; }
+  listTa.addEventListener('input', syncSaveList);
+  syncSaveList();
   function saveList() {
     oneMsg.hidden = true;
+    savingList = true;
+    syncSaveList();
     return fetchJson('/api/diag/domains/save', { method: 'POST', body: listTa.value }).then(function (r) {
       savedText = listTa.value;
+      savingList = false;
+      syncSaveList();
       oneMsg.textContent = 'Список сохранён: доменов ' + r.count + '.';
       oneMsg.hidden = false;
     })['catch'](function (e) {
+      savingList = false;
+      syncSaveList();
       oneMsg.textContent = (e.data && e.data.message) || ('Не удалось сохранить список: ' + e.message);
       oneMsg.hidden = false;
       throw e;
     });
   }
-  saveBtn.addEventListener('click', function () { saveList()['catch'](function () {}); });
+  saveBtn.addEventListener('click', function () { if (!saveBtn.disabled) { saveList()['catch'](function () {}); } });
   listBtn.addEventListener('click', function () {
     listBtn.disabled = true;
     // несохранённые правки сначала сохраняются - проверяется то, что видно
@@ -368,6 +378,7 @@ export function renderDiag() {
   fetchJson('/api/diag/domains').then(function (r) {
     if (!alive()) { return; }
     listTa.value = r.text || ''; savedText = listTa.value;
+    syncSaveList();
   })['catch'](function () { /* список - необязательная часть вкладки */ });
 
   if (readings.diagSnap) {
