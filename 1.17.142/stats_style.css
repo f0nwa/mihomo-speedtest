@@ -74,6 +74,7 @@ nav{display:flex;gap:4px;overflow-x:auto;white-space:nowrap;scrollbar-width:thin
 #mainNav a{flex:none;display:inline-flex;align-items:center;gap:6px;min-height:32px;padding:6px 10px;border-radius:6px;color:var(--muted);text-decoration:none;font-size:13.5px;font-weight:500}
 #mainNav a:hover{color:var(--text);background:var(--chip)}
 #mainNav a[aria-current="page"]{color:var(--text);background:var(--chip);font-weight:600}
+.subnav-short{display:none}
 .subnav-wrap{background:var(--card);border-bottom:1px solid var(--line)}
 #subNav{max-width:1560px;margin:0 auto;padding:0 calc(max(16px,2.5%) - 12px);gap:4px}
 #subNav a{flex:none;display:inline-flex;align-items:center;gap:6px;min-height:40px;padding:10px 12px;color:var(--muted);text-decoration:none;font-size:13px;font-weight:500;border-bottom:2px solid transparent;margin-bottom:-1px}
@@ -97,7 +98,19 @@ nav{display:flex;gap:4px;overflow-x:auto;white-space:nowrap;scrollbar-width:thin
   .nav-shell.nav-open .zash-top-btn{min-height:38px;padding:0 12px}
   .nav-shell.nav-open .github-top-btn{width:38px;height:38px}
   .nav-shell.nav-open .btn-ghost{min-height:38px;margin-left:auto}
-  #subNav{padding:0 4px}
+  #subNav{padding:0;gap:0;overflow:visible;white-space:normal}
+  #subNav a{flex:1 1 auto;min-width:0;min-height:44px;justify-content:center;text-align:center;
+    padding:5px 2px;margin:0;gap:3px;font-size:clamp(12px,3.35vw,14px);overflow-wrap:anywhere}
+  #subNav .nav-badge{flex:none;margin:0}
+  #subNav .subnav-badge{flex:none;padding:0 3px}
+  .subnav-full{display:none}
+  .subnav-short{display:block}
+  /* Два ряда по 2+3, 3+3 или 3+4. Для обновлений оставляем место под точку. */
+  #subNav:is([data-count="5"],[data-count="6"],[data-count="7"]){flex-wrap:wrap}
+  #subNav:is([data-count="5"],[data-count="6"],[data-count="7"]) a{flex-basis:33%}
+  #subNav[data-count="5"] a:nth-child(-n+2){flex-basis:50%}
+  #subNav[data-count="7"] a:nth-child(n+4){flex-basis:20%}
+  #subNav[data-count="7"] a[href="/updates"]{flex-basis:34%}
 }
 .kpi-row{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;margin-bottom:16px}
 .kpi{min-width:0;display:flex;flex-direction:column;justify-content:space-between;background:var(--card);border:1px solid var(--card-border);border-radius:8px;padding:13px 16px}
@@ -873,7 +886,7 @@ button.geo-chip:hover{border-color:var(--accent)}
 .cx-panel>.cx-bbody{padding:0;border-top:0}
 .cx-panel>.cx-bbody>.hint:first-child,.cx-panel .geo-panel>.hint:first-child{margin:0 0 14px;max-width:none}
 .cx-row input[type=text],.cx-row button,.cx-panel .xk-add input[type=text],.cx-panel .xk-add input[type=url],.cx-panel .xk-add select,.cx-panel .xk-add button{min-height:36px}
-@media (max-width:760px){.cx-layout{grid-template-columns:1fr}.cx-nav{position:static}}
+.cx-short-title{display:none}
 
 /* вкладка XKeen: блоки команд и ответ команде в окне */
 .xk-group{margin-top:16px}
@@ -1171,10 +1184,18 @@ button.small.cx-svc-back,.cx-svc-back{display:none;margin-bottom:12px}
 @media (max-width:940px){
   .cx-topbar:has(.cx-edits:not([hidden])) .cx-state{flex-basis:100%}
   .cx-edits{margin-left:auto}
-  .cx-layout{grid-template-columns:minmax(0,1fr)}
-  .cx-nav{position:static;flex-direction:row;overflow-x:auto;padding-bottom:4px;scrollbar-width:thin}
-  .cx-nitem{flex:0 0 auto;width:auto}
+  .cx-layout{display:flex;flex-direction:column;align-items:stretch;gap:4px}
+  .cx-nav{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;overflow:visible;
+    top:var(--nav-h,94px);z-index:10;padding:6px 0;background:var(--bg);white-space:normal}
+  .cx-nitem{position:relative;min-width:0;min-height:44px;padding:6px 0;text-align:center;
+    font-size:clamp(11px,3.1vw,13px);overflow-wrap:anywhere}
+  .cx-nav .cx-bsum,.cx-full-title{display:none}
+  .cx-short-title{display:inline}
+  .cx-nav .cx-bchg{position:absolute;top:4px;right:4px;width:6px;height:6px;overflow:hidden;
+    border-radius:50%;background:#ffba67;text-indent:12px;white-space:nowrap}
+  .cx-pane :focus{scroll-margin-top:40px}
 }
+@media (max-width:359px){.cx-nav .cx-btitle{letter-spacing:-.45px}}
 @media (max-width:660px){
   .wrap{padding:12px 14px 86px}
   .card{padding:14px 14px}
@@ -1315,12 +1336,17 @@ button.small.mon-filter-toggle,.mon-filter-toggle{display:none;flex:none}
 .mon-svc-group[open]>summary{background:var(--hover);border-bottom:1px solid var(--card-border)}
 .mon-svc-group>summary .mon-title-row::before{content:"▸";color:var(--muted);font-size:12px;margin-right:2px;transition:transform .12s}
 .mon-svc-group[open]>summary .mon-title-row::before{content:"▾";color:var(--accent)}
-.mon-route-chip{display:inline-flex;align-items:center;gap:5px;max-width:100%;padding:3px 8px;border-radius:6px;background:rgba(255,255,255,.04);border:1px solid var(--line);color:var(--text);font-size:12px;font-family:var(--font-mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mon-route-chip{display:inline-flex;align-items:center;flex-wrap:wrap;gap:2px 7px;max-width:100%;color:var(--text);font-size:13px;line-height:1.45;overflow-wrap:anywhere}
 .mon-route-group{color:var(--accent)}
-.mon-route-arrow{color:var(--muted)}
-.mon-route-chip.direct{color:#38bdf8;border-color:rgba(56,189,248,.3)}
+.mon-route-arrow{color:var(--muted);white-space:nowrap}
+.mon-route-chip.direct{color:#38bdf8}
 .mon-route-chip.reject{color:var(--muted)}
-@media (max-width:640px){.mon-route-chip{white-space:normal;word-break:break-word;font-size:11.5px}}
+@media (max-width:760px){
+  .mon-svc-group>summary{display:block;padding:9px 10px}
+  .mon-svc-group .mon-title-row{gap:7px;overflow-wrap:anywhere}
+  .mon-svc-group .mon-title-row .mon-pill{white-space:normal;max-width:100%;padding:2px 8px}
+  .mon-svc-group .mon-route-chip{display:flex;margin-top:5px}
+}
 .mon-svc-icon{flex:0 0 20px;width:20px;height:20px}
 .mon-svc-target{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 14px;border-top:1px solid var(--hairline);background:var(--control);flex-wrap:wrap}
 .mon-svc-route-bar+.mon-svc-target{border-top:0}

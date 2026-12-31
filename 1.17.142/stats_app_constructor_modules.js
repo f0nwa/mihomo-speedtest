@@ -369,6 +369,8 @@ export function createLayout(activeNum) {
   root.appendChild(nav); root.appendChild(pane);
   var items = [];   // {num, btn, panel}
   var active = activeNum;
+  var positions = Object.create(null);
+  var compactTitles = { 4: 'Домены', 5: 'Исключения', 6: 'Группы', 7: 'Правила' };
 
   function show() {
     items.forEach(function (it) {
@@ -384,6 +386,11 @@ export function createLayout(activeNum) {
     btn.type = 'button';
     var text = el('span', 'cx-ntext');
     var ttl = el('span', 'cx-btitle', title);
+    if (compactTitles[num]) {
+      ttl.textContent = '';
+      ttl.appendChild(el('span', 'cx-full-title', title));
+      ttl.appendChild(el('span', 'cx-short-title', compactTitles[num]));
+    }
     var sum = el('span', 'cx-bsum', '');
     text.appendChild(ttl); text.appendChild(sum);
     var chg = el('span', 'cx-bchg', 'изменён'); chg.hidden = true;
@@ -401,7 +408,20 @@ export function createLayout(activeNum) {
     items.splice(at, 0, it);
     nav.insertBefore(btn, nav.children[at] || null);
     pane.insertBefore(panel, pane.children[at] || null);
-    function select() { active = num; show(); }
+    function select() {
+      if (active === num) { return; }
+      var compact = window.matchMedia('(max-width: 940px)').matches;
+      if (compact) { positions[active] = window.scrollY; }
+      active = num;
+      show();
+      if (compact) {
+        // При первом открытии оставляем видимым начало модуля под сеткой.
+        var top = root.getBoundingClientRect().top + window.scrollY;
+        var header = parseFloat(getComputedStyle(nav).top) || 0;
+        var first = Math.min(window.scrollY, Math.max(0, top - header));
+        window.scrollTo(0, positions[num] == null ? first : positions[num]);
+      }
+    }
     btn.addEventListener('click', select);
     show();
     return {

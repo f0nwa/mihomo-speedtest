@@ -36,10 +36,10 @@ export var NAV_LAYOUT = [
     { path: '/services/tools', label: 'Инструменты', title: 'Сервисы: Инструменты' }
   ] },
   { id: 'nodes', title: 'Ноды', pages: [
-    { path: '/nodes', label: 'Замеры скорости', title: 'Ноды: Замеры скорости' },
-    { path: '/nodes/summary', label: 'По провайдерам', title: 'Ноды: По провайдерам' },
-    { path: '/nodes/history', label: 'История прогонов', title: 'Ноды: История прогонов' },
-    { path: '/nodes/online', label: 'Онлайн и подписки', title: 'Ноды: Онлайн и подписки' }
+    { path: '/nodes', label: 'Замеры скорости', mobileLabel: 'Замеры', title: 'Ноды: Замеры скорости' },
+    { path: '/nodes/summary', label: 'По провайдерам', mobileLabel: 'Провайдеры', title: 'Ноды: По провайдерам' },
+    { path: '/nodes/history', label: 'История прогонов', mobileLabel: 'История', title: 'Ноды: История прогонов' },
+    { path: '/nodes/online', label: 'Онлайн и подписки', mobileLabel: 'Онлайн', title: 'Ноды: Онлайн и подписки' }
   ] },
   { id: 'config', title: 'Конфиг', pages: [
     { path: '/config', label: 'Конструктор', title: 'Конфиг: Конструктор' },
@@ -178,8 +178,14 @@ function renderSubNav(section, page) {
     return null;
   }
   var active = null;
+  subNav.dataset.count = String(section.pages.length);
   section.pages.forEach(function (pg) {
-    var a = el('a', null, pg.label);
+    var a = el('a', null, pg.mobileLabel ? null : pg.label);
+    if (pg.mobileLabel) {
+      a.appendChild(el('span', 'subnav-full', pg.label));
+      a.appendChild(el('span', 'subnav-short', pg.mobileLabel));
+      a.setAttribute('aria-label', pg.label);
+    }
     a.href = pg.path;
     a.setAttribute('data-link', '');
     if (pg === page) {
