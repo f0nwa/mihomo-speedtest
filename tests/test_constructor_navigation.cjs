@@ -34,6 +34,13 @@ async function check(browser, width) {
   assert.equal(await buttons.nth(1).locator('.cx-bchg').isVisible(), true);
   assert.equal(await buttons.nth(1).locator('.cx-bsum').isVisible(), !mobile);
   if (mobile) {
+    const pane = await page.locator('.cx-pane').boundingBox();
+    for (const start of [0, 4]) {
+      const left = await buttons.nth(start).boundingBox();
+      const right = await buttons.nth(start + 3).boundingBox();
+      assert.equal(left.x, pane.x, 'Левый край при ширине ' + width);
+      assert.equal(right.x + right.width, pane.x + pane.width, 'Правый край при ширине ' + width);
+    }
     // Клик по видимой кнопке без автоматической прокрутки локатора Playwright.
     async function click(index) {
       const box = await buttons.nth(index).boundingBox();
@@ -62,7 +69,7 @@ async function check(browser, width) {
 (async () => {
   const browser = await chromium.launch({executablePath:process.env.CHROMIUM_PATH});
   try {
-    for (const width of [320, 360, 393, 430, 760, 940, 941, 1366]) await check(browser, width);
+    for (const width of [320, 359, 360, 375, 393, 430, 760, 940, 941, 1366]) await check(browser, width);
     console.log('OK test_constructor_navigation');
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });
