@@ -61,6 +61,9 @@ const code = src.slice(start, end)
 const fn = new Function(code + '\nreturn { NAV_LAYOUT, PATH_ALIASES, canonicalPath, findNavPage, buildZashboardUrl };');
 const { NAV_LAYOUT, PATH_ALIASES, canonicalPath, findNavPage, buildZashboardUrl } = fn();
 
+assert.deepStrictEqual(findNavPage('/nodes').section.pages.map(p => p.mobileLabel),
+  ['Замеры', 'Провайдеры', 'История', 'Онлайн']);
+assert.strictEqual(findNavPage('/nodes/online').page.label, 'Онлайн и подписки');
 assert.strictEqual(NAV_LAYOUT.length, 7, 'должно быть 7 разделов');
 assert.strictEqual(PATH_ALIASES['/diag'], '/services/tools');
 assert.strictEqual(PATH_ALIASES['/monitoring/diag'], '/services/tools');
