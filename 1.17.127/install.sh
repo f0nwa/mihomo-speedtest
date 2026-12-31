@@ -26,7 +26,7 @@ PROJECT_TOOLS="migrate_config.sh migrate_config.awk config_diff.awk install.sh u
 # в main() (было два отдельных списка с двумя разными файлами-часовыми -
 # см. CHANGELOG: install.sh не замечал недостающий migrate_config.sh,
 # т.к. триггер смотрел только на version_check.sh/speedtest2.sh).
-ALL_PROJECT_FILES="$PROJECT_TOOLS speedtest2.sh prep.awk render_stats.awk stats_cgi.sh stats_local_dns.sh stats_run.sh stats_update.sh stats_config.sh stats_xkeen.sh stats_diag.sh diag.awk stats_components.sh stats_constructor.sh stats_httpd.py stats_files.py stats_auth.py stats_auth.sh stats_index.html stats_style.css stats_app.js stats_app_core.js stats_app_activity.js stats_app_stats.js stats_app_settings.js stats_app_updates.js stats_app_log.js stats_app_config.js stats_app_xkeen.js stats_app_files.js stats_app_diag.js stats_app_monitoring.js stats_app_components.js stats_app_constructor.js stats_app_constructor_model.js stats_app_constructor_modules.js stats_app_constructor_modules_model.js stats_codemirror.js stats_codemirror.css node_stats_update.awk sub_convert.awk render_progress.awk stats_service.sh stats_init.sh"
+ALL_PROJECT_FILES="$PROJECT_TOOLS speedtest2.sh prep.awk render_stats.awk stats_cgi.sh stats_local_dns.sh stats_run.sh stats_update.sh stats_config.sh stats_xkeen.sh stats_diag.sh diag.awk stats_components.sh stats_constructor.sh stats_httpd.py stats_files.py stats_auth.py stats_auth.sh stats_index.html stats_style.css stats_app.js stats_app_core.js stats_app_activity.js stats_app_stats.js stats_app_settings.js stats_app_updates.js stats_app_log.js stats_app_config.js stats_app_xkeen.js stats_app_files.js stats_app_diag.js stats_app_monitoring.js stats_app_backups.js stats_app_components.js stats_app_constructor.js stats_app_constructor_model.js stats_app_constructor_modules.js stats_app_constructor_modules_model.js stats_codemirror.js stats_codemirror.css node_stats_update.awk sub_convert.awk render_progress.awk stats_service.sh stats_init.sh"
 INSTALLED_SCRIPT=${INSTALLED_SCRIPT:-$DIR/speedtest2.sh}
 STATS_SERVICE_DEST=${STATS_SERVICE_DEST:-$DIR/stats_service.sh}
 INITD_DIR=${INITD_DIR:-/opt/etc/init.d}
@@ -1545,7 +1545,7 @@ install_files() {
   atomic_install "$SELFDIR/stats_index.html" "$DIR/stats_index.html" || return 1
   atomic_install "$SELFDIR/stats_style.css" "$DIR/stats_style.css" || return 1
   atomic_install "$SELFDIR/stats_app.js" "$DIR/stats_app.js" || return 1
-  for m in core activity stats settings updates log config xkeen diag monitoring components constructor constructor_model constructor_modules constructor_modules_model; do
+  for m in core activity stats settings updates log config xkeen diag monitoring backups components constructor constructor_model constructor_modules constructor_modules_model; do
     atomic_install "$SELFDIR/stats_app_$m.js" "$DIR/stats_app_$m.js" || return 1
   done
   # stats_codemirror.js/.css - вендоренный CodeMirror 5 для вкладки "Конфиг".
@@ -1595,6 +1595,17 @@ install_files() {
         atomic_install "$SELFDIR/$mon_f" "$DIR/monitoring/$mon_f" || return 1
       fi
     done
+  fi
+  if [ -f "$SELFDIR/backup/backup_archive.py" ] || [ -f "$SELFDIR/backup_archive.py" ]; then
+    mkdir -p "$DIR/backup" 2>/dev/null || return 1
+    for bak_f in backup_archive.py backup_storage.py backup_scheduler.py backup_restore.py backup_cli.py backup_api.py backup_restore.sh; do
+      if [ -f "$SELFDIR/backup/$bak_f" ]; then
+        atomic_install "$SELFDIR/backup/$bak_f" "$DIR/backup/$bak_f" || return 1
+      elif [ -f "$SELFDIR/$bak_f" ]; then
+        atomic_install "$SELFDIR/$bak_f" "$DIR/backup/$bak_f" || return 1
+      fi
+    done
+    [ -f "$DIR/backup/backup_restore.sh" ] && chmod +x "$DIR/backup/backup_restore.sh"
   fi
   # Символическая ссылка mihomo-speedtest ставится отдельным подшагом в
   # main() (ensure_mihomo_speedtest_symlink) - после галочки файлов.

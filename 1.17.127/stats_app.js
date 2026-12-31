@@ -18,6 +18,7 @@ import { renderXkeen, stopXkeenPolling, xkeenDirty } from './app-xkeen.js';
 import { filesDirty, renderFiles, stopFiles } from './app-files.js';
 import { renderDiag, stopDiagPolling } from './app-diag.js';
 import { renderMonitoring, resetMonitoringFilters, stopMonitoringPolling, switchMonitoringView } from './app-monitoring.js';
+import { renderBackups } from './app-backups.js';
 
 // Меню в два уровня по образцу Oh My Boot (internal/control/nav.go): разделы в
 // шапке (#mainNav, ссылки с data-section в stats_index.html), у раздела с
@@ -57,8 +58,9 @@ export var NAV_LAYOUT = [
     { path: '/settings/monitoring', label: 'Мониторинг' },
     { path: '/settings/notifications', label: 'Уведомления' },
     { path: '/files', label: 'Файлы' },
+    { path: '/settings/backups', label: 'Бэкапы', title: 'Система: Бэкапы' },
     { path: '/updates', label: 'Обновления', badge: 'updates' },
-    { path: '/settings/access', label: 'Доступ' }
+    { path: '/settings/access', label: 'Адреса' }
   ] }
 ];
 
@@ -262,6 +264,7 @@ function render(path) {
   else if (path === '/settings') { renderSettings(); }
   else if (path === '/settings/monitoring') { renderSettingsMonitoring(); }
   else if (path === '/settings/notifications') { renderSettingsNotifications(); }
+  else if (path === '/settings/backups') { renderBackups(); }
   else if (path === '/settings/access') { renderSettingsAccess(); }
   else if (path === '/log') { renderLog(); }
   else if (path === '/log/monitoring') { renderMonitoringLog(); }
