@@ -233,8 +233,23 @@ function openDestinationDialog(existing, onSave) {
   foot.appendChild(saveBtn);
   form.appendChild(foot);
 
+  function destSnap() {
+    var dyn = Object.keys(dynInputs).sort().map(function (k) { return [k, dynInputs[k].value]; });
+    return JSON.stringify([nameInp.value, typeSel.value, enSw.input.checked, keepInp.value, pathInp.value, dyn]);
+  }
+  var savedDest = isEdit ? destSnap() : '';
+  function syncDestSave() {
+    if (isEdit) { saveBtn.disabled = destSnap() === savedDest; }
+  }
+  if (isEdit) {
+    form.addEventListener('input', syncDestSave);
+    form.addEventListener('change', syncDestSave);
+    syncDestSave();
+  }
+
   form.addEventListener('submit', function (ev) {
     ev.preventDefault();
+    if (saveBtn.disabled) { return; }
     var settings = {};
     Object.keys(dynInputs).forEach(function (k) {
       settings[k] = dynInputs[k].value;
@@ -710,6 +725,7 @@ function drawBackupsPage(state, alive) {
       passInp.value = '';
       passInp.placeholder = 'Фраза сохранена';
       passOut.textContent = 'Новая фраза (сохраните в надёжном месте): ' + r.passphrase;
+      markEncEnabledSaved();
     })['catch'](function (err) {
       passOut.textContent = 'Ошибка: ' + (err.message || err);
     });
@@ -808,9 +824,44 @@ function drawBackupsPage(state, alive) {
   saveOptsBtn.type = 'submit';
   optsForm.appendChild(saveOptsBtn);
 
+  function optsSnapArr() {
+    return [
+      etcSw.input.checked,
+      monSw.input.checked,
+      extraTa.value,
+      encSw.input.checked,
+      passInp.value,
+      modeSel.value,
+      hourInp.value,
+      minInp.value,
+      wdSel.value,
+      cronInp.value,
+      ntfErrSw.input.checked,
+      ntfOkSw.input.checked
+    ];
+  }
+  function optsSnap() { return JSON.stringify(optsSnapArr()); }
+  var savedOpts = optsSnap();
+  var savingOpts = false;
+  function syncOptsSave() { saveOptsBtn.disabled = savingOpts || optsSnap() === savedOpts; }
+  function markEncEnabledSaved() {
+    try {
+      var arr = JSON.parse(savedOpts);
+      arr[3] = true;
+      arr[4] = '';
+      savedOpts = JSON.stringify(arr);
+    } catch (_) {}
+    syncOptsSave();
+  }
+  optsForm.addEventListener('input', syncOptsSave);
+  optsForm.addEventListener('change', syncOptsSave);
+  syncOptsSave();
+
   optsForm.addEventListener('submit', function (ev) {
     ev.preventDefault();
-    saveOptsBtn.disabled = true;
+    if (savingOpts || saveOptsBtn.disabled) { return; }
+    savingOpts = true;
+    syncOptsSave();
     var extra = extraTa.value.split('\n').map(function (s) { return s.trim(); }).filter(Boolean);
     var patch = {
       include_entware_etc: etcSw.input.checked,
@@ -835,9 +886,12 @@ function drawBackupsPage(state, alive) {
     };
     persistConfig(patch, optsMsg, 'Настройки резервного копирования сохранены.').then(function () {
       passInp.value = '';
-      saveOptsBtn.disabled = false;
+      savingOpts = false;
+      savedOpts = optsSnap();
+      syncOptsSave();
     }, function () {
-      saveOptsBtn.disabled = false;
+      savingOpts = false;
+      syncOptsSave();
     });
   });
 
