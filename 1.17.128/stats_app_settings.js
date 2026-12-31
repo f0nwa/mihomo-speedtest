@@ -747,48 +747,96 @@ function buildResetStatsCard() {
   return c;
 }
 
-function buildLocalDnsCard(options) {
-  var c = card(options.title);
-  c.appendChild(el('p', 'hint', 'Имя работает для устройств, которые используют DNS Keenetic. Настройки DHCP панель не меняет.'));
-  var label = el('label', 'field switch-row');
+var ACCESS_GUIDE_STEPS = [
+  ['Работает через DNS Keenetic.', 'Имена .home.arpa разрешаются только на устройствах, которые используют DNS роутера.'],
+  ['DHCP не изменяется.', 'Если в сегменте Home выдан сторонний DNS (например, AdGuard Home), панель покажет предупреждение.'],
+  ['Короткие адреса в сети.', 'Вместо IP роутера можно открывать speedtest.home.arpa и mi.home.arpa.'],
+  ['Связка с шапкой.', 'Если открыть панель по speedtest.home.arpa, кнопка Zashboard в шапке поведёт на mi.home.arpa.']
+];
+
+function buildAccessGuideSteps() {
+  var list = el('ol', 'settings-steps');
+  ACCESS_GUIDE_STEPS.forEach(function (item, idx) {
+    var li = el('li');
+    li.appendChild(el('span', 'settings-step-n', String(idx + 1)));
+    var body = el('div');
+    body.appendChild(el('strong', null, item[0]));
+    body.appendChild(document.createTextNode(' ' + item[1]));
+    li.appendChild(body);
+    list.appendChild(li);
+  });
+  return list;
+}
+
+function buildLocalDnsPanel(options, onState) {
+  var panel = el('div', 'addr-panel');
+  var top = el('div');
+  var head = el('div', 'addr-panel-head');
+  var label = el('label', 'addr-switch-lbl');
   var input = document.createElement('input');
   input.type = 'checkbox';
   input.setAttribute('role', 'switch');
   input.disabled = true;
   label.appendChild(input);
-  label.appendChild(el('span', null, 'Включить ' + options.name));
-  c.appendChild(label);
-  var status = el('p', 'hint', 'Проверяем DNS Keenetic...');
-  var link = el('a');
+  var copy = el('span');
+  copy.appendChild(el('span', 'addr-title', options.title));
+  copy.appendChild(el('span', 'addr-domain', options.name));
+  label.appendChild(copy);
+  head.appendChild(label);
+
+  var pill = el('span', 'mon-pill mon-pill-muted', 'Проверка...');
+  head.appendChild(pill);
+  top.appendChild(head);
+  panel.appendChild(top);
+
+  var bottom = el('div', 'addr-panel-foot');
+  var status = el('p', 'addr-status', 'Проверяем DNS Keenetic...');
+  var link = el('a', 'addr-link-box');
   link.target = '_blank';
   link.rel = 'noopener';
-  var linkRow = el('p', 'hint');
+  var linkRow = el('div', 'addr-link-row');
   linkRow.hidden = true;
   linkRow.appendChild(link);
   var message = el('p', 'hint');
-  c.appendChild(status);
-  c.appendChild(linkRow);
-  c.appendChild(message);
+  message.hidden = true;
+  bottom.appendChild(status);
+  bottom.appendChild(linkRow);
+  bottom.appendChild(message);
+  panel.appendChild(bottom);
+
   var alive = viewGuard();
 
   function showState(data) {
     input.checked = !!data.enabled;
     input.disabled = false;
     if (data.enabled && data.available && data.url) {
+      pill.className = 'mon-pill mon-pill-ok';
+      pill.textContent = 'Включено';
+      status.className = 'addr-status';
       status.textContent = options.enabledText;
       link.href = data.url;
-      link.textContent = data.url;
+      link.textContent = data.url + ' ↗';
       linkRow.hidden = false;
     } else {
       linkRow.hidden = true;
       if (data.enabled) {
+        pill.className = 'mon-pill mon-pill-warn';
+        pill.textContent = 'Недоступно';
+        status.className = 'addr-status warn';
         status.textContent = 'Запись сохранена, но имя сейчас недоступно: ' + (data.reason || 'проверьте DNS Keenetic');
       } else if (data.available) {
+        pill.className = 'mon-pill mon-pill-muted';
+        pill.textContent = 'Выключено';
+        status.className = 'addr-status';
         status.textContent = 'Имя можно включить для домашней сети.';
       } else {
-        status.textContent = 'Имя сейчас недоступно: ' + (data.reason || 'проверьте DNS Keenetic');
+        pill.className = 'mon-pill mon-pill-warn';
+        pill.textContent = 'Недоступно';
+        status.className = 'addr-status warn';
+        status.textContent = data.reason || 'Проверьте DNS Keenetic.';
       }
     }
+    if (onState) { onState(data); }
   }
 
   var dnsCache = readings.localDns || (readings.localDns = {});
@@ -802,13 +850,18 @@ function buildLocalDnsCard(options) {
   })['catch'](function (err) {
     if (!alive()) { return; }
     if (!dnsCache[options.endpoint]) {
+      pill.className = 'mon-pill mon-pill-err';
+      pill.textContent = 'Ошибка';
+      status.className = 'addr-status';
       status.textContent = 'Не удалось проверить локальное имя: ' + err.message;
+      if (onState) { onState(null); }
     }
   });
 
   input.addEventListener('change', function () {
     var requested = input.checked;
     input.disabled = true;
+    message.hidden = true;
     message.textContent = '';
     fetchJson(options.endpoint, { method: 'POST', body: new URLSearchParams({ enabled: requested ? '1' : '0' }) }).then(function (data) {
       dnsCache[options.endpoint] = data;
@@ -818,15 +871,17 @@ function buildLocalDnsCard(options) {
       message.textContent = data.ok
         ? (requested ? 'Локальное имя включено.' : 'Локальное имя отключено.')
         : (data.reason || 'Не удалось изменить локальное имя.');
+      message.hidden = false;
     })['catch'](function (err) {
       if (!alive()) { return; }
       input.checked = !requested;
       input.disabled = false;
       message.className = 'msg-err';
       message.textContent = 'Не удалось изменить локальное имя: ' + err.message;
+      message.hidden = false;
     });
   });
-  return c;
+  return panel;
 }
 
 export function renderSettings(justSavedMsg) {
@@ -869,22 +924,112 @@ export function renderSettings(justSavedMsg) {
   });
 }
 
-// Страница «Система -> Доступ» (/settings/access): локальные имена
+// Страница «Система -> Адреса» (/settings/access): локальные имена
 // панели и Zashboard в домашней сети через DNS Keenetic.
 export function renderSettingsAccess() {
   clearApp();
-  app.appendChild(buildLocalDnsCard({
-    title: 'Локальное имя панели',
+  var layout = el('div', 'settings-layout addr-settings-layout');
+  var mainCol = el('div', 'settings-main');
+  var asideCol = el('aside', 'settings-aside');
+
+  var mainCard = card('Локальные имена');
+  mainCard.appendChild(el('p', 'hint', 'Короткие адреса в домашней сети через DNS Keenetic. Настройки DHCP панель не меняет.'));
+  var grid = el('div', 'addr-grid');
+
+  var summaryCard = el('section', 'card');
+  var sumHead = el('div', 'addr-summary-head');
+  sumHead.appendChild(el('h2', null, 'Сводка'));
+  var dnsPill = el('span', 'mon-pill mon-pill-muted', 'Проверка...');
+  sumHead.appendChild(dnsPill);
+  summaryCard.appendChild(sumHead);
+
+  var dl = el('dl', 'settings-summary-list');
+  dl.appendChild(el('dt', null, 'Панель'));
+  var ddPanel = el('dd', null, '...');
+  dl.appendChild(ddPanel);
+  dl.appendChild(el('dt', null, 'Zashboard'));
+  var ddZash = el('dd', null, '...');
+  dl.appendChild(ddZash);
+  dl.appendChild(el('dt', null, 'DNS Keenetic'));
+  var ddDns = el('dd', null, '...');
+  dl.appendChild(ddDns);
+  summaryCard.appendChild(dl);
+
+  var states = { panel: undefined, zash: undefined };
+  function syncSummary() {
+    var p = states.panel;
+    var z = states.zash;
+    if (p) {
+      ddPanel.textContent = p.enabled && p.available ? 'speedtest.home.arpa' : (p.enabled ? 'Недоступно' : 'Выключено');
+      ddPanel.className = p.enabled && p.available ? 'ok' : (p.enabled ? 'warn' : '');
+    } else if (p === null) {
+      ddPanel.textContent = 'Ошибка';
+      ddPanel.className = 'warn';
+    }
+    if (z) {
+      ddZash.textContent = z.enabled && z.available ? 'mi.home.arpa' : (z.enabled ? 'Недоступно' : 'Выключено');
+      ddZash.className = z.enabled && z.available ? 'ok' : (z.enabled ? 'warn' : '');
+    } else if (z === null) {
+      ddZash.textContent = 'Ошибка';
+      ddZash.className = 'warn';
+    }
+    var known = [p, z].filter(function (x) { return x && typeof x === 'object'; });
+    if (!known.length) {
+      if (p === null || z === null) {
+        dnsPill.className = 'mon-pill mon-pill-err';
+        dnsPill.textContent = 'Ошибка';
+        ddDns.textContent = 'Не проверен';
+        ddDns.className = 'warn';
+      }
+      return;
+    }
+    var ready = known.some(function (x) { return !!x.available; });
+    dnsPill.className = 'mon-pill ' + (ready ? 'mon-pill-ok' : 'mon-pill-warn');
+    dnsPill.textContent = ready ? 'DNS готов' : 'Другой DNS';
+    ddDns.textContent = ready ? 'Доступен' : 'Не используется';
+    ddDns.className = ready ? 'ok' : 'warn';
+  }
+
+  grid.appendChild(buildLocalDnsPanel({
+    title: 'Панель Mihomo-Speedtest',
     name: 'speedtest.home.arpa',
     endpoint: '/api/local-dns',
     enabledText: 'Имя включено. Порт взят из настройки веб-службы.'
-  }));
-  app.appendChild(buildLocalDnsCard({
-    title: 'Локальное имя Zashboard',
+  }, function (data) { states.panel = data; syncSummary(); }));
+
+  grid.appendChild(buildLocalDnsPanel({
+    title: 'Zashboard',
     name: 'mi.home.arpa',
     endpoint: '/api/mihomo-local-dns',
     enabledText: 'Имя включено. Zashboard доступен на порту 9090.'
-  }));
+  }, function (data) { states.zash = data; syncSummary(); }));
+
+  mainCard.appendChild(grid);
+  mainCol.appendChild(mainCard);
+
+  asideCol.appendChild(summaryCard);
+  var desktopGuide = el('section', 'card settings-desktop-guide');
+  var guideH = el('h2', null, 'Как работают локальные имена');
+  guideH.style.fontSize = '15px';
+  desktopGuide.appendChild(guideH);
+  desktopGuide.appendChild(buildAccessGuideSteps());
+  asideCol.appendChild(desktopGuide);
+
+  var mobileGuide = el('details', 'card settings-fold settings-mobile-guide');
+  var sum = el('summary');
+  var left = el('span', 'sum-left');
+  left.appendChild(el('span', null, 'Как работают локальные имена'));
+  sum.appendChild(left);
+  sum.appendChild(el('span', 'sum-meta', '4 шага'));
+  mobileGuide.appendChild(sum);
+  var gBody = el('div', 'settings-adv-body');
+  gBody.appendChild(buildAccessGuideSteps());
+  mobileGuide.appendChild(gBody);
+
+  layout.appendChild(mainCol);
+  layout.appendChild(asideCol);
+  app.appendChild(layout);
+  app.appendChild(mobileGuide);
 }
 
 // Страница «Система -> Мониторинг» (/settings/monitoring): управление
