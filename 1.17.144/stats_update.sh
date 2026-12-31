@@ -349,8 +349,9 @@ config_schema_json() {
 }
 
 cmd_status() {
-  printf '{"last_check":%s,"job":%s,"log":%s,"config_schema":%s}\n' \
-    "$(read_json_or_null "$LAST_CHECK_FILE")" "$(read_json_or_null "$JOB_FILE")" "$(read_job_log_json "$JOB_LOG")" \
+  cs_tag=$(sed -n 's/^RELEASE_TAG=\([A-Za-z0-9_.-]*\)$/\1/p' "${UPDATE_STATE_DIR:-$DIR/.update}/installed-manifest.txt" 2>/dev/null | head -n 1) || cs_tag=
+  printf '{"installed_tag":"%s","last_check":%s,"job":%s,"log":%s,"config_schema":%s}\n' \
+    "$cs_tag" "$(read_json_or_null "$LAST_CHECK_FILE")" "$(read_json_or_null "$JOB_FILE")" "$(read_job_log_json "$JOB_LOG")" \
     "$(config_schema_json)"
 }
 
@@ -468,6 +469,10 @@ cmd_apply_worker() {
   set -- "$@" --format=json
   caw_out=$STATS_UPDATE_RUNTIME_DIR/.apply-out.$$
   if sh "$UPDATE_SCRIPT" "$@" > "$caw_out" 2>>"$JOB_LOG"; then
+    # Резервная копия отката хранится отдельно. Ошибка очистки не отменяет установку.
+    if ! sh "$UPDATE_SCRIPT" --discard-plan "$caw_plan_id" > /dev/null 2>>"$JOB_LOG"; then
+      echo 'Не удалось убрать использованный план из /tmp.' >> "$JOB_LOG"
+    fi
     write_job done apply "" null null null "$caw_cl" "$caw_cc" "$(cat "$caw_out")" null
   else
     caw_errline="\"$(json_escape_line "$(capture_stderr_line "$JOB_LOG")")\""
@@ -503,7 +508,10 @@ cmd_discard() {
   cd_err=$STATS_UPDATE_RUNTIME_DIR/.discard-err.$$
   if sh "$UPDATE_SCRIPT" --discard-plan "$cd_plan_id" >/dev/null 2>"$cd_err"; then
     rm -f "$cd_err"
-    rm -f "$JOB_FILE"
+    if grep -q '"action":"prepare","state":"done"' "$JOB_FILE" 2>/dev/null &&
+       grep -q '"plan_id":"'"$cd_plan_id"'"' "$JOB_FILE"; then
+      rm -f "$JOB_FILE"
+    fi
     return 0
   fi
   rm -f "$cd_err"

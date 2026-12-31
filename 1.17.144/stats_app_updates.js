@@ -56,10 +56,7 @@ export function refreshUpdatesBadge(force) {
     if (request !== badgeRequest) { return; }
     cachedUpdatesStatus = pair[0] || null;
     var lc = pair[0] && pair[0].last_check;
-    updatesBadgeOn = !!(lc && lc.ok && lc.plan && lc.plan.files &&
-      lc.plan.files.some(function (f) {
-        return f.state === 'new' || f.state === 'modified' || f.state === 'changed' || f.state === 'missing';
-      })) || componentsAvailable(pair[1]);
+    updatesBadgeOn = updateAvailable(lc) || componentsAvailable(pair[1]);
     badgeTime = Date.now();
     applyUpdatesBadge();
   })['catch'](function () { /* Необязательная подсказка. */ }).then(function () {
@@ -85,13 +82,18 @@ export function stopUpdateJobPolling() {
 // а не молча висеть на «Выполняется...». Опрос при этом продолжается.
 function startUpdateJobPolling(onUpdate, onError) {
   stopUpdateJobPolling();
+  var pending = false;
   function tick() {
+    if (pending) { return; }
+    pending = true;
     fetchJson('/api/updates/status').then(function (data) {
-      onUpdate(data || {});
-    })['catch'](function (err) { if (onError) { onError(err); } });
+      pending = false;
+      if (timer === updateJobPollTimer) { onUpdate(data || {}); }
+    })['catch'](function (err) { pending = false; if (timer === updateJobPollTimer && onError) { onError(err); } });
   }
+  var timer = setInterval(tick, UPDATE_JOB_POLL_MS);
+  updateJobPollTimer = timer;
   tick();
-  updateJobPollTimer = setInterval(tick, UPDATE_JOB_POLL_MS);
 }
 
 // Мини консоль хода обновления (задача веб-редизайна раздела /updates,
@@ -131,16 +133,64 @@ function startApply(planId, confirmLocal, confirmConfig, container) {
   });
 }
 
-// По завершении prepare: если план не требует подтверждения - обновление
-// продолжается само (без отдельного экрана подтверждения, п.2 задачи
-// редизайна). Если есть локальные изменения и/или требуется миграция
-// config.yaml - операция останавливается, сообщение уходит в консоль, и
-// единственный путь вперёд - кнопка "Обновить принудительно" (решение,
-// согласованное с пользователем при обсуждении дизайна).
-function handlePrepareDone(job, container) {
+function sameRelease(expected, actual) {
+  return !!(expected && actual && expected.release_tag && expected.release_version &&
+    expected.release_tag === actual.release_tag && expected.release_version === actual.release_version);
+}
+
+function discardPrepared(job, container, after) {
+  var alive = viewGuard();
+  var body = new URLSearchParams();
+  body.set('plan_id', job.plan_id);
+  fetchJson('/api/updates/discard', { method: 'POST', body: body }).then(function (result) {
+    if (!alive()) { return; }
+    if (!result.ok) { throw new Error('Не удалось отменить подготовку'); }
+    cachedUpdatesStatus = null;
+    after();
+  })['catch'](function (err) {
+    if (alive()) { showFormMessage(container, err.message, 'err'); }
+  });
+}
+
+function handlePrepareDone(job, container, expected) {
   var plan = job.plan;
+  if (!plan || plan.prepared !== true || !job.plan_id || plan.plan_id !== job.plan_id || !plan.release_tag || !plan.release_version) {
+    showFormMessage(container, 'Не удалось подтвердить план. Установка остановлена.', 'err');
+    return;
+  }
+  var cancel = el('button', 'submit secondary', 'Отмена');
+  cancel.type = 'button';
+  cancel.onclick = function () {
+    cancel.disabled = true;
+    if (forceBtn) { forceBtn.disabled = true; }
+    if (resume) { resume.disabled = true; }
+    discardPrepared(job, container, renderUpdates);
+  };
+  // При возврате на страницу нет исходного выбора. Чужой план автоматически не применяем.
+  if (!expected) {
+    container.appendChild(el('p', 'hint', 'Подготовлена версия ' + plan.release_tag + '. Подтвердите установку.'));
+    var resume = el('button', 'submit', 'Обновить до ' + plan.release_tag);
+    resume.onclick = function () {
+      resume.remove(); cancel.remove();
+      handlePrepareDone(job, container, plan);
+    };
+    container.appendChild(resume);
+    container.appendChild(cancel);
+    return;
+  }
+  if (!sameRelease(expected, plan)) {
+    var alive = viewGuard();
+    discardPrepared(job, container, function () {
+      fetchJson('/api/updates/check', { method: 'POST' }).then(function () {
+        if (alive()) { renderUpdates(); refreshUpdatesBadge(true); }
+      })['catch'](function (err) {
+        if (alive()) { showFormMessage(container, 'Релиз изменился. ' + err.message, 'err'); }
+      });
+    });
+    return;
+  }
   var needsLocal = !!(plan && plan.overwrite_required);
-  var needsConfig = !!(job.config_diff !== null && plan && plan.config_migration && plan.config_migration.confirmation_required);
+  var needsConfig = !!(plan && plan.config_migration && plan.config_migration.confirmation_required);
   if (!needsLocal && !needsConfig) {
     startApply(job.plan_id, 0, 0, container);
     return;
@@ -152,13 +202,14 @@ function handlePrepareDone(job, container) {
   var forceBtn = el('button', 'submit secondary danger', 'Обновить принудительно');
   forceBtn.type = 'button';
   forceBtn.addEventListener('click', function () {
-    forceBtn.disabled = true;
+    forceBtn.disabled = true; cancel.disabled = true;
     startApply(job.plan_id, needsLocal ? 1 : 0, needsConfig ? 1 : 0, container);
   });
   container.appendChild(forceBtn);
+  container.appendChild(cancel);
 }
 
-function renderUpdatesProgress(action) {
+function renderUpdatesProgress(action, expected) {
   var alive = viewGuard();
   clearApp();
   var c = card(action === 'prepare' ? 'Подготовка обновления' : 'Применение обновления');
@@ -179,20 +230,23 @@ function renderUpdatesProgress(action) {
     if (!job || job.action !== action) { return; }
     if (job.state === 'queued' || job.state === 'running') { return; }
     stopUpdateJobPolling();
-    if (job.state === 'error') {
+    if (job.state !== 'done') {
       status.className = 'msg-err'; status.textContent = 'Ошибка: ' + (job.error || 'неизвестная ошибка');
+      var back = el('button', 'submit secondary', 'К обновлениям');
+      back.onclick = function () { cachedUpdatesStatus = null; renderUpdates(); };
+      c.appendChild(back);
       return;
     }
     if (action === 'prepare') {
       status.className = 'msg-ok'; status.textContent = 'Подготовка завершена.';
-      handlePrepareDone(job, c);
+      handlePrepareDone(job, c, expected);
       return;
     }
     status.className = 'msg-ok'; status.textContent = 'Обновление применено. Страница сейчас перезагрузится с новой версией интерфейса...';
     // Пункт фидбека по макету: last_check.plan к этому моменту ещё
     // относится к состоянию ДО применения обновления, поэтому без
     // перепроверки раздел и бейдж продолжили бы показывать "есть
-    // обновление" до ручного "Проверить сейчас". Перепроверяем тем же
+    // обновление" до ручной проверки. Перепроверяем тем же
     // запросом, что и кнопка, и только потом перезагружаем страницу:
     // в браузере до сих пор работает СТАРЫЙ app.js/style.css, а новые
     // файлы веб-интерфейса подхватятся только перезагрузкой (сервер
@@ -238,24 +292,11 @@ function buildUpdateGuideSteps() {
   return list;
 }
 
-function buildUpdateGuideCards() {
-  var desktop = el('section', 'card settings-desktop-guide');
-  var h = el('h2', null, 'Как устроены обновления');
-  h.style.fontSize = '15px';
-  desktop.appendChild(h);
-  desktop.appendChild(buildUpdateGuideSteps());
-
-  var mobile = el('details', 'card settings-fold settings-mobile-guide');
-  var sum = el('summary');
-  var left = el('span', 'sum-left');
-  left.appendChild(el('span', null, 'Как устроены обновления'));
-  sum.appendChild(left);
-  sum.appendChild(el('span', 'sum-meta', '4 шага'));
-  mobile.appendChild(sum);
-  var body = el('div', 'settings-adv-body');
-  body.appendChild(buildUpdateGuideSteps());
-  mobile.appendChild(body);
-  return { desktop: desktop, mobile: mobile };
+function updateFold(title, child) {
+  var fold = el('details', 'upd-fold');
+  fold.appendChild(el('summary', null, title));
+  fold.appendChild(child);
+  return fold;
 }
 
 // Карточка «Настройки обновлений»: канал и частота проверки. Живёт в
@@ -264,8 +305,7 @@ function buildUpdateGuideCards() {
 // stats_cgi.sh) - остальные настройки не трогает.
 function buildUpdateSettingsCard(values) {
   var form = document.createElement('form');
-  form.className = 'card upd-settings-card';
-  form.appendChild(el('h2', null, 'Настройки обновлений'));
+  form.className = 'upd-settings-card';
   var fields = el('div', 'upd-aside-fields');
 
   var chanField = buildField('update_channel', values.update_channel);
@@ -339,7 +379,7 @@ function buildUpdateSettingsCard(values) {
       syncSave();
       if (snapshot() !== submitted) { return; }
       if (resp.ok) {
-        showFormMessage(form, 'Сохранено. Новый канал учтётся при следующей проверке или сразу по кнопке «Проверить сейчас».', 'ok');
+        showFormMessage(form, 'Сохранено. Канал изменится при следующей проверке.', 'ok');
         return;
       }
       var errs = resp.errors || {};
@@ -418,12 +458,20 @@ function buildReleaseNotesSection(lc, available) {
   return notesCard;
 }
 
+function updateAvailable(lc) {
+  return !!(lc && lc.ok && lc.plan && Array.isArray(lc.plan.files) &&
+    lc.plan.files.some(function (f) {
+      return f.state === 'new' || f.state === 'modified' || f.state === 'changed' || f.state === 'missing';
+    }));
+}
+
 export function renderUpdates() {
   stopProgressPolling();
   stopUpdateJobPolling();
   stopLogPolling();
   var alive = viewGuard();
   var usedCache = false;
+  var interacted = false;
   var initialJob = cachedUpdatesStatus && cachedUpdatesStatus.job;
   var hasFreshCache = !!(cachedUpdatesStatus && Date.now() - badgeTime < 60000 &&
     !(initialJob && (initialJob.state === 'queued' || initialJob.state === 'running')));
@@ -439,12 +487,8 @@ export function renderUpdates() {
       renderUpdatesProgress(job.action);
       return;
     }
-    // 'missing' - см. комментарий у refreshUpdatesBadge() выше.
-    var available = !!(lc && lc.ok && lc.plan && lc.plan.files &&
-      lc.plan.files.some(function (f) {
-        return f.state === 'new' || f.state === 'modified' || f.state === 'changed' || f.state === 'missing';
-      }));
-    var releaseLabel = lc && lc.ok && lc.plan ? (lc.plan.release_tag || lc.plan.release_version || '') : '';
+    var available = updateAvailable(lc);
+    var releaseLabel = available && lc.plan.release_tag;
     var channelVal = settings && settings.values && settings.values.update_channel ? String(settings.values.update_channel) : '';
     var cs = data.config_schema;
 
@@ -452,137 +496,101 @@ export function renderUpdates() {
     var mainCol = el('div', 'settings-main');
     var asideCol = el('aside', 'settings-aside');
 
-    // Одна карточка сверху с обеими кнопками рядом в шапке.
-    var summary = card('Обновления');
+    var summary = card();
     summary.classList.add('upd-hero-card');
-    var head = el('div', 'upd-card-head');
-    var headText = el('div', 'upd-card-head-text');
-    var titleEl = summary.querySelector('h2');
-    if (titleEl) {
-      var statusPill = null;
-      if (lc && lc.ok) {
-        statusPill = el('span', 'mon-pill ' + (available ? 'mon-pill-warn' : 'mon-pill-ok'),
-          available ? ('Доступна ' + releaseLabel) : 'Актуально');
-      } else if (lc) {
-        statusPill = el('span', 'mon-pill mon-pill-err', 'Ошибка проверки');
-      } else {
-        statusPill = el('span', 'mon-pill mon-pill-muted', 'Нет данных');
-      }
-      titleEl.appendChild(statusPill);
-      headText.appendChild(titleEl);
+    var head = el('div', 'upd-line');
+    head.appendChild(el('h2', null, 'Панель' + (data.installed_tag ? ' ' + data.installed_tag : '')));
+    head.appendChild(el('span', 'hint', channelVal));
+    summary.appendChild(head);
+    if (lc && !lc.ok) { summary.appendChild(el('p', 'msg-err', lc.error || 'Ошибка проверки')); }
+    var primary = el('button', 'submit upd-primary', releaseLabel ? 'Обновить до ' + releaseLabel :
+      (lc && !lc.ok ? 'Повторить проверку' : 'Проверить обновления'));
+    primary.type = 'button';
+    primary.setAttribute('aria-live', 'polite');
+    summary.appendChild(primary);
+    var footer = el('div', 'upd-line upd-footer');
+    var again = el('button', 'upd-again', '↻');
+    again.type = 'button';
+    again.setAttribute('aria-label', 'Проверить ещё раз');
+    if (releaseLabel) { footer.appendChild(again); }
+    var checked = lc && lc.checked_at ? String(lc.checked_at).slice(11, 16) : '';
+    var text = !lc ? 'Ещё не проверяли' : !lc.ok ? 'Ошибка проверки' :
+      !available ? 'Актуально' : 'Проверено';
+    var stamp = el('span', 'hint', text + (checked ? ' в ' + checked : ''));
+    stamp.title = lc && lc.checked_at || '';
+    footer.appendChild(stamp);
+    var info = el('div', 'upd-info');
+    if (lc && lc.checked_at) { info.appendChild(el('p', 'hint', 'Проверка · ' + lc.checked_at)); }
+    if (cs && cs.template && cs.applied != null) {
+      info.appendChild(el('p', 'hint', 'Схема конфига · ' + cs.applied +
+        (cs.available > cs.applied ? ' → ' + cs.available : '')));
     }
-    if (lc && lc.ok) {
-      // Одна короткая фраза по available (та же проверка, что показывает
-      // кнопку "Обновить"): либо доступна новая версия N, либо N уже
-      // установлена.
-      var versionMsg = 'Последняя проверка: ' + lc.checked_at + '. ' +
-        (available ? 'Доступна новая версия: ' : 'Установлена актуальная версия: ') +
-        releaseLabel + '.';
-      headText.appendChild(el('p', 'hint', versionMsg));
-    } else if (lc) {
-      headText.appendChild(el('p', 'msg-err', 'Последняя проверка не удалась: ' + (lc.error || '')));
-    } else {
-      headText.appendChild(el('p', 'hint', 'Проверок ещё не было.'));
+    if (job && job.action === 'apply' && job.state === 'done') {
+      info.appendChild(el('p', 'hint', 'Последнее обновление применено' + (job.finished_at ? ' ' + job.finished_at : '')));
+    } else if (job && job.action === 'apply' && job.state === 'error') {
+      summary.appendChild(el('p', 'msg-err', 'Последнее обновление не применено' + ' · ' + (job.error || 'неизвестная ошибка')));
     }
-    head.appendChild(headText);
+    var notes = buildReleaseNotesSection(lc, available);
+    if (notes) { info.appendChild(notes); }
+    var expand = el('button', 'upd-details', 'Подробности');
+    expand.type = 'button';
+    info.hidden = true;
+    expand.setAttribute('aria-expanded', 'false');
+    expand.onclick = function () {
+      info.hidden = !info.hidden;
+      expand.setAttribute('aria-expanded', String(!info.hidden));
+    };
+    footer.appendChild(expand);
+    summary.appendChild(footer);
+    summary.appendChild(info);
 
-    var row = el('div', 'upd-card-act');
-    var checkBtn = el('button', available ? 'submit secondary' : 'submit', 'Проверить сейчас');
-    checkBtn.type = 'button';
-    var updateBtn = el('button', 'submit', 'Обновить');
-    updateBtn.type = 'button';
-    // "Обновить" показывается только когда есть обновление (available);
-    // при актуальной версии и после неудачной проверки кнопки нет вовсе.
-    checkBtn.addEventListener('click', function () {
-      checkBtn.disabled = true; updateBtn.disabled = true;
-      fetchJson('/api/updates/check', { method: 'POST' }).then(function () { if (alive()) { renderUpdates(); } refreshUpdatesBadge(true); })
-        ['catch'](function (err) {
-          showFormMessage(summary, 'Не удалось проверить: ' + err.message, 'err');
-          checkBtn.disabled = false; updateBtn.disabled = false;
-        });
-    });
-    updateBtn.addEventListener('click', function () {
-      // Клик "Обновить" сразу запускает операцию, без отдельного экрана
-      // подтверждения - подготовка (prepare) сама переходит в применение
-      // (apply), если план не требует подтверждения (см. handlePrepareDone).
-      checkBtn.disabled = true; updateBtn.disabled = true;
-      fetchJson('/api/updates/prepare', { method: 'POST' }).then(function (resp) {
-        if (!alive()) { return; }
-        if (!resp.started) {
-          showFormMessage(summary, 'Уже выполняется другая операция обновления.', 'err');
-          checkBtn.disabled = false; updateBtn.disabled = false;
+    function check(install) {
+      if (primary.disabled) { return; }
+      interacted = true;
+      primary.disabled = again.disabled = true;
+      primary.textContent = 'Проверяем…';
+      fetchJson('/api/updates/check', { method: 'POST' }).then(function (fresh) {
+        if (!alive() || !summary.isConnected) { return; }
+        if (!fresh || !fresh.ok || !fresh.plan || !fresh.plan.release_tag || !fresh.plan.release_version || !Array.isArray(fresh.plan.files)) {
+          throw new Error(fresh && fresh.error || 'Не удалось проверить релиз');
+        }
+        if (!install || !updateAvailable(fresh) || !sameRelease(lc.plan, fresh.plan)) {
+          data.last_check = fresh;
+          drawUpdates(data, settings);
+          refreshUpdatesBadge(true);
           return;
         }
-        renderUpdatesProgress('prepare');
+        primary.textContent = 'Загружаем…';
+        return fetchJson('/api/updates/prepare', { method: 'POST' }).then(function (resp) {
+          if (!alive() || !summary.isConnected) { return; }
+          if (!resp.started) { throw new Error('Уже выполняется другая операция обновления.'); }
+          renderUpdatesProgress('prepare', fresh.plan);
+        });
       })['catch'](function (err) {
-        if (!alive()) { return; }
-        showFormMessage(summary, 'Не удалось начать подготовку: ' + err.message, 'err');
-        checkBtn.disabled = false; updateBtn.disabled = false;
+        if (!alive() || !summary.isConnected) { return; }
+        showFormMessage(summary, err.message, 'err');
+        primary.textContent = 'Повторить проверку';
+        primary.onclick = function () { check(false); };
+        primary.disabled = again.disabled = false;
       });
-    });
-    row.appendChild(checkBtn); if (available) { row.appendChild(updateBtn); }
-    head.appendChild(row);
-    summary.appendChild(head);
-
-    if (lc && !lc.ok && lc.diag) {
-      var diagBox = el('pre', 'hint', String(lc.diag));
-      diagBox.style.whiteSpace = 'pre-wrap';
-      summary.appendChild(diagBox);
     }
-
-    if (lc && lc.ok && releaseLabel) {
-      var meta = el('div', 'upd-meta-strip');
-      var verBlock = el('span', 'upd-meta-item');
-      verBlock.appendChild(document.createTextNode(available ? 'Релиз: ' : 'Версия: '));
-      verBlock.appendChild(el('strong', available ? 'upd-meta-warn' : null, String(releaseLabel)));
-      meta.appendChild(verBlock);
-      if (channelVal) {
-        meta.appendChild(el('span', 'upd-meta-sep', '·'));
-        var chItem = el('span', 'upd-meta-item');
-        chItem.appendChild(document.createTextNode('Канал: '));
-        chItem.appendChild(el('strong', null, channelVal));
-        meta.appendChild(chItem);
-      }
-      if (cs && cs.template && cs.applied !== null && cs.applied !== undefined) {
-        meta.appendChild(el('span', 'upd-meta-sep', '·'));
-        var scItem = el('span', 'upd-meta-item');
-        scItem.appendChild(document.createTextNode('Схема конфига: '));
-        var scText = cs.available !== null && cs.available > cs.applied
-          ? (cs.applied + ' → ' + cs.available)
-          : String(cs.applied);
-        scItem.appendChild(el('strong', cs.available !== null && cs.available > cs.applied ? 'upd-meta-warn' : null, scText));
-        meta.appendChild(scItem);
-      }
-      summary.appendChild(meta);
-    }
-
-    // Итог последнего применения (job.json живёт в /tmp до следующей
-    // операции или перезагрузки роутера): после автоматической
-    // перезагрузки страницы по окончании обновления пользователь сразу
-    // видит, что оно встало, или почему не встало.
-    if (job && job.action === 'apply' && job.state === 'done') {
-      summary.appendChild(el('p', 'msg-ok', 'Последнее обновление применено' +
-        (job.finished_at ? ' ' + job.finished_at : '') + '.'));
-    } else if (job && job.action === 'apply' && job.state === 'error') {
-      summary.appendChild(el('p', 'msg-err', 'Последнее обновление не применено' +
-        (job.finished_at ? ' (' + job.finished_at + ')' : '') + ': ' + (job.error || 'неизвестная ошибка')));
-    }
+    primary.onclick = function () { check(!!releaseLabel); };
+    again.onclick = function () { check(false); };
 
     mainCol.appendChild(summary);
     var configCard = buildConfigSchemaCard(cs);
     if (configCard) { mainCol.appendChild(configCard); }
     mainCol.appendChild(buildComponentsCard(function () { refreshUpdatesBadge(true); }));
-    var notesSection = buildReleaseNotesSection(lc, available);
-    if (notesSection) { mainCol.appendChild(notesSection); }
-
-    if (settings && settings.values) { asideCol.appendChild(buildUpdateSettingsCard(settings.values)); }
-    var guides = buildUpdateGuideCards();
-    asideCol.appendChild(guides.desktop);
-
+    var extras = card();
+    extras.classList.add('upd-extras');
+    if (settings && settings.values) {
+      extras.appendChild(updateFold('Настройки обновлений', buildUpdateSettingsCard(settings.values)));
+    }
+    extras.appendChild(updateFold('Справка', buildUpdateGuideSteps()));
+    asideCol.appendChild(extras);
     layout.appendChild(mainCol);
     layout.appendChild(asideCol);
     app.appendChild(layout);
-    app.appendChild(guides.mobile);
   }
 
   var prevSig = '';
@@ -601,6 +609,7 @@ export function renderUpdates() {
   }).then(function (pair) {
     if (!alive()) { return; }
     showRefresh(false);
+    if (interacted) { return; }
     var data = pair[0];
     var settings = pair[1];
     cachedUpdatesStatus = data || null;
@@ -611,7 +620,7 @@ export function renderUpdates() {
       drawUpdates(data, settings);
     }
   })['catch'](function (err) {
-    if (!alive()) { return; }
+    if (!alive() || interacted) { return; }
     showRefresh(false);
     if (!usedCache) { showError('Не удалось загрузить раздел обновлений: ', err); }
   });
