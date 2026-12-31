@@ -886,7 +886,7 @@ button.geo-chip:hover{border-color:var(--accent)}
 .cx-panel>.cx-bbody{padding:0;border-top:0}
 .cx-panel>.cx-bbody>.hint:first-child,.cx-panel .geo-panel>.hint:first-child{margin:0 0 14px;max-width:none}
 .cx-row input[type=text],.cx-row button,.cx-panel .xk-add input[type=text],.cx-panel .xk-add input[type=url],.cx-panel .xk-add select,.cx-panel .xk-add button{min-height:36px}
-@media (max-width:760px){.cx-layout{grid-template-columns:1fr}.cx-nav{position:static}}
+.cx-short-title{display:none}
 
 /* вкладка XKeen: блоки команд и ответ команде в окне */
 .xk-group{margin-top:16px}
@@ -1184,10 +1184,18 @@ button.small.cx-svc-back,.cx-svc-back{display:none;margin-bottom:12px}
 @media (max-width:940px){
   .cx-topbar:has(.cx-edits:not([hidden])) .cx-state{flex-basis:100%}
   .cx-edits{margin-left:auto}
-  .cx-layout{grid-template-columns:minmax(0,1fr)}
-  .cx-nav{position:static;flex-direction:row;overflow-x:auto;padding-bottom:4px;scrollbar-width:thin}
-  .cx-nitem{flex:0 0 auto;width:auto}
+  .cx-layout{display:flex;flex-direction:column;align-items:stretch;gap:4px}
+  .cx-nav{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;overflow:visible;
+    top:var(--nav-h,94px);z-index:10;padding:6px 0;margin:0 -6px;background:var(--bg);white-space:normal}
+  .cx-nitem{position:relative;min-width:0;min-height:44px;padding:6px 0;text-align:center;
+    font-size:clamp(11px,3.1vw,13px);overflow-wrap:anywhere}
+  .cx-nav .cx-bsum,.cx-full-title{display:none}
+  .cx-short-title{display:inline}
+  .cx-nav .cx-bchg{position:absolute;top:4px;right:4px;width:6px;height:6px;overflow:hidden;
+    border-radius:50%;background:#ffba67;text-indent:12px;white-space:nowrap}
+  .cx-pane :focus{scroll-margin-top:40px}
 }
+@media (max-width:359px){.cx-nav .cx-btitle{letter-spacing:-.35px}}
 @media (max-width:660px){
   .wrap{padding:12px 14px 86px}
   .card{padding:14px 14px}
