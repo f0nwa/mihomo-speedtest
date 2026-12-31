@@ -164,8 +164,9 @@ input[aria-invalid="true"]{border-color:var(--error)}
 .preset-btn{display:flex;flex-direction:column;align-items:flex-start;gap:3px;text-align:left;padding:10px 12px;border:1px solid var(--card-border);border-radius:7px;background:var(--control);color:var(--text);cursor:pointer;transition:background .12s,border-color .12s}
 .preset-btn:hover{background:var(--hover);border-color:var(--control-hover)}
 .preset-btn[aria-pressed=true]{border-color:var(--accent);background:var(--accent-bg)}
-.preset-top{display:flex;align-items:center;gap:6px;width:100%;font-size:13.5px;font-weight:600}
-.preset-rec{font-size:11px;font-weight:500;color:var(--accent);margin-left:auto}
+.preset-top{display:flex;flex-wrap:wrap;align-items:center;gap:3px 6px;width:100%;font-size:13.5px;font-weight:600}
+.preset-top>span:first-child{min-width:0;overflow-wrap:anywhere}
+.preset-rec{font-size:11px;font-weight:500;color:var(--accent)}
 .preset-sub{font-size:11.5px;color:var(--muted);font-family:var(--font-mono);font-variant-numeric:tabular-nums}
 .preset-custom-pill{display:inline-flex;align-items:center;gap:6px;margin-top:8px;padding:3px 9px;border-radius:999px;background:var(--warn-bg);border:1px solid var(--warn-line);color:var(--warn);font-size:12px}
 .settings-summary-list{display:grid;grid-template-columns:auto 1fr;gap:7px 12px;margin:0 0 14px;font-size:13px}
@@ -216,6 +217,7 @@ details.settings-fold[open]>summary{margin-bottom:0}
   .settings-aside{position:static}
   .settings-desktop-guide{display:none}
   .settings-mobile-guide{display:block}
+  .settings-layout+.settings-mobile-guide{margin-top:16px}
 }
 @media (max-width:680px){
   .settings-pair,.settings-adv-grid,.preset-grid{grid-template-columns:minmax(0,1fr)}
@@ -484,6 +486,7 @@ label.geo-country.on{border-color:var(--accent-line);background:var(--accent-bg)
 .config-import-status{margin:0;font-size:12px}
 @media (max-width:640px){.config-import-row{grid-template-columns:1fr;gap:2px;padding-bottom:6px;border-bottom:1px solid var(--border)}}
 .config-textarea{display:block;width:100%;height:62vh;min-height:320px;background:#11151c;color:#d7dee6;border:0;padding:8px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12.5px;line-height:1.5;white-space:pre;tab-size:2}
+.config-status{margin-bottom:12px}
 .config-status.config-dirty{color:#e0b060}
 .config-diff{max-height:420px}
 .config-toolbar{align-items:flex-start}
@@ -572,6 +575,11 @@ label.geo-country.on{border-color:var(--accent-line);background:var(--accent-bg)
 .config-pane-head{display:flex;align-items:center;gap:8px;min-height:44px;padding:4px 8px 4px 12px;background:#161a20;border-bottom:1px solid var(--card-border)}
 .config-crumbs{flex:1 1 auto;min-width:0;font-size:12.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .config-fs-open,.config-fs-exit{display:inline-flex;align-items:center;gap:6px}
+@media(max-width:540px){
+  .config-pane-head{flex-wrap:wrap}
+  .config-crumbs{white-space:normal;overflow-wrap:anywhere;flex-basis:100%}
+  .config-fs-open{white-space:nowrap}
+}
 .config-ed-wrap{position:relative}
 .config-editor .cm-hit{background:#e0b06038;box-shadow:inset 0 -1px 0 #e0b060aa}
 .config-editor .cm-hit-cur{background:#e0b060;color:#12181a}
@@ -1488,8 +1496,10 @@ button.small.ghost:hover{color:var(--text);border-color:var(--control-hover);bac
 .mon-pill-err{background:var(--bad-bg);border-color:var(--bad-line);color:var(--error)}
 .addr-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin-top:14px}
 .addr-panel{background:var(--control);border:1px solid var(--border);border-radius:7px;padding:14px 16px;display:flex;flex-direction:column;justify-content:space-between;gap:12px}
-.addr-panel-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
-.addr-switch-lbl{display:flex;align-items:flex-start;gap:11px;margin:0;cursor:pointer;min-width:0}
+.addr-panel-head{display:flex;flex-wrap:wrap;align-items:flex-start;justify-content:space-between;gap:10px}
+.addr-switch-lbl>span{min-width:0;overflow-wrap:anywhere}
+.addr-switch-lbl input{flex:none}
+.addr-switch-lbl{display:flex;flex:1 1 max-content;align-items:flex-start;gap:11px;margin:0;cursor:pointer;min-width:0}
 .addr-title{display:block;font-size:14px;font-weight:600;color:var(--text)}
 .addr-domain{display:block;font-family:var(--font-mono);font-size:12.5px;color:var(--accent);margin-top:2px}
 .addr-status{margin:0;font-size:12.5px;color:var(--muted);line-height:1.45}

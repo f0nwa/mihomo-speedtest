@@ -728,7 +728,8 @@ function createConfigNav(hooks) {
   var s1wrap = el('div', 'config-search');
   s1wrap.appendChild(svgIcon(ICON.search, 14));
   var q1 = el('input');
-  q1.type = 'text'; q1.spellcheck = false; q1.placeholder = 'Поиск по конфигу (Ctrl+F)';
+  q1.type = 'text'; q1.spellcheck = false; q1.placeholder = 'Поиск по конфигу';
+  q1.title = 'Поиск по конфигу (Ctrl+F)';
   q1.setAttribute('aria-label', 'Поиск по конфигу');
   s1wrap.appendChild(q1);
   var cs1 = csToggle();
