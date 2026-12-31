@@ -20,13 +20,27 @@ function providerLabel(name) {
 }
 function nodeLabel(name) { return String(name || '') + ' · ' + providerLabel(name); }
 var lastStatsScrollY = 0;
+var expandedStatsNodes = Object.create(null);
+var expandedUptimeNodes = Object.create(null);
 function nodeCell(name) {
+  var key = String(name || '');
   var cell = el('td', 'node-cell');
-  cell.appendChild(el('div', 'node-name', name));
+  var expanded = !!expandedStatsNodes[key];
+  var nameBtn = el('button', 'node-name-btn' + (expanded ? ' is-expanded' : ''), key);
+  nameBtn.type = 'button';
+  nameBtn.title = key;
+  nameBtn.setAttribute('aria-expanded', String(expanded));
+  nameBtn.addEventListener('click', function () {
+    var next = !expandedStatsNodes[key];
+    if (next) { expandedStatsNodes[key] = true; } else { delete expandedStatsNodes[key]; }
+    nameBtn.classList.toggle('is-expanded', next);
+    nameBtn.setAttribute('aria-expanded', String(next));
+  });
+  cell.appendChild(nameBtn);
   var sub = el('div', 'node-sub-row');
   sub.appendChild(el('small', 'node-provider', providerLabel(name)));
   var link = el('a', 'mon-node-link', 'График');
-  link.href = '/nodes/online?node=' + encodeURIComponent(String(name || ''));
+  link.href = '/nodes/online?node=' + encodeURIComponent(key);
   link.setAttribute('data-link', '');
   link.addEventListener('click', function () { lastStatsScrollY = window.scrollY || 0; });
   sub.appendChild(link);
@@ -546,9 +560,21 @@ function buildUptimeTimeline(nodes, runsSeries, cap) {
     var limit = !showAllNodes && !stabilityQuery.trim();
     var list = limit ? nodes.slice(0, cap) : nodes;
     list.forEach(function (node) {
-      var r = el('div', 'uptime-row');
-      var name = el('span', 'uptime-name', node.name);
-      name.title = node.name;
+      var key = String(node.name || '');
+      var expanded = !!expandedUptimeNodes[key];
+      var r = el('div', 'uptime-row' + (expanded ? ' is-expanded' : ''));
+      r.setAttribute('data-node-key', key);
+      var name = el('button', 'uptime-name' + (expanded ? ' is-expanded' : ''), key);
+      name.type = 'button';
+      name.title = key;
+      name.setAttribute('aria-expanded', String(expanded));
+      name.addEventListener('click', function () {
+        var next = !expandedUptimeNodes[key];
+        if (next) { expandedUptimeNodes[key] = true; } else { delete expandedUptimeNodes[key]; }
+        r.classList.toggle('is-expanded', next);
+        name.classList.toggle('is-expanded', next);
+        name.setAttribute('aria-expanded', String(next));
+      });
       var canvas = document.createElement('canvas');
       canvas.className = 'uptime-strip';
       canvas.setAttribute('role', 'img');
@@ -732,6 +758,7 @@ function buildStabilityFilter(rows, onChange) {
     nodeFiltersOpen = open;
     extra.hidden = !open;
     more.setAttribute('aria-expanded', String(open));
+    wrap.classList.toggle('filters-open', open);
   }
   more.addEventListener('click', function () { expand(!nodeFiltersOpen); });
   extra.addEventListener('keydown', function (e) {
@@ -837,6 +864,7 @@ function buildStabilityTable(rows) {
     while (tbody.firstChild) { tbody.removeChild(tbody.firstChild); }
     sortStabilityRows(rows).forEach(function (r) {
       var tr = el('tr');
+      tr.setAttribute('data-node-key', String(r.name || ''));
       var st = statusLabel(r.status);
       tr.appendChild(nodeCell(r.name));
       var stTd = el('td');
@@ -986,6 +1014,21 @@ export function renderStats() {
     var start = focused && input.selectionStart, end = focused && input.selectionEnd;
     var scroll = nodeCard.querySelector('.table-scroll');
     var left = scroll && scroll.scrollLeft;
+    var anchorKey = null;
+    var anchorTop = 0;
+    if (!first && (window.scrollY || 0) > 120) {
+      var fltBar = nodeCard.querySelector('.stability-filter');
+      var fltBottom = fltBar ? fltBar.getBoundingClientRect().bottom : 0;
+      var items = nodeCard.querySelectorAll('[data-node-key]');
+      for (var ai = 0; ai < items.length; ai++) {
+        var rRect = items[ai].getBoundingClientRect();
+        if (rRect.height > 0 && rRect.top >= fltBottom - 2) {
+          anchorKey = items[ai].getAttribute('data-node-key');
+          anchorTop = rRect.top;
+          break;
+        }
+      }
+    }
     if (!first) {
       detachTimeline();
       selectStatsTab = null;
@@ -996,6 +1039,16 @@ export function renderStats() {
     if (focused && input) { input.focus({ preventScroll: true }); input.setSelectionRange(start, end); }
     scroll = nodeCard.querySelector('.table-scroll');
     if (left && scroll) { scroll.scrollLeft = left; }
+    if (anchorKey !== null) {
+      var nextItems = nodeCard.querySelectorAll('[data-node-key]');
+      for (var ni = 0; ni < nextItems.length; ni++) {
+        if (nextItems[ni].getAttribute('data-node-key') === anchorKey) {
+          var delta = nextItems[ni].getBoundingClientRect().top - anchorTop;
+          if (Math.abs(delta) > 1) { window.scrollBy(0, delta); }
+          break;
+        }
+      }
+    }
     if (first && lastStatsScrollY > 0) {
       window.scrollTo(0, lastStatsScrollY);
       lastStatsScrollY = 0;

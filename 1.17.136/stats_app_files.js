@@ -690,7 +690,7 @@ function drawFileHead(path, info, data) {
   var ro = !!(data && data.readonly);
   if (data) {
     var save = toolBtn('Сохранить', 'fm-primary', saveFile);
-    save.disabled = ro;
+    save.disabled = true;
     fm.saveBtn = save;
     acts.appendChild(save);
   }
@@ -706,7 +706,9 @@ function drawFileHead(path, info, data) {
 
 function showFile(path, data) {
   fm.file = { path: path, mtime: data.mtime, readonly: data.readonly };
+  fm.savedContent = data.content;
   fm.dirty = false;
+  fm.saving = false;
   drawEditor();
   drawFileHead(path, fmtSize(data.size) + ' · изменён ' + fmtTime(data.mtime) +
     (data.readonly ? ' · только чтение' : ''), data);
@@ -718,8 +720,12 @@ function showFile(path, data) {
   var guard = fm.guard;
   createEditor(host, data.content, data.readonly, function () {
     if (!fm || !fm.file) { return; }
-    fm.dirty = true;
-    fm.status.textContent = 'Изменено, не сохранено · при сохранении создаётся ' + baseName(path) + '.bak';
+    var curVal = fm.editor ? fm.editor.getValue() : null;
+    fm.dirty = curVal === null ? true : curVal !== fm.savedContent;
+    if (fm.saveBtn) { fm.saveBtn.disabled = fm.file.readonly || fm.saving || !fm.dirty; }
+    fm.status.textContent = fm.dirty
+      ? ('Изменено, не сохранено · при сохранении создаётся ' + baseName(path) + '.bak')
+      : (fm.file.readonly ? 'Файл панели: только чтение' : 'Ctrl+S - сохранить');
   }).then(function (ed) {
     if (!guard() || !fm.file || fm.file.path !== path) { return; }
     fm.editor = ed;
@@ -732,16 +738,24 @@ function showFile(path, data) {
 }
 
 function saveFile() {
-  if (!fm || !fm.file || !fm.editor || fm.file.readonly) { return; }
+  if (!fm || !fm.file || !fm.editor || fm.file.readonly || !fm.dirty || fm.saving) { return; }
   var f = fm.file;
   var guard = fm.guard;
-  fetchJson('/api/fm/write', jsonBody({ path: f.path, content: fm.editor.getValue(), mtime: f.mtime }, 'PUT')).then(function (res) {
+  var content = fm.editor.getValue();
+  fm.saving = true;
+  if (fm.saveBtn) { fm.saveBtn.disabled = true; }
+  fetchJson('/api/fm/write', jsonBody({ path: f.path, content: content, mtime: f.mtime }, 'PUT')).then(function (res) {
     if (!guard() || !fm || fm.file !== f) { return; }
     f.mtime = res.mtime;
-    fm.dirty = false;
+    fm.saving = false;
+    fm.savedContent = content;
+    fm.dirty = fm.editor.getValue() !== fm.savedContent;
+    if (fm.saveBtn) { fm.saveBtn.disabled = f.readonly || !fm.dirty; }
     fm.status.textContent = 'Сохранено ' + fmtTime(Date.now() / 1000);
   }, function (err) {
     if (!guard() || !fm || fm.file !== f) { return; }
+    fm.saving = false;
+    if (fm.saveBtn) { fm.saveBtn.disabled = f.readonly || !fm.dirty; }
     if (err && err.message === 'conflict') {
       fm.status.textContent = errText(err) + ' Откройте файл заново, чтобы увидеть чужие правки.';
     } else {

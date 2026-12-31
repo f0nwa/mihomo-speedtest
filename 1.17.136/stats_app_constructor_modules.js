@@ -680,7 +680,7 @@ export function buildDevice(host, opts) {
     label.setAttribute('for', 'device_' + f[0]);
     wrap.appendChild(label);
     var input = el('input'); input.type = 'text'; input.id = 'device_' + f[0]; input.maxLength = 64;
-    input.addEventListener('input', function () { picked = 'own'; drawChips(); drawPreview(); });
+    input.addEventListener('input', function () { picked = 'own'; drawChips(); drawPreview(); syncDeviceSave(); });
     wrap.appendChild(input);
     inputs[f[0]] = input;
     grid.appendChild(wrap);
@@ -718,9 +718,25 @@ export function buildDevice(host, opts) {
   c.appendChild(msg);
 
   var alive = viewGuard();
-  var loaded = {}, subs = [], picked = 'own', manualOn = false;
+  var loaded = {}, subs = [], picked = 'own', manualOn = false, isBusy = false, isLoaded = false;
 
   function cur() { return { os: inputs.os.value.trim(), os_ver: inputs.os_ver.value.trim(), model: inputs.model.value.trim() }; }
+  function isDeviceDirty() {
+    var v = cur();
+    if (v.os !== (loaded.os || '') || v.os_ver !== (loaded.os_ver || '') || v.model !== (loaded.model || '')) {
+      return true;
+    }
+    if (manualOn && hwInput.value.trim() !== (loaded.hwid || '')) {
+      return true;
+    }
+    return false;
+  }
+  function syncDeviceSave() {
+    var dirty = isLoaded && isDeviceDirty();
+    save.disabled = isBusy || !dirty;
+    cancel.disabled = isBusy || !dirty;
+  }
+  hwInput.addEventListener('input', syncDeviceSave);
   function drawChips() {
     clear(chips);
     DEVICE_PRESETS.concat([{ id: 'own', label: 'Свой' }]).forEach(function (p) {
@@ -730,7 +746,7 @@ export function buildDevice(host, opts) {
         picked = p.id;
         if (p.id !== 'own') { inputs.os.value = p.os; inputs.os_ver.value = p.os_ver; inputs.model.value = p.model; }
         else { inputs.model.focus(); }
-        drawChips(); drawPreview();
+        drawChips(); drawPreview(); syncDeviceSave();
       });
       chips.appendChild(b);
     });
@@ -758,10 +774,12 @@ export function buildDevice(host, opts) {
     hwHint.textContent = on
       ? 'Свой HWID: 10-64 символа - латиница, цифры, «=» и «-». Пригодится, чтобы вернуть прежний HWID после переустановки, не занимая новый слот.'
       : HWID_HINT;
+    syncDeviceSave();
   }
   function say(text, kind) { msg.hidden = !text; msg.className = kind || 'hint'; msg.textContent = text; }
   function show(d) {
     loaded = d;
+    isLoaded = true;
     subs = d.subs || [];
     hwVal.textContent = d.hwid || 'ещё не создан - появится, когда подписке понадобится';
     regen.hidden = !d.hwid;
@@ -769,13 +787,18 @@ export function buildDevice(host, opts) {
     picked = devicePresetOf(cur());
     setManual(false);
     drawChips(); drawPreview();
+    syncDeviceSave();
     status.className = 'device-status mon-pill mon-pill-ok';
     status.textContent = subs.length
       ? 'HWID сейчас получают подписки: ' + subs.join(', ') + '.'
       : 'HWID не используется';
     if (opts.summary) { opts.summary(subs.length ? plural(subs.length, 'подписка', 'подписки', 'подписок') : 'не используется'); }
   }
-  function busy(on) { [save, cancel, manual, regen].forEach(function (b) { b.disabled = on; }); }
+  function busy(on) {
+    isBusy = !!on;
+    [manual, regen].forEach(function (b) { b.disabled = isBusy; });
+    syncDeviceSave();
+  }
   function load() {
     return fetchJson('/api/constructor/device').then(function (d) { if (alive()) { show(d); } })['catch'](function (err) {
       if (alive()) { status.className = 'device-status mon-pill mon-pill-err'; status.textContent = 'Не удалось загрузить данные устройства: ' + deviceErrText(err); }
@@ -811,11 +834,11 @@ export function buildDevice(host, opts) {
       if (alive()) { say('Не удалось сохранить: ' + deviceErrText(err), 'msg-err'); }
     }).then(function () { busy(false); });
   }
-  save.addEventListener('click', function () { send(manualOn ? 'manual' : ''); });
+  save.addEventListener('click', function () { if (!save.disabled) { send(manualOn ? 'manual' : ''); } });
   regen.addEventListener('click', function () { send('reset'); });
   manual.addEventListener('click', function () { setManual(!manualOn); });
   cancel.addEventListener('click', function () { say(''); show(loaded); });
-  drawChips(); drawPreview();
+  drawChips(); drawPreview(); syncDeviceSave();
   load();
   return c;
 }
@@ -931,17 +954,24 @@ export function createModuleCards(ctx) {
       onAutoHwid: function () { autoHwid = true; },
       onDone: function () {
         url.readOnly = false;
-        main.disabled = false;
-        if (s) { detect.textContent = 'Определить'; } else { stage(true); }
+        if (s) { detect.textContent = 'Определить'; syncSubSave(); } else { main.disabled = false; stage(true); }
       }
     });
+    function subSnap() {
+      return JSON.stringify([url.value, name.value, ua.value(), hw.box.checked, pref.box.checked, pref.input.value]);
+    }
+    var savedSub = s ? subSnap() : '';
+    function syncSubSave() {
+      if (s) { main.disabled = detect.disabled || subSnap() === savedSub; }
+    }
     function check() {
       error.textContent = '';
       ua.detect();
       url.readOnly = detect.disabled;
-      main.disabled = detect.disabled;
+      if (s) { syncSubSave(); } else { main.disabled = detect.disabled; }
     }
     function save() {
+      if (s && main.disabled) { return; }
       ctx.edit(function () {
         if (s) {
           mods.editSub(s.name, { url: url.value, name: name.value, ua: ua.value(), hwid: hw.box.checked, prefix: pref.value(name.value.trim()) });
@@ -953,7 +983,12 @@ export function createModuleCards(ctx) {
       }, function (message) { error.textContent = message; });
     }
     main.addEventListener('click', function () { if (s || detected) { save(); } else { check(); } });
-    if (s) { detect.addEventListener('click', check); } else { skip.addEventListener('click', save); }
+    if (s) {
+      detect.addEventListener('click', check);
+      body.addEventListener('input', syncSubSave);
+      body.addEventListener('change', syncSubSave);
+      syncSubSave();
+    } else { skip.addEventListener('click', save); }
     url.addEventListener('input', function () {
       if (!s) { stage(false); }
       // Подбор для прежнего провайдера не даёт согласия передать HWID другому.

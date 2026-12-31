@@ -565,6 +565,7 @@ function buildSettingsForm(values, resetCard) {
     return values[name] !== undefined ? values[name] : dflt;
   }
 
+  var syncSave = function () {};
   function updateSummary() {
     var mr = fieldVal('min_ratio', 0.25);
     var su = fieldVal('stable_min_uptime', 80);
@@ -576,6 +577,7 @@ function buildSettingsForm(values, resetCard) {
     ddSpeed.textContent = sp > 0 ? ('>= ' + sp + ' Мбит/с') : ('Авто (' + Math.round(r * 100) + '%)');
     ddPool.textContent = 'до ' + tp + ' нод';
     ddUptime.textContent = up > 0 ? ('>= ' + up + '%') : 'выкл';
+    syncSave();
   }
 
   CARDS.forEach(function (cardDef) {
@@ -646,7 +648,17 @@ function buildSettingsForm(values, resetCard) {
   layout.appendChild(asideCol);
   form.appendChild(layout);
 
+  function snapshot() { return new URLSearchParams(new FormData(form)).toString(); }
+  var saved = snapshot();
+  var saving = false;
+  syncSave = function () {
+    var dis = saving || snapshot() === saved;
+    saveBtn.disabled = dis;
+    saveRunBtn.disabled = dis;
+  };
+
   form.addEventListener('input', updateSummary);
+  form.addEventListener('change', updateSummary);
   updateSummary();
 
   // Какая кнопка нажата - запоминаем по клику (событие click срабатывает
@@ -656,16 +668,13 @@ function buildSettingsForm(values, resetCard) {
   saveBtn.addEventListener('click', function () { runAfterSave = false; });
   saveRunBtn.addEventListener('click', function () { runAfterSave = true; });
 
-  function setFormButtonsDisabled(disabled) {
-    saveBtn.disabled = disabled;
-    saveRunBtn.disabled = disabled;
-  }
-
   form.addEventListener('submit', function (e) {
     e.preventDefault();
+    if (saving || snapshot() === saved) { return; }
     var alive = viewGuard();
     var shouldRun = runAfterSave;
-    setFormButtonsDisabled(true);
+    saving = true;
+    syncSave();
     showFormMessage(form, null);
     form.querySelectorAll('.input-err').forEach(function (x) { x.classList.remove('input-err'); });
     var body = new URLSearchParams(new FormData(form));
@@ -684,7 +693,8 @@ function buildSettingsForm(values, resetCard) {
           }
         });
         showFormMessage(form, texts.join(' '), 'err');
-        setFormButtonsDisabled(false);
+        saving = false;
+        syncSave();
         return;
       }
       if (!alive()) { return; }
@@ -700,7 +710,8 @@ function buildSettingsForm(values, resetCard) {
       });
     })['catch'](function (err) {
       showFormMessage(form, 'Не удалось сохранить: ' + err.message, 'err');
-      setFormButtonsDisabled(false);
+      saving = false;
+      syncSave();
     });
   });
 
@@ -1246,10 +1257,26 @@ export function renderSettingsMonitoring() {
     var radSaveBtn = el('button', 'submit', 'Сохранить настройки радара');
     radSaveBtn.type = 'button';
     var radMsg = el('span', 'hint', '');
+    function radarSnap() {
+      return JSON.stringify([
+        radar.toggle.checked,
+        String(failures.value || 3),
+        String(windowSize.value || 180),
+        bypass.toggle.checked,
+        String(ttl.value || 24)
+      ]);
+    }
+    var savedRadar = radarSnap();
+    function syncRadarSave() { radSaveBtn.disabled = busyRadar || radarSnap() === savedRadar; }
+    [radar.toggle, bypass.toggle, failures, windowSize, ttl].forEach(function (ctrl) {
+      ctrl.addEventListener('change', syncRadarSave);
+    });
+    syncRadarSave();
     radSaveBtn.addEventListener('click', function () {
-      if (busyRadar) { return; }
+      if (busyRadar || radSaveBtn.disabled) { return; }
+      var submitted = radarSnap();
       busyRadar = true;
-      radSaveBtn.disabled = true;
+      syncRadarSave();
       radMsg.className = 'hint';
       radMsg.textContent = 'Сохранение…';
       fetchJson('/api/v1/monitoring/radar/config', {
@@ -1264,14 +1291,15 @@ export function renderSettingsMonitoring() {
         })
       }).then(function (resp) {
         busyRadar = false;
-        radSaveBtn.disabled = false;
+        savedRadar = submitted;
+        syncRadarSave();
         if (!alive()) { return; }
         if (resp && resp.radar) { readings.radarSnap = resp.radar; }
         radMsg.className = 'msg-ok';
         radMsg.textContent = 'Настройки радара сохранены и подхвачены воркером.';
       })['catch'](function (err) {
         busyRadar = false;
-        radSaveBtn.disabled = false;
+        syncRadarSave();
         if (alive()) {
           radMsg.className = 'msg-err';
           radMsg.textContent = 'Ошибка сохранения: ' + (err && err.message ? err.message : err);
@@ -1676,11 +1704,42 @@ export function renderSettingsNotifications() {
       quietBadge.className = 'quiet-badge' + (qCheck.checked ? ' on' : '');
     }
 
-    [tgCheck, whCheck, qCheck].forEach(function (sw) { sw.addEventListener('change', syncSummary); });
-    [tgChat, qStart, qEnd].forEach(function (inp) { inp.addEventListener('input', syncSummary); });
+    function notifSnap() {
+      return JSON.stringify([
+        qCheck.checked,
+        String(qStart.value),
+        String(qEnd.value),
+        tgCheck.checked,
+        tgChat.value,
+        tgToken.value,
+        whCheck.checked,
+        whUrl.value,
+        whSecInp.value
+      ]);
+    }
+    var savedNotif = '';
+    var savingNotif = false;
+    function syncNotifSave() { saveBtn.disabled = savingNotif || notifSnap() === savedNotif; }
+
+    [tgCheck, whCheck, qCheck].forEach(function (sw) {
+      sw.addEventListener('change', function () { syncSummary(); syncNotifSave(); });
+    });
+    [tgChat, qStart, qEnd].forEach(function (inp) {
+      inp.addEventListener('input', function () { syncSummary(); syncNotifSave(); });
+      inp.addEventListener('change', function () { syncSummary(); syncNotifSave(); });
+    });
+    [tgToken, whUrl, whSecInp].forEach(function (inp) {
+      inp.addEventListener('input', syncNotifSave);
+      inp.addEventListener('change', syncNotifSave);
+    });
 
     function applyNotifConfig(cfg) {
-      if (!cfg) { syncSummary(); return; }
+      if (!cfg) {
+        syncSummary();
+        savedNotif = notifSnap();
+        syncNotifSave();
+        return;
+      }
       var qh = cfg.quiet_hours || {};
       var tg = cfg.telegram || {};
       var wh = cfg.webhook || {};
@@ -1697,12 +1756,16 @@ export function renderSettingsNotifications() {
       whSecInp.value = '';
       whSecInp.placeholder = wh.secret_configured ? 'Секрет сохранён (оставьте пустым)' : 'Секретный заголовок';
       syncSummary();
+      savedNotif = notifSnap();
+      syncNotifSave();
     }
 
     applyNotifConfig(resp && resp.config);
 
     saveBtn.addEventListener('click', function () {
-      saveBtn.disabled = true;
+      if (savingNotif || saveBtn.disabled) { return; }
+      savingNotif = true;
+      syncNotifSave();
       msgLine.hidden = false;
       msgLine.className = 'hint';
       msgLine.textContent = 'Сохранение…';
@@ -1715,14 +1778,15 @@ export function renderSettingsNotifications() {
           webhook: { enabled: whCheck.checked, url: whUrl.value, secret_header: whSecInp.value }
         })
       }).then(function (r) {
-        saveBtn.disabled = false;
+        savingNotif = false;
         if (!alive()) { return; }
         applyNotifConfig(r && r.config);
         msgLine.hidden = false;
         msgLine.className = 'msg-ok';
         msgLine.textContent = 'Настройки сохранены и подхвачены воркером.';
       })['catch'](function (err) {
-        saveBtn.disabled = false;
+        savingNotif = false;
+        syncNotifSave();
         if (alive()) {
           msgLine.hidden = false;
           msgLine.className = 'msg-err';
