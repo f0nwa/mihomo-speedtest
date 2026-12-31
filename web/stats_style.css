@@ -1265,11 +1265,11 @@ button.small.mon-btn-active:hover:not(:disabled){background:var(--accent-hover);
 .mon-prob-meta{min-width:0;flex:1 1 200px}
 .mon-controls{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px}
 .mon-nodes-controls{position:sticky;top:var(--nav-h,94px);z-index:10;background:var(--card);padding:8px 0;margin:-8px 0 8px;border-bottom:1px solid var(--border)}
-.mon-filter-toggle{display:none;flex:none}
+button.small.mon-filter-toggle,.mon-filter-toggle{display:none;flex:none}
 .mon-controls-more{display:contents}
 .mon-controls input[type=search],.mon-controls input[type=text],.mon-controls select,.mon-status-btns button{min-height:36px;height:36px}
 @media(max-width:760px){
-  .mon-filter-toggle{display:inline-flex}
+  button.small.mon-filter-toggle,.mon-filter-toggle{display:inline-flex}
   .mon-nodes-controls .mon-controls-more{display:flex;flex-wrap:wrap;gap:8px;flex-basis:100%;max-height:38dvh;overflow:auto}
   .mon-nodes-controls:not(.is-open) .mon-controls-more{display:none}
 }
