@@ -771,11 +771,13 @@ function createConfigNav(hooks) {
     fsBar.appendChild(b);
     return b;
   }
-  var fsBtns = [
-    fsAction('Изменения', false, function () { exitFs(); hooks.diff(); }),
-    fsAction('Проверить', false, function () { setCheck('проверка...', ''); hooks.check(); }),
-    fsAction('Сохранить и применить', true, function () { exitFs(); hooks.save(); })
-  ];
+  var fsDiffBtn = fsAction('Изменения', false, function () { exitFs(); hooks.diff(); });
+  var fsCheckBtn = fsAction('Проверить', false, function () { setCheck('проверка...', ''); hooks.check(); });
+  var fsSaveBtn = fsAction('Сохранить и применить', true, function () { exitFs(); hooks.save(); });
+  var fsBtns = [fsDiffBtn, fsCheckBtn, fsSaveBtn];
+  var fsSaveDisabled = true;
+  var fsBusy = false;
+  fsSaveBtn.disabled = true;
   pane.appendChild(fsBar);
 
   var head = el('div', 'config-pane-head');
@@ -1115,10 +1117,16 @@ function createConfigNav(hooks) {
       onCursor();
     },
     setDirty: function (on) { fsDirty.hidden = !on; },
+    setSaveDisabled: function (on) {
+      fsSaveDisabled = !!on;
+      fsSaveBtn.disabled = fsBusy || fsSaveDisabled;
+    },
     setCheck: setCheck,
     setBusy: function (on) {
-      fsBtns.forEach(function (b) { b.disabled = on; });
-      repOne.disabled = on; repAll.disabled = on;
+      fsBusy = !!on;
+      fsBtns.forEach(function (b) { b.disabled = fsBusy; });
+      fsSaveBtn.disabled = fsBusy || fsSaveDisabled;
+      repOne.disabled = fsBusy; repAll.disabled = fsBusy;
     },
     exitFs: exitFs,
     destroy: function () { exitFs(); clearTimeout(st.timer); clearTimeout(st.secTimer); }
@@ -1257,11 +1265,20 @@ function renderYaml(bar) {
     app.appendChild(backupsCard);
 
     var all = [checkBtn, saveBtn, diffBtn, resetBtn, fmtBtn, tplBtn, resetTplBtn, workBtn, wgBtn];  // logBtn - доступна и во время применения
+    var isBusy = false;
+    function syncSaveBtn() {
+      var dis = isBusy || !(view.dirty || migrationSchema !== null);
+      saveBtn.disabled = dis;
+      nav.setSaveDisabled(dis);
+    }
+    syncSaveBtn();
     function busy(on) {
-      all.forEach(function (b) { b.disabled = on; });
-      nav.setBusy(on);
+      isBusy = !!on;
+      all.forEach(function (b) { b.disabled = isBusy; });
+      syncSaveBtn();
+      nav.setBusy(isBusy);
       var rb = backupsBody.querySelectorAll('button');
-      for (var i = 0; i < rb.length; i++) { rb[i].disabled = on; }
+      for (var i = 0; i < rb.length; i++) { rb[i].disabled = isBusy; }
     }
     function msg(text, kind) {
       while (msgBox.firstChild) { msgBox.removeChild(msgBox.firstChild); }
@@ -1356,6 +1373,7 @@ function renderYaml(bar) {
       status.textContent = view.dirty ? 'Есть несохранённые изменения.' : 'Изменений нет.';
       status.classList.toggle('config-dirty', view.dirty);
       nav.setDirty(view.dirty);
+      syncSaveBtn();
     }
     function showCheck(check, okText) {
       if (!check) { return; }
@@ -1478,6 +1496,7 @@ function renderYaml(bar) {
         .then(function () { busy(false); });
     });
     saveBtn.addEventListener('click', function () {
+      if (saveBtn.disabled) { return; }
       clearOutput(); msg('Проверка, сохранение и перезапуск ядра...', '');
       applyRequest('/api/config/save?base=' + encodeURIComponent(view.base) +
         (migrationSchema !== null ? '&schema=' + migrationSchema : ''), view.editor.getValue(), 'Конфиг сохранён.');

@@ -565,6 +565,7 @@ function buildSettingsForm(values, resetCard) {
     return values[name] !== undefined ? values[name] : dflt;
   }
 
+  var syncSave = function () {};
   function updateSummary() {
     var mr = fieldVal('min_ratio', 0.25);
     var su = fieldVal('stable_min_uptime', 80);
@@ -576,6 +577,7 @@ function buildSettingsForm(values, resetCard) {
     ddSpeed.textContent = sp > 0 ? ('>= ' + sp + ' Мбит/с') : ('Авто (' + Math.round(r * 100) + '%)');
     ddPool.textContent = 'до ' + tp + ' нод';
     ddUptime.textContent = up > 0 ? ('>= ' + up + '%') : 'выкл';
+    syncSave();
   }
 
   CARDS.forEach(function (cardDef) {
@@ -646,7 +648,17 @@ function buildSettingsForm(values, resetCard) {
   layout.appendChild(asideCol);
   form.appendChild(layout);
 
+  function snapshot() { return new URLSearchParams(new FormData(form)).toString(); }
+  var saved = snapshot();
+  var saving = false;
+  syncSave = function () {
+    var dis = saving || snapshot() === saved;
+    saveBtn.disabled = dis;
+    saveRunBtn.disabled = dis;
+  };
+
   form.addEventListener('input', updateSummary);
+  form.addEventListener('change', updateSummary);
   updateSummary();
 
   // Какая кнопка нажата - запоминаем по клику (событие click срабатывает
@@ -656,16 +668,13 @@ function buildSettingsForm(values, resetCard) {
   saveBtn.addEventListener('click', function () { runAfterSave = false; });
   saveRunBtn.addEventListener('click', function () { runAfterSave = true; });
 
-  function setFormButtonsDisabled(disabled) {
-    saveBtn.disabled = disabled;
-    saveRunBtn.disabled = disabled;
-  }
-
   form.addEventListener('submit', function (e) {
     e.preventDefault();
+    if (saving || snapshot() === saved) { return; }
     var alive = viewGuard();
     var shouldRun = runAfterSave;
-    setFormButtonsDisabled(true);
+    saving = true;
+    syncSave();
     showFormMessage(form, null);
     form.querySelectorAll('.input-err').forEach(function (x) { x.classList.remove('input-err'); });
     var body = new URLSearchParams(new FormData(form));
@@ -684,7 +693,8 @@ function buildSettingsForm(values, resetCard) {
           }
         });
         showFormMessage(form, texts.join(' '), 'err');
-        setFormButtonsDisabled(false);
+        saving = false;
+        syncSave();
         return;
       }
       if (!alive()) { return; }
@@ -700,7 +710,8 @@ function buildSettingsForm(values, resetCard) {
       });
     })['catch'](function (err) {
       showFormMessage(form, 'Не удалось сохранить: ' + err.message, 'err');
-      setFormButtonsDisabled(false);
+      saving = false;
+      syncSave();
     });
   });
 
@@ -1084,12 +1095,13 @@ export function renderSettingsMonitoring() {
     // 1. Профиль нагрузки воркера + DIRECT
     var profCard = card('Профиль нагрузки воркера');
     var profGrid = el('div', 'preset-grid');
-    var msg = el('p', savedMsg ? 'msg-ok' : 'hint', savedMsg || '');
-    if (!savedMsg) { msg.hidden = true; }
+    var selectedProf = curProf;
+    var profButtons = [];
+    var syncProfSave = function () {};
     profList.forEach(function (pr) {
       var b = el('button', 'preset-btn');
       b.type = 'button';
-      b.setAttribute('aria-pressed', curProf === pr.id ? 'true' : 'false');
+      b.setAttribute('aria-pressed', selectedProf === pr.id ? 'true' : 'false');
       var top = el('div', 'preset-top');
       top.appendChild(el('span', null, pr.label));
       if (pr.id === 'balanced') { top.appendChild(el('span', 'preset-rec', 'рекомендуется')); }
@@ -1097,27 +1109,14 @@ export function renderSettingsMonitoring() {
       var subText = 'API ' + pr.poll_s + ' с · сервисы ' + Math.max(1, Math.round(pr.service_s / 60)) + ' мин';
       b.appendChild(el('div', 'preset-sub', subText));
       b.title = 'Опрос API каждые ' + pr.poll_s + ' с · проверка сервисов каждые ' + Math.max(1, Math.round(pr.service_s / 60)) + ' мин';
+      profButtons.push({ id: pr.id, btn: b });
       b.addEventListener('click', function () {
-        if (curProf === pr.id || busyProfile) { return; }
-        busyProfile = true;
-        msg.hidden = false;
-        msg.className = 'hint';
-        msg.textContent = 'Сохранение…';
-        fetchJson('/api/v1/monitoring/settings', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ profile: pr.id })
-        }).then(function () {
-          busyProfile = false;
-          if (alive()) { loadAndRender('Профиль сохранён и подхвачен воркером.'); }
-        })['catch'](function (err) {
-          busyProfile = false;
-          if (alive()) {
-            msg.hidden = false;
-            msg.className = 'msg-err';
-            msg.textContent = 'Не удалось сохранить профиль: ' + (err && err.message ? err.message : err);
-          }
+        if (busyProfile || selectedProf === pr.id) { return; }
+        selectedProf = pr.id;
+        profButtons.forEach(function (entry) {
+          entry.btn.setAttribute('aria-pressed', entry.id === selectedProf ? 'true' : 'false');
         });
+        syncProfSave();
       });
       profGrid.appendChild(b);
     });
@@ -1134,37 +1133,7 @@ export function renderSettingsMonitoring() {
     directToggle.type = 'checkbox';
     directToggle.setAttribute('role', 'switch');
     directToggle.checked = !!cfg.check_direct;
-    directToggle.addEventListener('change', function () {
-      if (busyProfile) { return; }
-      busyProfile = true;
-      directToggle.disabled = true;
-      msg.hidden = false;
-      msg.className = 'hint';
-      msg.textContent = 'Сохранение…';
-      var nextVal = !!directToggle.checked;
-      fetchJson('/api/v1/monitoring/settings', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ check_direct: nextVal })
-      }).then(function () {
-        busyProfile = false;
-        directToggle.disabled = false;
-        if (alive()) {
-          loadAndRender(nextVal
-            ? 'Проверка DIRECT-сервисов включена и подхвачена воркером.'
-            : 'Проверка DIRECT-сервисов выключена.');
-        }
-      })['catch'](function (err) {
-        busyProfile = false;
-        directToggle.disabled = false;
-        directToggle.checked = !nextVal;
-        if (alive()) {
-          msg.hidden = false;
-          msg.className = 'msg-err';
-          msg.textContent = 'Не удалось сохранить настройку: ' + (err && err.message ? err.message : err);
-        }
-      });
-    });
+    directToggle.addEventListener('change', function () { syncProfSave(); });
     var directCopy = el('div', 'mon-switch-copy');
     directCopy.appendChild(el('span', 'mon-switch-title', 'Проверять сервисы на маршруте DIRECT'));
     directCopy.appendChild(el(
@@ -1175,7 +1144,40 @@ export function renderSettingsMonitoring() {
     directSwitchLbl.appendChild(directToggle);
     directSwitchLbl.appendChild(directCopy);
     profCard.appendChild(directSwitchLbl);
-    profCard.appendChild(msg);
+
+    var profAct = el('div', 'radar-card-foot');
+    var profSaveBtn = el('button', 'submit', 'Сохранить настройки');
+    profSaveBtn.type = 'button';
+    var msg = el('span', savedMsg ? 'msg-ok' : 'hint', savedMsg || '');
+    function profSnap() { return JSON.stringify([selectedProf, !!directToggle.checked]); }
+    var savedProf = profSnap();
+    syncProfSave = function () { profSaveBtn.disabled = busyProfile || profSnap() === savedProf; };
+    syncProfSave();
+    profSaveBtn.addEventListener('click', function () {
+      if (busyProfile || profSaveBtn.disabled) { return; }
+      busyProfile = true;
+      syncProfSave();
+      msg.className = 'hint';
+      msg.textContent = 'Сохранение…';
+      fetchJson('/api/v1/monitoring/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ profile: selectedProf, check_direct: !!directToggle.checked })
+      }).then(function () {
+        busyProfile = false;
+        if (alive()) { loadAndRender('Настройки мониторинга сохранены и подхвачены воркером.'); }
+      })['catch'](function (err) {
+        busyProfile = false;
+        syncProfSave();
+        if (alive()) {
+          msg.className = 'msg-err';
+          msg.textContent = 'Не удалось сохранить настройки: ' + (err && err.message ? err.message : err);
+        }
+      });
+    });
+    profAct.appendChild(profSaveBtn);
+    profAct.appendChild(msg);
+    profCard.appendChild(profAct);
     mainCol.appendChild(profCard);
 
     // 2. Радар новых недоступных адресов (Этап А + Этап Б)
@@ -1246,10 +1248,26 @@ export function renderSettingsMonitoring() {
     var radSaveBtn = el('button', 'submit', 'Сохранить настройки радара');
     radSaveBtn.type = 'button';
     var radMsg = el('span', 'hint', '');
+    function radarSnap() {
+      return JSON.stringify([
+        radar.toggle.checked,
+        String(failures.value || 3),
+        String(windowSize.value || 180),
+        bypass.toggle.checked,
+        String(ttl.value || 24)
+      ]);
+    }
+    var savedRadar = radarSnap();
+    function syncRadarSave() { radSaveBtn.disabled = busyRadar || radarSnap() === savedRadar; }
+    [radar.toggle, bypass.toggle, failures, windowSize, ttl].forEach(function (ctrl) {
+      ctrl.addEventListener('change', syncRadarSave);
+    });
+    syncRadarSave();
     radSaveBtn.addEventListener('click', function () {
-      if (busyRadar) { return; }
+      if (busyRadar || radSaveBtn.disabled) { return; }
+      var submitted = radarSnap();
       busyRadar = true;
-      radSaveBtn.disabled = true;
+      syncRadarSave();
       radMsg.className = 'hint';
       radMsg.textContent = 'Сохранение…';
       fetchJson('/api/v1/monitoring/radar/config', {
@@ -1264,14 +1282,15 @@ export function renderSettingsMonitoring() {
         })
       }).then(function (resp) {
         busyRadar = false;
-        radSaveBtn.disabled = false;
+        savedRadar = submitted;
+        syncRadarSave();
         if (!alive()) { return; }
         if (resp && resp.radar) { readings.radarSnap = resp.radar; }
         radMsg.className = 'msg-ok';
         radMsg.textContent = 'Настройки радара сохранены и подхвачены воркером.';
       })['catch'](function (err) {
         busyRadar = false;
-        radSaveBtn.disabled = false;
+        syncRadarSave();
         if (alive()) {
           radMsg.className = 'msg-err';
           radMsg.textContent = 'Ошибка сохранения: ' + (err && err.message ? err.message : err);
@@ -1676,11 +1695,42 @@ export function renderSettingsNotifications() {
       quietBadge.className = 'quiet-badge' + (qCheck.checked ? ' on' : '');
     }
 
-    [tgCheck, whCheck, qCheck].forEach(function (sw) { sw.addEventListener('change', syncSummary); });
-    [tgChat, qStart, qEnd].forEach(function (inp) { inp.addEventListener('input', syncSummary); });
+    function notifSnap() {
+      return JSON.stringify([
+        qCheck.checked,
+        String(qStart.value),
+        String(qEnd.value),
+        tgCheck.checked,
+        tgChat.value,
+        tgToken.value,
+        whCheck.checked,
+        whUrl.value,
+        whSecInp.value
+      ]);
+    }
+    var savedNotif = '';
+    var savingNotif = false;
+    function syncNotifSave() { saveBtn.disabled = savingNotif || notifSnap() === savedNotif; }
+
+    [tgCheck, whCheck, qCheck].forEach(function (sw) {
+      sw.addEventListener('change', function () { syncSummary(); syncNotifSave(); });
+    });
+    [tgChat, qStart, qEnd].forEach(function (inp) {
+      inp.addEventListener('input', function () { syncSummary(); syncNotifSave(); });
+      inp.addEventListener('change', function () { syncSummary(); syncNotifSave(); });
+    });
+    [tgToken, whUrl, whSecInp].forEach(function (inp) {
+      inp.addEventListener('input', syncNotifSave);
+      inp.addEventListener('change', syncNotifSave);
+    });
 
     function applyNotifConfig(cfg) {
-      if (!cfg) { syncSummary(); return; }
+      if (!cfg) {
+        syncSummary();
+        savedNotif = notifSnap();
+        syncNotifSave();
+        return;
+      }
       var qh = cfg.quiet_hours || {};
       var tg = cfg.telegram || {};
       var wh = cfg.webhook || {};
@@ -1697,12 +1747,16 @@ export function renderSettingsNotifications() {
       whSecInp.value = '';
       whSecInp.placeholder = wh.secret_configured ? 'Секрет сохранён (оставьте пустым)' : 'Секретный заголовок';
       syncSummary();
+      savedNotif = notifSnap();
+      syncNotifSave();
     }
 
     applyNotifConfig(resp && resp.config);
 
     saveBtn.addEventListener('click', function () {
-      saveBtn.disabled = true;
+      if (savingNotif || saveBtn.disabled) { return; }
+      savingNotif = true;
+      syncNotifSave();
       msgLine.hidden = false;
       msgLine.className = 'hint';
       msgLine.textContent = 'Сохранение…';
@@ -1715,14 +1769,15 @@ export function renderSettingsNotifications() {
           webhook: { enabled: whCheck.checked, url: whUrl.value, secret_header: whSecInp.value }
         })
       }).then(function (r) {
-        saveBtn.disabled = false;
+        savingNotif = false;
         if (!alive()) { return; }
         applyNotifConfig(r && r.config);
         msgLine.hidden = false;
         msgLine.className = 'msg-ok';
         msgLine.textContent = 'Настройки сохранены и подхвачены воркером.';
       })['catch'](function (err) {
-        saveBtn.disabled = false;
+        savingNotif = false;
+        syncNotifSave();
         if (alive()) {
           msgLine.hidden = false;
           msgLine.className = 'msg-err';
