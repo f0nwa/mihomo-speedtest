@@ -1,6 +1,6 @@
 FORMAT_VERSION=2
-RELEASE_TAG=1.17.141
-RELEASE_VERSION=212
+RELEASE_TAG=1.17.145
+RELEASE_VERSION=216
 MIN_UPDATER_VERSION=4
 CONFIG_SCHEMA_VERSION=17
 COMPONENT|updater|Обновлятор
@@ -29,7 +29,7 @@ FILE|web|render_stats.awk|/opt/etc/mihomo-speedtest/render_stats.awk|14732|5b9f1
 FILE|web|stats_cgi.sh|/opt/etc/mihomo-speedtest/stats_cgi.sh|30900|b5cc678d143e251a005904f1f0311afaac3e51c20ba5a21b2ddf6e3b1085be0f|0755|sh
 FILE|web|stats_local_dns.sh|/opt/etc/mihomo-speedtest/stats_local_dns.sh|8190|c94bdc4be4d6cdbae96cad7e65e8e5ce8a9eaae126e8878f551919ab6ab52c17|0755|sh
 FILE|web|stats_run.sh|/opt/etc/mihomo-speedtest/stats_run.sh|5349|48b8b486b9781dde8f63cc12c6fad22b31e5f0cf038b2d2ec345b1790a67f628|0755|sh
-FILE|web|stats_update.sh|/opt/etc/mihomo-speedtest/stats_update.sh|37587|f8a4f4e51c27c7b510341d3f93b58a5017fe3e76061edf23f6b60c617fe93b16|0755|sh
+FILE|web|stats_update.sh|/opt/etc/mihomo-speedtest/stats_update.sh|38285|d7df2f7e3e8a49d40f062b3235c63c79fb6c2453fc6e11483d7851b4e184909d|0755|sh
 FILE|web|stats_config.sh|/opt/etc/mihomo-speedtest/stats_config.sh|41276|c2984079604994135ccf870425ad6c4bc0b00fcf2d442a313de4baee2c00936b|0755|sh
 FILE|web|stats_xkeen.sh|/opt/etc/mihomo-speedtest/stats_xkeen.sh|27398|73c9763e9a0b33efc3aad0883429a32cfae9bffa2eca389fca6d1db71cb84c06|0755|sh
 FILE|web|stats_diag.sh|/opt/etc/mihomo-speedtest/stats_diag.sh|29914|dc20cf17fdd72a87aead866b18636b700422054ce755d3ecdc592fca5fc4d523|0755|sh
@@ -41,7 +41,7 @@ FILE|web|stats_files.py|/opt/etc/mihomo-speedtest/stats_files.py|18240|2261a2a9a
 FILE|web|stats_auth.py|/opt/etc/mihomo-speedtest/stats_auth.py|20563|611a3fb4e9075b9535a1d7ff0f9849ec541fe31f234fe55da255b0a6be505b28|0644|py
 FILE|web|stats_auth.sh|/opt/etc/mihomo-speedtest/stats_auth.sh|1374|82721fca9482f2a3bc55c51aa97566085bb8e1917cb8b1b0d8fda09674f43323|0755|sh
 FILE|web|stats_index.html|/opt/etc/mihomo-speedtest/stats_index.html|7027|06942208636b961e09c3fe5101edcc2a53b8b6be9857e35313947a2096f9d1cc|0644|none
-FILE|web|stats_style.css|/opt/etc/mihomo-speedtest/stats_style.css|146909|6d82d6960a229ed3deb18a0bf81984c2eb81faad005ca810e5600cf87e6d3f42|0644|none
+FILE|web|stats_style.css|/opt/etc/mihomo-speedtest/stats_style.css|149814|0871b3e106176f3c99c32e14c59c0f2f62f7e15dae4469ecc33d65ae10f2fc12|0644|none
 FILE|web|stats_app.js|/opt/etc/mihomo-speedtest/stats_app.js|25302|9da3ec30c747dfcd433c0132903f96d96d221c0b0b26296d9e09763b7dd3b429|0644|none
 FILE|web|stats_app_core.js|/opt/etc/mihomo-speedtest/stats_app_core.js|7554|647f8bc670465e49dd95f0a0b2453aa8d7739d1f618298b0b33a4e0c234c2c5a|0644|none
 FILE|web|stats_app_activity.js|/opt/etc/mihomo-speedtest/stats_app_activity.js|11141|dbd4956345c70adf0e17d424e6e2333dac9e37e0d843cffe32c6d9c710933917|0644|none
@@ -50,7 +50,7 @@ FILE|web|stats_app_settings.js|/opt/etc/mihomo-speedtest/stats_app_settings.js|9
 FILE|web|stats_app_updates.js|/opt/etc/mihomo-speedtest/stats_app_updates.js|32495|0d410d2460848c79b2645d0e5a4e3c4dc686b4bb6dae004879089e239b3b9807|0644|none
 FILE|web|stats_app_log.js|/opt/etc/mihomo-speedtest/stats_app_log.js|8353|8a2d34a4ea06f6d5dc52c52203174696f3bd0bcebb381c023804c1fa4b1aeb5d|0644|none
 FILE|web|stats_app_config.js|/opt/etc/mihomo-speedtest/stats_app_config.js|93361|02cec5cfc90783d01668b4a3d3b33762b87744d8c061fed2e3388e0545af97a3|0644|none
-FILE|web|stats_app_files.js|/opt/etc/mihomo-speedtest/stats_app_files.js|32224|0771689f4dd8e65c683aff1bfc762bb39a797982098a193d70c60f3661d7ac0d|0644|none
+FILE|web|stats_app_files.js|/opt/etc/mihomo-speedtest/stats_app_files.js|38592|efbfa858431b5d069140443641e541521362362fd8b7ac3b37e3b655fcb1e2db|0644|none
 FILE|web|stats_app_xkeen.js|/opt/etc/mihomo-speedtest/stats_app_xkeen.js|55071|754bb4c60b3d8084cad2316e78052960878abfa41600f9728c67efe056aff6a4|0644|none
 FILE|web|stats_app_diag.js|/opt/etc/mihomo-speedtest/stats_app_diag.js|18553|c4b1af02cada0d8a3289c34a7906e06ff428c5750d508353f376ab8f96edcfd7|0644|none
 FILE|web|stats_app_monitoring.js|/opt/etc/mihomo-speedtest/stats_app_monitoring.js|163157|668818c5255426e33d2fafb37d2bcf1426ee0f455be85b657583529ba4a23c0c|0644|none
