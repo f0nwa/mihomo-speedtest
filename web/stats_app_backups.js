@@ -301,13 +301,9 @@ function drawBackupsPage(state, alive) {
     });
   }
 
-  // ===== 1. Карточка внешних хранилищ =====
-  var destCard = card('Внешние хранилища (rclone)');
-  var destHead = el('div', 'bak-card-actions');
-  var addDestBtn = el('button', 'small primary', 'Добавить хранилище');
-  addDestBtn.type = 'button';
-  destHead.appendChild(addDestBtn);
-  destCard.appendChild(destHead);
+  // ===== 1. Карточка подключённых хранилищ (скрыта, пока список пуст) =====
+  var destCard = card('Подключённые хранилища');
+  destCard.classList.add('bak-dest-card');
 
   var destMsg = el('div', 'bak-msg-slot');
   destCard.appendChild(destMsg);
@@ -319,27 +315,40 @@ function drawBackupsPage(state, alive) {
   remoteCopiesBox.hidden = true;
   destCard.appendChild(remoteCopiesBox);
 
-  // ===== 3. Карточка восстановления (создаём заранее, чтобы кнопки из remoteCopiesBox могли её заполнять) =====
-  var restoreCard = card('Восстановление из резервной копии');
-  restoreCard.appendChild(el('p', 'hint', 'Выберите копию из удалённого хранилища выше или загрузите локальный файл архива (.tar.gz / .tar.gz.enc). Перед записью на диск проверяется SHA-256 и создаётся страховочный снимок в /tmp.'));
-  var upRow = el('div', 'bak-btn-row');
+  // ===== 3. Карточка восстановления (появляется только при выборе архива или копии) =====
+  var restoreCard = el('div', 'card bak-restore-card');
+  restoreCard.hidden = true;
+  var restoreHead = el('div', 'bak-remote-head');
+  restoreHead.appendChild(el('h2', null, 'Восстановление из архива'));
+  var closeRestoreBtn = el('button', 'small', 'Закрыть');
+  closeRestoreBtn.type = 'button';
+  restoreHead.appendChild(closeRestoreBtn);
+  restoreCard.appendChild(restoreHead);
+
   var fileInp = document.createElement('input');
   fileInp.type = 'file';
   fileInp.accept = '.gz,.enc,.tar.gz,.tar.gz.enc';
   fileInp.hidden = true;
-  var upBtn = el('button', 'small', 'Загрузить файл архива с ПК');
-  upBtn.type = 'button';
-  upBtn.addEventListener('click', function () { fileInp.click(); });
-  upRow.appendChild(upBtn);
-  upRow.appendChild(fileInp);
-  restoreCard.appendChild(upRow);
 
   var restorePreview = el('div', 'bak-restore-preview');
   restoreCard.appendChild(restorePreview);
 
+  function showRestoreCard() {
+    restoreCard.hidden = false;
+    restoreCard.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+
+  function clearRestoreCard() {
+    while (restorePreview.firstChild) { restorePreview.removeChild(restorePreview.firstChild); }
+    restoreCard.hidden = true;
+  }
+
+  closeRestoreBtn.addEventListener('click', clearRestoreCard);
+
   function renderRestorePreview(info, opts) {
     opts = opts || {};
     while (restorePreview.firstChild) { restorePreview.removeChild(restorePreview.firstChild); }
+    restoreCard.hidden = false;
 
     if (info && info.needs_passphrase) {
       var pBox = el('div', 'bak-pass-prompt');
@@ -452,6 +461,7 @@ function drawBackupsPage(state, alive) {
     fileInp.value = '';
     while (restorePreview.firstChild) { restorePreview.removeChild(restorePreview.firstChild); }
     restorePreview.appendChild(el('p', 'hint', 'Загрузка и проверка архива ' + file.name + '...'));
+    showRestoreCard();
     var headers = {
       'Content-Type': 'application/octet-stream',
       'X-Backup-Filename': encodeURIComponent(file.name)
@@ -518,7 +528,7 @@ function drawBackupsPage(state, alive) {
             rst.disabled = true;
             while (restorePreview.firstChild) { restorePreview.removeChild(restorePreview.firstChild); }
             restorePreview.appendChild(el('p', 'hint', 'Скачивание и проверка ' + it.name + '...'));
-            restoreCard.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            showRestoreCard();
             postJson('/api/v1/backups/remote-inspect', {
               destination_id: dest.id,
               filename: it.name
@@ -550,12 +560,25 @@ function drawBackupsPage(state, alive) {
       });
   }
 
+  var activeDestDd = null;
+  var runMsg = el('div', 'bak-msg-slot');
+
+  function syncActiveDestCount() {
+    if (activeDestDd) {
+      activeDestDd.textContent = String(destinations.filter(function (d) { return d.enabled; }).length);
+    }
+  }
+
   function renderDestinationsList() {
     while (destList.firstChild) { destList.removeChild(destList.firstChild); }
+    syncActiveDestCount();
     if (!destinations.length) {
-      destList.appendChild(el('p', 'hint', 'Внешние хранилища не настроены. Вы можете добавить SMB NAS, WebDAV, S3, SFTP или rclone.conf, либо просто скачивать копии локально через браузер.'));
+      destCard.hidden = true;
+      remoteCopiesBox.hidden = true;
+      while (remoteCopiesBox.firstChild) { remoteCopiesBox.removeChild(remoteCopiesBox.firstChild); }
       return;
     }
+    destCard.hidden = false;
     destinations.forEach(function (d, idx) {
       var item = el('div', 'bak-dest-item');
       var info = el('div', 'bak-dest-info');
@@ -603,7 +626,8 @@ function drawBackupsPage(state, alive) {
       delBtn.addEventListener('click', function () {
         if (!window.confirm('Удалить профиль хранилища «' + d.name + '»? Файлы на самом хранилище удалены не будут.')) { return; }
         var next = destinations.filter(function (_, i) { return i !== idx; });
-        persistConfig({ destinations: next }, destMsg, 'Хранилище удалено.').then(renderDestinationsList);
+        var targetMsg = next.length ? destMsg : runMsg;
+        persistConfig({ destinations: next }, targetMsg, 'Хранилище удалено.').then(renderDestinationsList);
       });
 
       acts.appendChild(testBtn);
@@ -615,13 +639,6 @@ function drawBackupsPage(state, alive) {
       destList.appendChild(item);
     });
   }
-
-  addDestBtn.addEventListener('click', function () {
-    openDestinationDialog(null, function (created) {
-      var next = destinations.concat([created]);
-      persistConfig({ destinations: next }, destMsg, 'Хранилище добавлено.').then(renderDestinationsList);
-    });
-  });
   renderDestinationsList();
 
   // ===== 2. Карточка состава, шифрования, расписания и уведомлений =====
@@ -861,25 +878,27 @@ function drawBackupsPage(state, alive) {
   }
 
   mainCol.appendChild(destCard);
-  mainCol.appendChild(optsCard);
   mainCol.appendChild(restoreCard);
+  mainCol.appendChild(optsCard);
   mainCol.appendChild(histCard);
 
   // ===== Правая колонка: управление, зависимости, чистая флешка =====
   var ctrlCard = card('Управление');
+  ctrlCard.classList.add('bak-ctrl-card');
   var last = hist[0] || null;
   var summary = el('dl', 'settings-summary-list');
   function addMeta(k, v) {
     summary.appendChild(el('dt', null, k));
-    summary.appendChild(el('dd', 'mono', v));
+    var dd = el('dd', 'mono', v);
+    summary.appendChild(dd);
+    return dd;
   }
   addMeta('Последний запуск', last ? fmtTs(last.ts) : 'Нет');
   addMeta('Статус', last ? String(last.status || '-') : '-');
   addMeta('Размер архива', last && last.size_bytes ? fmtBytes(last.size_bytes) : '-');
-  addMeta('Хранилищ активно', String(destinations.filter(function (d) { return d.enabled; }).length));
+  activeDestDd = addMeta('Активных хранилищ', String(destinations.filter(function (d) { return d.enabled; }).length));
   ctrlCard.appendChild(summary);
 
-  var runMsg = el('div', 'bak-msg-slot');
   ctrlCard.appendChild(runMsg);
 
   var ctrlBtns = el('div', 'bak-ctrl-btns');
@@ -902,8 +921,30 @@ function drawBackupsPage(state, alive) {
 
   var dlNow = el('a', 'small bak-link-btn bak-dl-btn', 'Скачать локальную копию');
   dlNow.href = '/api/v1/backups/download';
+
+  var addDestBtn = el('button', 'small', 'Добавить хранилище');
+  addDestBtn.type = 'button';
+  addDestBtn.addEventListener('click', function () {
+    openDestinationDialog(null, function (created) {
+      var next = destinations.concat([created]);
+      persistConfig({ destinations: next }, runMsg, 'Хранилище добавлено.').then(renderDestinationsList);
+    });
+  });
+
+  var restoreBtn = el('button', 'small', 'Восстановить из архива');
+  restoreBtn.type = 'button';
+  restoreBtn.addEventListener('click', function () { fileInp.click(); });
+
+  var restoreHelp = el('details', 'bak-restore-help');
+  restoreHelp.appendChild(el('summary', null, 'Форматы и проверка'));
+  restoreHelp.appendChild(el('p', 'hint', 'Поддерживаются .tar.gz и .tar.gz.enc. Перед записью проверяется SHA-256. По умолчанию создаётся страховочная копия в /tmp.'));
+
   ctrlBtns.appendChild(runBtn);
   ctrlBtns.appendChild(dlNow);
+  ctrlBtns.appendChild(addDestBtn);
+  ctrlBtns.appendChild(restoreBtn);
+  ctrlBtns.appendChild(fileInp);
+  ctrlBtns.appendChild(restoreHelp);
   ctrlCard.appendChild(ctrlBtns);
   sideCol.appendChild(ctrlCard);
 

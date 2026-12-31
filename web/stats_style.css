@@ -1710,6 +1710,10 @@ button.small.ghost:hover{color:var(--text);border-color:var(--control-hover);bac
 .bak-sec-item{display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer}
 .bak-ctrl-btns{display:flex;flex-direction:column;gap:8px;margin-top:12px}
 .bak-dl-btn{width:100%}
+.bak-restore-help{margin-top:2px;font-size:13px;color:var(--muted)}
+.bak-restore-help summary{cursor:pointer;color:var(--accent);font-size:13px;padding:4px 0}
+.bak-restore-help .hint{margin:4px 0 0;max-width:none}
+.bak-restore-card .bak-remote-head h2{margin:0}
 .bak-dep-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 0;border-bottom:1px solid var(--border)}
 .bak-dep-log,.bak-cmd-box{margin:8px 0 0;padding:8px 10px;border-radius:var(--radius);background:var(--control);border:1px solid var(--border);overflow-x:auto;font-size:12px;white-space:pre-wrap;word-break:break-all}
 .bak-hist-table{width:100%;border-collapse:collapse;font-size:13px}
@@ -1718,6 +1722,12 @@ button.small.ghost:hover{color:var(--text);border-color:var(--control-hover);bac
 .bak-settings-layout .settings-summary-list{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
 .bak-settings-layout .settings-summary-list dd{text-wrap:balance}
 .bak-settings-layout .settings-side,.bak-btn-row>input,.bak-dest-info,.bak-switch-text{min-width:0;max-width:100%}
+@media(max-width:1040px){
+  .bak-settings-layout .settings-side{display:contents}
+  .bak-settings-layout .settings-side>.card{margin-bottom:0}
+  .bak-settings-layout .bak-ctrl-card{grid-row:1}
+  .bak-settings-layout .settings-main>.card:last-child{margin-bottom:0}
+}
 .bak-switch-row input[role=switch]{flex:none}
 .bak-field label,.bak-switch-label,.bak-sec-item,.bak-opts-form button.submit,.bak-btn-row button,.bak-ctrl-btns button{margin:0}
 .bak-dep-row,.bak-remote-head{flex-wrap:wrap}
