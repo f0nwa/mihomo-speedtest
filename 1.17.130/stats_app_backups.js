@@ -105,9 +105,21 @@ function openDestinationDialog(existing, onSave) {
 
   var form = el('form', 'bak-dlg-form');
 
+  var fields = el('div', 'bak-dlg-fields');
+  form.appendChild(fields);
+  // При переходе по Tab браузер иногда показывает только первую строку textarea.
+  fields.addEventListener('focusin', function (event) {
+    if (event.target.tagName === 'TEXTAREA') {
+      event.target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }
+  });
+  var fieldIndex = 0;
   function addField(labelText, inputEl, hintText) {
     var wrap = el('div', 'bak-field');
-    wrap.appendChild(el('label', null, labelText));
+    var label = el('label', null, labelText);
+    inputEl.id = 'bak-input-' + (++fieldIndex);
+    label.htmlFor = inputEl.id;
+    wrap.appendChild(label);
     wrap.appendChild(inputEl);
     if (hintText) { wrap.appendChild(el('div', 'hint', hintText)); }
     return wrap;
@@ -118,7 +130,7 @@ function openDestinationDialog(existing, onSave) {
   nameInp.required = true;
   nameInp.placeholder = 'Например, Synology NAS';
   nameInp.value = draft.name || '';
-  form.appendChild(addField('Название', nameInp));
+  fields.appendChild(addField('Название', nameInp));
 
   var typeSel = document.createElement('select');
   Object.keys(DEST_TYPE_LABELS).forEach(function (k) {
@@ -128,26 +140,26 @@ function openDestinationDialog(existing, onSave) {
     if (draft.type === k) { opt.selected = true; }
     typeSel.appendChild(opt);
   });
-  form.appendChild(addField('Тип хранилища', typeSel));
+  fields.appendChild(addField('Тип хранилища', typeSel));
 
   var pathInp = document.createElement('input');
   pathInp.type = 'text';
   pathInp.placeholder = 'backups/keenetic';
   pathInp.value = draft.remote_path || '';
-  form.appendChild(addField('Папка на хранилище', pathInp));
+  fields.appendChild(addField('Папка на хранилище', pathInp));
 
   var keepInp = document.createElement('input');
   keepInp.type = 'number';
   keepInp.min = '0';
   keepInp.max = '365';
   keepInp.value = String(draft.keep_last !== undefined ? draft.keep_last : 14);
-  form.appendChild(addField('Хранить последних копий (0 = без удаления)', keepInp));
+  fields.appendChild(addField('Сколько копий хранить (0 = все)', keepInp));
 
   var enSw = makeSwitchRow('bak-dlg-en', 'Использовать при авто-бэкапе', null, draft.enabled !== false);
-  form.appendChild(enSw.row);
+  fields.appendChild(enSw.row);
 
   var dynBox = el('div', 'bak-dyn-fields');
-  form.appendChild(dynBox);
+  fields.appendChild(dynBox);
 
   var dynInputs = {};
   function renderTypeFields() {
@@ -165,7 +177,8 @@ function openDestinationDialog(existing, onSave) {
       inp.placeholder = ph || '';
       inp.value = s[key] || '';
       if (sec[key + '_set'] && !inp.value) {
-        inp.placeholder = 'Сохранён (оставьте пустым, чтобы не менять)';
+        inp.placeholder = 'Сохранён';
+        hint = 'Оставьте поле пустым, чтобы сохранить текущее значение.';
       }
       dynInputs[key] = inp;
       dynBox.appendChild(addField(label, inp, hint));
@@ -216,8 +229,8 @@ function openDestinationDialog(existing, onSave) {
   var cancelBtn = el('button', 'small', 'Отмена');
   cancelBtn.type = 'button';
   cancelBtn.addEventListener('click', function () { dlg.close(); });
-  foot.appendChild(saveBtn);
   foot.appendChild(cancelBtn);
+  foot.appendChild(saveBtn);
   form.appendChild(foot);
 
   form.addEventListener('submit', function (ev) {
@@ -657,7 +670,7 @@ function drawBackupsPage(state, alive) {
   var passInp = document.createElement('input');
   passInp.type = 'password';
   passInp.autocomplete = 'new-password';
-  passInp.placeholder = enc.passphrase_set ? 'Фраза сохранена (оставьте пустым, чтобы не менять)' : 'Введите или сгенерируйте фразу';
+  passInp.placeholder = enc.passphrase_set ? 'Фраза сохранена' : 'Введите фразу';
   var genBtn = el('button', 'small', 'Сгенерировать');
   genBtn.type = 'button';
   var revBtn = el('button', 'small', 'Показать текущую');
@@ -666,6 +679,9 @@ function drawBackupsPage(state, alive) {
   passRow.appendChild(genBtn);
   passRow.appendChild(revBtn);
   passWrap.appendChild(passRow);
+  if (enc.passphrase_set) {
+    passWrap.appendChild(el('div', 'hint', 'Оставьте поле пустым, чтобы сохранить текущую фразу.'));
+  }
   var passOut = el('div', 'hint mono');
   passWrap.appendChild(passOut);
   optsForm.appendChild(passWrap);
@@ -695,7 +711,7 @@ function drawBackupsPage(state, alive) {
   var schGrid = el('div', 'bak-sch-grid');
   var modeSel = document.createElement('select');
   [
-    { v: 'off', l: 'Выключено (только вручную)' },
+    { v: 'off', l: 'Только вручную' },
     { v: 'daily', l: 'Ежедневно' },
     { v: 'weekly', l: 'Еженедельно' },
     { v: 'custom', l: 'Своё cron-выражение' }
@@ -839,7 +855,9 @@ function drawBackupsPage(state, alive) {
       tbody.appendChild(tr);
     });
     table.appendChild(tbody);
-    histCard.appendChild(table);
+    var scroll = el('div', 'bak-hist-scroll');
+    scroll.appendChild(table);
+    histCard.appendChild(scroll);
   }
 
   mainCol.appendChild(destCard);
@@ -852,10 +870,8 @@ function drawBackupsPage(state, alive) {
   var last = hist[0] || null;
   var summary = el('dl', 'settings-summary-list');
   function addMeta(k, v) {
-    var row = el('div', 'settings-summary-row');
-    row.appendChild(el('dt', null, k));
-    row.appendChild(el('dd', 'mono', v));
-    summary.appendChild(row);
+    summary.appendChild(el('dt', null, k));
+    summary.appendChild(el('dd', 'mono', v));
   }
   addMeta('Последний запуск', last ? fmtTs(last.ts) : 'Нет');
   addMeta('Статус', last ? String(last.status || '-') : '-');

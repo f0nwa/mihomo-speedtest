@@ -648,7 +648,9 @@ export function renderMonitoring() {
     var controls = el('div', 'mon-controls');
     var search = el('input', 'mon-search');
     search.type = 'search';
-    search.placeholder = 'Поиск по имени, подписке или протоколу';
+    search.placeholder = 'Поиск нод и подписок';
+    search.setAttribute('aria-label', 'Поиск по имени, подписке или протоколу');
+    search.title = search.getAttribute('aria-label');
     search.value = viewState.query;
     search.addEventListener('input', function () {
       viewState.query = search.value;
@@ -1112,7 +1114,9 @@ export function renderMonitoring() {
       var controls = el('div', 'mon-picker-controls');
       var search = el('input', 'mon-search');
       search.type = 'search';
-      search.placeholder = 'Поиск по группам и нодам…';
+      search.placeholder = 'Группа или нода';
+      search.setAttribute('aria-label', 'Поиск по группам и нодам');
+      search.title = search.getAttribute('aria-label');
       controls.appendChild(search);
 
       var filterWrap = el('div', 'mon-status-btns');
@@ -1582,7 +1586,9 @@ export function renderMonitoring() {
     var svcControls = el('div', 'mon-controls mon-svc-controls');
     var svcSearch = el('input', 'mon-search');
     svcSearch.type = 'search';
-    svcSearch.placeholder = 'Поиск по сервису или домену';
+    svcSearch.placeholder = 'Сервис или домен';
+    svcSearch.setAttribute('aria-label', 'Поиск по сервису или домену');
+    svcSearch.title = svcSearch.getAttribute('aria-label');
     svcSearch.value = viewState.svcQuery || '';
     svcControls.appendChild(svcSearch);
 
@@ -2013,7 +2019,9 @@ export function renderMonitoring() {
     var controls = el('div', 'mon-controls');
     var search = el('input', 'mon-search');
     search.type = 'search';
-    search.placeholder = 'Поиск по объекту, причине или описанию';
+    search.placeholder = 'Поиск инцидентов';
+    search.setAttribute('aria-label', 'Поиск по объекту, причине или описанию');
+    search.title = search.getAttribute('aria-label');
     search.value = viewState.incQuery;
     search.addEventListener('input', function () {
       viewState.incQuery = search.value;

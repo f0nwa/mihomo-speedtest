@@ -1,6 +1,6 @@
 FORMAT_VERSION=2
-RELEASE_TAG=1.17.126
-RELEASE_VERSION=197
+RELEASE_TAG=1.17.130
+RELEASE_VERSION=201
 MIN_UPDATER_VERSION=4
 CONFIG_SCHEMA_VERSION=17
 COMPONENT|updater|Обновлятор
@@ -41,7 +41,7 @@ FILE|web|stats_files.py|/opt/etc/mihomo-speedtest/stats_files.py|18240|2261a2a9a
 FILE|web|stats_auth.py|/opt/etc/mihomo-speedtest/stats_auth.py|20563|611a3fb4e9075b9535a1d7ff0f9849ec541fe31f234fe55da255b0a6be505b28|0644|py
 FILE|web|stats_auth.sh|/opt/etc/mihomo-speedtest/stats_auth.sh|1374|82721fca9482f2a3bc55c51aa97566085bb8e1917cb8b1b0d8fda09674f43323|0755|sh
 FILE|web|stats_index.html|/opt/etc/mihomo-speedtest/stats_index.html|6574|f6493a05f3ee756e730e66c36bac8a50eb0f61773b60732def10ee5795bfcdfd|0644|none
-FILE|web|stats_style.css|/opt/etc/mihomo-speedtest/stats_style.css|137448|98ea27bcbb199f78a8d2de9700f5a2b8b9c44e1997097f41a4377958c9fa5b16|0644|none
+FILE|web|stats_style.css|/opt/etc/mihomo-speedtest/stats_style.css|139671|b041e7fa5b0b451b92062375b428be79f667ae7bf9f729804360bacfceb8a9cf|0644|none
 FILE|web|stats_app.js|/opt/etc/mihomo-speedtest/stats_app.js|22930|587b768a3546439ed70a0791d140badc0c817631f9d4bc7fd7fbc6701bca4119|0644|none
 FILE|web|stats_app_core.js|/opt/etc/mihomo-speedtest/stats_app_core.js|7554|647f8bc670465e49dd95f0a0b2453aa8d7739d1f618298b0b33a4e0c234c2c5a|0644|none
 FILE|web|stats_app_activity.js|/opt/etc/mihomo-speedtest/stats_app_activity.js|11141|dbd4956345c70adf0e17d424e6e2333dac9e37e0d843cffe32c6d9c710933917|0644|none
@@ -53,8 +53,8 @@ FILE|web|stats_app_config.js|/opt/etc/mihomo-speedtest/stats_app_config.js|92625
 FILE|web|stats_app_files.js|/opt/etc/mihomo-speedtest/stats_app_files.js|31466|f88101ee9b6dd39631cdb87b66d2c193bf6180c98bc220e386d05ca7e01b714f|0644|none
 FILE|web|stats_app_xkeen.js|/opt/etc/mihomo-speedtest/stats_app_xkeen.js|55071|754bb4c60b3d8084cad2316e78052960878abfa41600f9728c67efe056aff6a4|0644|none
 FILE|web|stats_app_diag.js|/opt/etc/mihomo-speedtest/stats_app_diag.js|18182|e2ec9ff1027c237d80d1d5ddd35115eb9aaa5187f6c9d50f55ff98183990db9d|0644|none
-FILE|web|stats_app_monitoring.js|/opt/etc/mihomo-speedtest/stats_app_monitoring.js|158105|9919189a474aafb3fc94ca5948b9903030eebee523f449672f58eedaa23a147c|0644|none
-FILE|web|stats_app_backups.js|/opt/etc/mihomo-speedtest/stats_app_backups.js|40903|9595b97374914a65a138028d595a977e01d5cdc2da49aa270e72b626a831f6dd|0644|none
+FILE|web|stats_app_monitoring.js|/opt/etc/mihomo-speedtest/stats_app_monitoring.js|158629|2b1e8a42b6337230a5ec354f1a73680b14fef974faa571fd31e4d262997ac481|0644|none
+FILE|web|stats_app_backups.js|/opt/etc/mihomo-speedtest/stats_app_backups.js|41547|3c98fbc11285684aa9638f17d231def2b6f6be4cfa78115910256f7e93442654|0644|none
 FILE|web|stats_app_components.js|/opt/etc/mihomo-speedtest/stats_app_components.js|9560|8bfef7451df62b29b342cdcc2bef09f530dbfca276e2d0a79c724477a6502c11|0644|none
 FILE|web|stats_app_constructor.js|/opt/etc/mihomo-speedtest/stats_app_constructor.js|81605|ebd8fa118b81f02ef8dc4e3f54a02c13c29ef0876bc600108a5ede37a4689a7d|0644|none
 FILE|web|stats_app_constructor_model.js|/opt/etc/mihomo-speedtest/stats_app_constructor_model.js|43616|55508c7b656d24e19f9783e36661322f2c9c99e360eb62710247b919dac12296|0644|none
